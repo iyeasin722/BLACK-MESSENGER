@@ -208,7 +208,7 @@ class ChatListViewModel @Inject constructor(
                     id = "demo_tg_1",
                     mode = SystemMode.TELEGRAM,
                     title = "Yeasin XYZ Engineering [DEMO]",
-                    handleOrSubtitle = "@yeasinxyz_demo · Group",
+                    handleOrSubtitle = "@yeasin_ali_demo · Group",
                     chatType = ChatType.GROUP,
                     lastMessagePreview = "Demo UI preview — configure api_id/api_hash and authenticate via TDLib MTProto for real chats.",
                     timestampLabel = "DEMO · 11:20",

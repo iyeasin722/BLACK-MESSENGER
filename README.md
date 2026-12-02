@@ -100,7 +100,7 @@ A native Kotlin + Jetpack Compose hybrid messaging and calling application combi
 
 ## GitHub APK Auto-Update System
 
-BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases** (not Google Play In-App Updates) for package ID `com.aistudio.blackmessenger.yxz94k`.
+BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases** (not Google Play In-App Updates) from [`iyeasin722/BLACK-MESSENGER`](https://github.com/iyeasin722/BLACK-MESSENGER) (`main` branch) for package ID `com.aistudio.blackmessenger.yxz94k`.
 
 ### Signing Key Continuity (Critical)
 - Every release APK **must** keep `applicationId = "com.aistudio.blackmessenger.yxz94k"` and **must** be signed with the **same original release keystore (`my-upload-key.jks`, alias `upload`)** used for the installed app.
@@ -108,7 +108,7 @@ BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases**
 - Keep `my-upload-key.jks`, `STORE_PASSWORD`, and `KEY_PASSWORD` strictly out of Git. If the original release keystore is lost, existing installations cannot be updated cleanly without uninstalling first.
 
 ### Option A: Automated Release via GitHub Actions (`.github/workflows/android-release.yml`)
-1. In GitHub **Settings -> Secrets and variables -> Actions**, add these repository secrets:
+1. In [`iyeasin722/BLACK-MESSENGER`](https://github.com/iyeasin722/BLACK-MESSENGER) **Settings -> Secrets and variables -> Actions**, add these repository secrets:
    - `ANDROID_KEYSTORE_BASE64`: Base64-encoded contents of your original `my-upload-key.jks` (`base64 -w0 my-upload-key.jks`)
    - `ANDROID_STORE_PASSWORD`: Keystore password
    - `ANDROID_KEY_PASSWORD`: Key password for alias `upload`
@@ -118,7 +118,7 @@ BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases**
    git tag v1.0.1
    git push origin v1.0.1
    ```
-3. The workflow validates that signing secrets are present, builds `:app:assembleRelease`, verifies `com.aistudio.blackmessenger.yxz94k` and non-debug certificate via `aapt2`/`apksigner`, computes `sha256sum`, creates the GitHub Release, uploads `BLACK-MESSENGER-v1.0.1.apk` and `release-info.json`, updates `version.json` on `main` with the real release asset URL and SHA-256 hash, and publishes the release.
+3. The workflow validates `iyeasin722/BLACK-MESSENGER` and signing secrets, builds `:app:assembleRelease`, verifies `com.aistudio.blackmessenger.yxz94k` and non-debug certificate via `aapt2`/`apksigner`, computes `sha256sum`, creates the GitHub Release, uploads `BLACK-MESSENGER-v1.0.1.apk` and `release-info.json`, updates `version.json` on `main` with the real release asset URL and SHA-256 hash, and publishes the release.
 
 ### Option B: Manual Release & `version.json` Update
 1. Export signing credentials locally (never commit them):
@@ -133,13 +133,13 @@ BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases**
    cp app/build/outputs/apk/release/app-release.apk BLACK-MESSENGER-v1.0.1.apk
    sha256sum BLACK-MESSENGER-v1.0.1.apk
    ```
-3. In GitHub (`<owner>/BLACK-MESSENGER` -> **Releases -> Draft a new release**), create tag `v1.0.1`, upload `BLACK-MESSENGER-v1.0.1.apk`, and publish the release.
-4. Update `version.json` on `main` with the **real** release download URL and SHA-256 hash:
+3. In [`iyeasin722/BLACK-MESSENGER`](https://github.com/iyeasin722/BLACK-MESSENGER) -> **Releases -> Draft a new release**, create tag `v1.0.1`, upload `BLACK-MESSENGER-v1.0.1.apk`, and publish the release.
+4. Once the `v1.0.1` release and APK asset are published, update `version.json` on `main` with the **real** SHA-256 hash and file size (target APK URL shown below — only valid after publishing):
    ```json
    {
      "versionCode": 2,
      "versionName": "1.0.1",
-     "apkUrl": "https://github.com/<owner>/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+     "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
      "sha256": "<64-char-sha256-hex>",
      "fileSizeBytes": 12345678,
      "mandatory": false,
@@ -153,14 +153,14 @@ BLACK MESSENGER distributes signed Android APKs directly via **GitHub Releases**
    ```
 
 ### How Users Receive & Install Updates
-- **Startup, Periodic WorkManager (every 12h), & Manual Check:** `VersionChecker` fetches `version.json` over HTTPS using ETag (`If-None-Match`) and cooldown caching. Set `GITHUB_UPDATE_OWNER` in `.env` at build time or configure `<owner>/<repo>` under **Settings -> Software Updates -> GitHub Releases Repository**.
+- **Startup, Periodic WorkManager (every 12h), & Manual Check:** `VersionChecker` fetches `https://raw.githubusercontent.com/iyeasin722/BLACK-MESSENGER/main/version.json` over HTTPS using ETag (`If-None-Match`) and cooldown caching (`GITHUB_UPDATE_OWNER=iyeasin722`, `GITHUB_UPDATE_REPO=BLACK-MESSENGER`, `GITHUB_UPDATE_BRANCH=main`).
 - **Notification & UI:** Newer releases show the BLACK Update Dialog (with version comparison, changelog, file size, **Update Now**, and **Later**) and optionally post a notification on `black_app_updates`. If `mandatory` is `true` and installed `versionCode < minSupportedVersion`, incompatible live BLACK features display a non-trapping update guard directing users to **Settings -> Software Updates**.
-- **Verified Download & Android PackageInstaller:** `ApkDownloader` streams from verified `https://` GitHub Release URLs only, shows progress `%` + bytes, enforces SHA-256 verification, and deletes invalid/incomplete files. `ApkInstaller` prompts for Android 8+ **Install unknown apps** permission if needed, performs pre-flight package ID & certificate matching, and runs Android's system `PackageInstaller` consent flow.
+- **Verified Download & Android PackageInstaller:** `ApkDownloader` streams from verified `https://` GitHub Release URLs under `iyeasin722/BLACK-MESSENGER` only, shows progress `%` + bytes, enforces SHA-256 verification, and deletes invalid/incomplete files. `ApkInstaller` prompts for Android 8+ **Install unknown apps** permission if needed, performs pre-flight package ID & certificate matching, and runs Android's system `PackageInstaller` consent flow.
 
 ### Troubleshooting Failed Updates
 - **"APK signature mismatch" / `STATUS_FAILURE_CONFLICT`:** The release APK was signed with a different keystore than the currently installed APK (for example, `debug.keystore` vs `my-upload-key.jks`). Re-sign with the original release keystore or uninstall the differently signed build first.
 - **"SHA-256 verification failed":** The `sha256` field in `version.json` does not match the uploaded `.apk` asset, or the download was corrupted. Recompute `sha256sum BLACK-MESSENGER-vX.Y.Z.apk` and update `version.json`.
-- **"GitHub repository owner is not configured":** Set `GITHUB_UPDATE_OWNER` in `.env` before building or tap the edit icon next to **GitHub Releases Repository** in **Settings -> Updates**.
+- **"version.json was not found" (HTTP 404):** Verify `version.json` exists on the `main` branch of `iyeasin722/BLACK-MESSENGER` and verify `GITHUB_UPDATE_OWNER=iyeasin722`, `GITHUB_UPDATE_REPO=BLACK-MESSENGER`, `GITHUB_UPDATE_BRANCH=main`.
 - **Android blocks install dialog:** Grant **Allow from this source** when prompted on Android 8+ (`REQUEST_INSTALL_PACKAGES`).
 - **Rate limit (HTTP 403/429):** Background checks throttle via a 1-hour cooldown and HTTP `ETag`; wait until the GitHub rate-limit window resets and retry manually in Settings.
 

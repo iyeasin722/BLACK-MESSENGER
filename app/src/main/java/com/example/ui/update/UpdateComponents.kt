@@ -573,7 +573,7 @@ fun SettingsSoftwareUpdateCard(
                     )
                     Text(
                         text = if (state.repoConfig.isConfigured) {
-                            state.repoConfig.repositoryWebUrl
+                            "${state.repoConfig.repositoryWebUrl} (${state.repoConfig.normalizedBranch})"
                         } else {
                             "Owner not configured (tap pencil to set GitHub owner)"
                         },

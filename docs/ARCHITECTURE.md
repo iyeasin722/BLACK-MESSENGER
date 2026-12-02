@@ -37,7 +37,7 @@ BLACK MESSENGER runs two **strictly isolated** messaging and communication engin
 - Zero hardcoded TURN credentials or user tokens in source code; ProGuard preserves `org.webrtc.**`, `org.drinkless.tdlib.**`, and `dev.g000sha256.tdl.**`.
 
 ## 4. GitHub APK Auto-Update Architecture (`com.example.update`)
-- **Distribution Source:** GitHub Releases (`BLACK-MESSENGER` repository) using `version.json` (`versionCode`, `versionName`, `apkUrl`, `sha256`, `mandatory`, `minSupportedVersion`, `changelog`) plus optional `release-info.json` and release asset byte-size lookup.
+- **Distribution Source:** GitHub Releases at [`iyeasin722/BLACK-MESSENGER`](https://github.com/iyeasin722/BLACK-MESSENGER) (`main` branch) using `version.json` (`versionCode`, `versionName`, `apkUrl`, `sha256`, `mandatory`, `minSupportedVersion`, `changelog`) plus optional `release-info.json` and release asset byte-size lookup (target `v1.0.1` asset URL: `https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk`, active once published).
 - **Version Checking (`VersionChecker` & `UpdateCheckWorker`):**
   - Checks on startup (past Splash/Onboarding), manually in **Settings -> Updates**, and periodically every 12h via WorkManager.
   - Uses a 1-hour automatic cooldown + HTTP `ETag` (`If-None-Match`) caching in DataStore to prevent excessive GitHub requests, and cleanly distinguishes offline, rate-limited (403/429), missing release asset (404), invalid JSON, and untrusted URL states.

@@ -44,7 +44,11 @@ interface UpdateCacheStore {
     val repoConfigFlow: Flow<UpdateRepoConfig>
     val cacheRecordFlow: Flow<CachedUpdateRecord>
     suspend fun getRepoConfig(): UpdateRepoConfig
-    suspend fun setRepoConfig(owner: String, repo: String)
+    suspend fun setRepoConfig(
+        owner: String,
+        repo: String,
+        branch: String = UpdateRepoConfig.DEFAULT_BRANCH
+    )
     suspend fun getCacheRecord(): CachedUpdateRecord
     suspend fun saveCachedManifest(
         manifestJson: String,
@@ -131,11 +135,18 @@ class DataStoreUpdateCacheStore @Inject constructor(
 
     override val repoConfigFlow: Flow<UpdateRepoConfig> = dataStore.data.map { prefs ->
         val defaultOwner = BuildConfig.GITHUB_UPDATE_OWNER.trim()
+            .takeIf { it.isNotBlank() && !it.equals("REPLACE_WITH_GITHUB_OWNER", ignoreCase = true) }
+            ?: UpdateRepoConfig.DEFAULT_OWNER
         val defaultRepo = BuildConfig.GITHUB_UPDATE_REPO.trim()
             .ifBlank { UpdateRepoConfig.DEFAULT_REPO_NAME }
+        val defaultBranch = BuildConfig.GITHUB_UPDATE_BRANCH.trim()
+            .ifBlank { UpdateRepoConfig.DEFAULT_BRANCH }
         UpdateRepoConfig(
-            owner = prefs[KEY_GITHUB_OWNER]?.trim() ?: defaultOwner,
-            repo = prefs[KEY_GITHUB_REPO]?.trim()?.ifBlank { defaultRepo } ?: defaultRepo
+            owner = prefs[KEY_GITHUB_OWNER]?.trim()?.takeIf {
+                it.isNotBlank() && !it.equals("REPLACE_WITH_GITHUB_OWNER", ignoreCase = true)
+            } ?: defaultOwner,
+            repo = prefs[KEY_GITHUB_REPO]?.trim()?.ifBlank { defaultRepo } ?: defaultRepo,
+            branch = prefs[KEY_GITHUB_BRANCH]?.trim()?.ifBlank { defaultBranch } ?: defaultBranch
         )
     }
 
@@ -152,12 +163,14 @@ class DataStoreUpdateCacheStore @Inject constructor(
 
     override suspend fun getRepoConfig(): UpdateRepoConfig = repoConfigFlow.first()
 
-    override suspend fun setRepoConfig(owner: String, repo: String) {
+    override suspend fun setRepoConfig(owner: String, repo: String, branch: String) {
         val normalizedOwner = owner.trim()
         val normalizedRepo = repo.trim().ifBlank { UpdateRepoConfig.DEFAULT_REPO_NAME }
+        val normalizedBranch = branch.trim().ifBlank { UpdateRepoConfig.DEFAULT_BRANCH }
         dataStore.edit { prefs ->
             prefs[KEY_GITHUB_OWNER] = normalizedOwner
             prefs[KEY_GITHUB_REPO] = normalizedRepo
+            prefs[KEY_GITHUB_BRANCH] = normalizedBranch
             // Invalidate old ETag/manifest when switching repository coordinates
             prefs.remove(KEY_CACHED_ETAG)
             prefs.remove(KEY_CACHED_MANIFEST_JSON)
@@ -199,6 +212,7 @@ class DataStoreUpdateCacheStore @Inject constructor(
     private companion object {
         val KEY_GITHUB_OWNER = stringPreferencesKey("update_github_owner")
         val KEY_GITHUB_REPO = stringPreferencesKey("update_github_repo")
+        val KEY_GITHUB_BRANCH = stringPreferencesKey("update_github_branch")
         val KEY_CACHED_MANIFEST_JSON = stringPreferencesKey("update_cached_manifest_json")
         val KEY_CACHED_ETAG = stringPreferencesKey("update_cached_etag")
         val KEY_LAST_CHECKED_MS = longPreferencesKey("update_last_checked_epoch_ms")
@@ -243,7 +257,7 @@ class VersionChecker @Inject constructor(
 
         if (!repoConfig.isConfigured) {
             return UpdateAvailability.Error(
-                message = "GitHub repository owner is not configured. Set owner/BLACK-MESSENGER in Update Settings or .env.",
+                message = "GitHub repository is not configured. Expected ${UpdateRepoConfig.DEFAULT_OWNER}/${UpdateRepoConfig.DEFAULT_REPO_NAME} (${UpdateRepoConfig.DEFAULT_BRANCH} branch).",
                 kind = UpdateErrorKind.REPO_NOT_CONFIGURED,
                 installedVersionCode = installedCode,
                 installedVersionName = installedName,
@@ -251,7 +265,7 @@ class VersionChecker @Inject constructor(
             )
         }
 
-        val repoSlug = "${repoConfig.owner.trim()}/${repoConfig.repo.trim()}"
+        val repoSlug = "${repoConfig.normalizedOwner}/${repoConfig.normalizedRepo}@${repoConfig.normalizedBranch}"
         val cache = cacheStore.getCacheRecord()
         val cachedManifest = cache.manifestJson?.let(::parseManifestOrNull)
 
@@ -326,7 +340,7 @@ class VersionChecker @Inject constructor(
             }
             404 -> {
                 return UpdateAvailability.Error(
-                    message = "version.json was not found in ${repoSlug}. Ensure a release manifest is published.",
+                    message = "version.json was not found in ${repoConfig.normalizedOwner}/${repoConfig.normalizedRepo} (${repoConfig.normalizedBranch} branch). Ensure a release manifest is published.",
                     kind = UpdateErrorKind.MISSING_ASSET,
                     installedVersionCode = installedCode,
                     installedVersionName = installedName,
@@ -484,7 +498,7 @@ class VersionChecker @Inject constructor(
 
             return when (host) {
                 "github.com" -> {
-                    val expectedPrefix = "/${repoConfig.owner.trim()}/${repoConfig.repo.trim()}/releases/download/"
+                    val expectedPrefix = "/${repoConfig.normalizedOwner}/${repoConfig.normalizedRepo}/releases/download/"
                     path.startsWith(expectedPrefix, ignoreCase = true) &&
                         path.endsWith(".apk", ignoreCase = true)
                 }

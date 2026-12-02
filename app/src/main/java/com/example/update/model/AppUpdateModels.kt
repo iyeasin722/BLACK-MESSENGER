@@ -34,25 +34,48 @@ data class GitHubReleaseAssetDto(
 )
 
 data class UpdateRepoConfig(
-    val owner: String,
-    val repo: String = DEFAULT_REPO_NAME
+    val owner: String = DEFAULT_OWNER,
+    val repo: String = DEFAULT_REPO_NAME,
+    val branch: String = DEFAULT_BRANCH
 ) {
+    val normalizedOwner: String
+        get() = owner.trim()
+
+    val normalizedRepo: String
+        get() = repo.trim().ifBlank { DEFAULT_REPO_NAME }
+
+    val normalizedBranch: String
+        get() = branch.trim().ifBlank { DEFAULT_BRANCH }
+
     val isConfigured: Boolean
-        get() = owner.isNotBlank() &&
-            !owner.equals("REPLACE_WITH_GITHUB_OWNER", ignoreCase = true) &&
-            repo.isNotBlank()
+        get() = normalizedOwner.isNotBlank() &&
+            !normalizedOwner.equals("REPLACE_WITH_GITHUB_OWNER", ignoreCase = true) &&
+            normalizedRepo.isNotBlank()
 
     val repositoryWebUrl: String
-        get() = if (isConfigured) "https://github.com/${owner.trim()}/${repo.trim()}" else "https://github.com"
+        get() = if (isConfigured) {
+            "https://github.com/$normalizedOwner/$normalizedRepo"
+        } else {
+            "https://github.com/$DEFAULT_OWNER/$DEFAULT_REPO_NAME"
+        }
 
     val versionJsonRawUrl: String
-        get() = "https://raw.githubusercontent.com/${owner.trim()}/${repo.trim()}/main/version.json"
+        get() = "https://raw.githubusercontent.com/$normalizedOwner/$normalizedRepo/$normalizedBranch/version.json"
 
     val latestReleaseApiUrl: String
-        get() = "https://api.github.com/repos/${owner.trim()}/${repo.trim()}/releases/latest"
+        get() = "https://api.github.com/repos/$normalizedOwner/$normalizedRepo/releases/latest"
+
+    fun targetReleaseApkUrl(
+        tag: String = EXPECTED_RELEASE_TAG,
+        apkFilename: String = "BLACK-MESSENGER-$tag.apk"
+    ): String = "https://github.com/$normalizedOwner/$normalizedRepo/releases/download/$tag/$apkFilename"
 
     companion object {
+        const val DEFAULT_OWNER = "iyeasin722"
         const val DEFAULT_REPO_NAME = "BLACK-MESSENGER"
+        const val DEFAULT_BRANCH = "main"
+        const val EXPECTED_RELEASE_TAG = "v1.0.1"
+        const val EXPECTED_APK_FILENAME = "BLACK-MESSENGER-v1.0.1.apk"
     }
 }
 
@@ -163,7 +186,7 @@ data class AppUpdateUiState(
     val installedVersionCode: Int = 1,
     val installedVersionName: String = "1.0",
     val applicationId: String = "com.aistudio.blackmessenger.yxz94k",
-    val repoConfig: UpdateRepoConfig = UpdateRepoConfig(owner = "", repo = UpdateRepoConfig.DEFAULT_REPO_NAME),
+    val repoConfig: UpdateRepoConfig = UpdateRepoConfig(),
     val availability: UpdateAvailability = UpdateAvailability.Idle,
     val downloadState: ApkDownloadState = ApkDownloadState.Idle,
     val installState: ApkInstallState = ApkInstallState.Idle,

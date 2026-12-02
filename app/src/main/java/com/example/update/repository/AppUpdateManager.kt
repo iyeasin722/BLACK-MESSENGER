@@ -179,9 +179,13 @@ class AppUpdateManager @Inject constructor(
         }
     }
 
-    fun updateRepositoryConfig(owner: String, repo: String) {
+    fun updateRepositoryConfig(
+        owner: String,
+        repo: String,
+        branch: String = com.example.update.model.UpdateRepoConfig.DEFAULT_BRANCH
+    ) {
         scope.launch {
-            cacheStore.setRepoConfig(owner, repo)
+            cacheStore.setRepoConfig(owner, repo, branch)
             apkDownloader.reset()
             apkInstaller.resetState()
             if (owner.isNotBlank()) {

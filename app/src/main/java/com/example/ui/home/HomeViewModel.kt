@@ -179,7 +179,7 @@ class HomeViewModel @Inject constructor(
                 id = "demo_tg_eng",
                 mode = SystemMode.TELEGRAM,
                 title = "Yeasin XYZ Engineering [DEMO]",
-                handleOrSubtitle = "@yeasinxyz · Telegram Group",
+                handleOrSubtitle = "@yeasin_ali_tg · Telegram Group",
                 chatType = ChatType.GROUP,
                 lastMessagePreview = "Demo preview: TDLib MTProto requires libtdjni.so + API credentials.",
                 timestampLabel = "DEMO · 09:18",

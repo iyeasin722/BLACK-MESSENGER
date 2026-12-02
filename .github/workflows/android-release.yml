@@ -24,12 +24,24 @@ on:
 permissions:
   contents: write
 
+env:
+  GITHUB_UPDATE_OWNER: iyeasin722
+  GITHUB_UPDATE_REPO: BLACK-MESSENGER
+  GITHUB_UPDATE_BRANCH: main
+
 jobs:
   build_and_release:
     name: Build Signed Release APK & Publish GitHub Release
     runs-on: ubuntu-latest
 
     steps:
+      - name: Verify authoritative GitHub repository
+        run: |
+          if [ "${GITHUB_REPOSITORY}" != "${GITHUB_UPDATE_OWNER}/${GITHUB_UPDATE_REPO}" ]; then
+            echo "::error::Workflow configured exclusively for ${GITHUB_UPDATE_OWNER}/${GITHUB_UPDATE_REPO} (got ${GITHUB_REPOSITORY})."
+            exit 1
+          fi
+
       - name: Checkout source
         uses: actions/checkout@v4
         with:
@@ -41,6 +53,7 @@ jobs:
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set +x
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_STORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
             echo "::error::Missing required signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD)."
             echo "::error::Cannot build a compatible release APK without the original my-upload-key.jks (alias: upload)."
@@ -64,6 +77,10 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release tag '$TAG'. Expected semantic version tag such as v1.0.1."
+            exit 1
+          fi
           VERSION_NAME="${TAG#v}"
           CURRENT_CODE=$(jq -r '.versionCode // 1' version.json)
           INPUT_CODE="${{ github.event.inputs.version_code }}"
@@ -83,8 +100,9 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          set +x
           KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
           echo "path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
 
@@ -95,15 +113,15 @@ jobs:
           BLACK_API_BASE_URL: ${{ secrets.BLACK_API_BASE_URL }}
           BLACK_WS_URL: ${{ secrets.BLACK_WS_URL }}
         run: |
-          OWNER="${GITHUB_REPOSITORY%%/*}"
-          REPO="${GITHUB_REPOSITORY#*/}"
+          set +x
           cat > .env <<EOF
           TELEGRAM_API_ID=${TELEGRAM_API_ID:-0}
           TELEGRAM_API_HASH=${TELEGRAM_API_HASH:-REPLACE_WITH_TELEGRAM_API_HASH}
           BLACK_API_BASE_URL=${BLACK_API_BASE_URL:-https://api.blackmessenger.example.com}
           BLACK_WS_URL=${BLACK_WS_URL:-wss://api.blackmessenger.example.com/ws}
-          GITHUB_UPDATE_OWNER=${OWNER}
-          GITHUB_UPDATE_REPO=${REPO}
+          GITHUB_UPDATE_OWNER=${GITHUB_UPDATE_OWNER}
+          GITHUB_UPDATE_REPO=${GITHUB_UPDATE_REPO}
+          GITHUB_UPDATE_BRANCH=${GITHUB_UPDATE_BRANCH}
           EOF
 
       - name: Build signed release APK
@@ -112,6 +130,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set +x
           chmod +x gradlew
           ./gradlew :app:assembleRelease \
             -PblackVersionCode=${{ steps.meta.outputs.version_code }} \
@@ -155,7 +174,7 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           APK_NAME="${{ steps.meta.outputs.apk_name }}"
-          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
+          APK_URL="https://github.com/${GITHUB_UPDATE_OWNER}/${GITHUB_UPDATE_REPO}/releases/download/${TAG}/${APK_NAME}"
           MANDATORY="${{ github.event.inputs.mandatory || 'false' }}"
           MIN_SUPPORTED="${{ github.event.inputs.min_supported_version || '1' }}"
           jq -n \
@@ -192,19 +211,20 @@ jobs:
           gh release create "$TAG" \
             "${{ steps.verify.outputs.apk_path }}" \
             "dist/release-info.json" \
+            --repo "${GITHUB_UPDATE_OWNER}/${GITHUB_UPDATE_REPO}" \
             --draft \
             --title "BLACK MESSENGER ${TAG}" \
             --notes "Release ${TAG} (versionCode ${{ steps.meta.outputs.version_code }}) · SHA-256: \`${{ steps.verify.outputs.sha256 }}\`"
 
-      - name: Commit updated version.json to default branch
+      - name: Commit updated version.json to main branch
         run: |
-          DEFAULT_BRANCH=$(git remote show origin | sed -n '/HEAD branch/s/.*: //p')
-          TARGET_BRANCH="${DEFAULT_BRANCH:-main}"
+          TARGET_BRANCH="${GITHUB_UPDATE_BRANCH}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin "$TARGET_BRANCH"
           cp version.json /tmp/version.json.next
-          git checkout "$TARGET_BRANCH"
+          rm -rf dist .env
+          git fetch origin "$TARGET_BRANCH"
+          git checkout -B "$TARGET_BRANCH" "origin/${TARGET_BRANCH}"
           cp /tmp/version.json.next version.json
           git add version.json
           if ! git diff --cached --quiet; then
@@ -216,7 +236,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "${{ steps.meta.outputs.tag }}" --draft=false
+          gh release edit "${{ steps.meta.outputs.tag }}" \
+            --repo "${GITHUB_UPDATE_OWNER}/${GITHUB_UPDATE_REPO}" \
+            --draft=false
 
       - name: Clean up temporary keystore & secrets
         if: always()

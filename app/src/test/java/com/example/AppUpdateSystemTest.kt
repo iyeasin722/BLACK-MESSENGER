@@ -48,10 +48,11 @@ class AppUpdateSystemTest {
     ) : AppBuildInfoProvider
 
     private class FakeCacheStore(
-        initialOwner: String = "yeasinxyz",
-        initialRepo: String = "BLACK-MESSENGER"
+        initialOwner: String = "iyeasin722",
+        initialRepo: String = "BLACK-MESSENGER",
+        initialBranch: String = "main"
     ) : UpdateCacheStore {
-        private val repoFlow = MutableStateFlow(UpdateRepoConfig(initialOwner, initialRepo))
+        private val repoFlow = MutableStateFlow(UpdateRepoConfig(initialOwner, initialRepo, initialBranch))
         private val cacheFlow = MutableStateFlow(CachedUpdateRecord())
 
         override val repoConfigFlow: Flow<UpdateRepoConfig> = repoFlow
@@ -59,8 +60,8 @@ class AppUpdateSystemTest {
 
         override suspend fun getRepoConfig(): UpdateRepoConfig = repoFlow.value
 
-        override suspend fun setRepoConfig(owner: String, repo: String) {
-            repoFlow.value = UpdateRepoConfig(owner.trim(), repo.trim())
+        override suspend fun setRepoConfig(owner: String, repo: String, branch: String) {
+            repoFlow.value = UpdateRepoConfig(owner.trim(), repo.trim(), branch.trim())
             cacheFlow.value = CachedUpdateRecord()
         }
 
@@ -209,7 +210,7 @@ class AppUpdateSystemTest {
                         {
                           "versionCode": 3,
                           "versionName": "1.0.2",
-                          "apkUrl": "https://github.com/yeasinxyz/BLACK-MESSENGER/releases/download/v1.0.2/BLACK-MESSENGER-v1.0.2.apk",
+                          "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.2/BLACK-MESSENGER-v1.0.2.apk",
                           "sha256": "$validSha",
                           "mandatory": true,
                           "minSupportedVersion": 2,
@@ -279,11 +280,11 @@ class AppUpdateSystemTest {
         val payload = "SIGNED-BLACK-MESSENGER-APK-BINARY-PAYLOAD".toByteArray()
         val validSha = sha256Hex(payload)
         val storage = TempApkStorage()
-        val repoConfig = UpdateRepoConfig("yeasinxyz", "BLACK-MESSENGER")
+        val repoConfig = UpdateRepoConfig("iyeasin722", "BLACK-MESSENGER", "main")
         val manifest = RemoteVersionManifest(
             versionCode = 2,
             versionName = "1.0.1",
-            apkUrl = "https://github.com/yeasinxyz/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+            apkUrl = "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
             sha256 = validSha,
             fileSizeBytes = payload.size.toLong()
         )
@@ -346,7 +347,7 @@ class AppUpdateSystemTest {
         val manifest = RemoteVersionManifest(
             versionCode = 2,
             versionName = "1.0.1",
-            apkUrl = "https://github.com/yeasinxyz/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+            apkUrl = "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
             sha256 = "c".repeat(64)
         )
 
@@ -403,5 +404,35 @@ class AppUpdateSystemTest {
         )
         assertTrue(installer.installState.value is ApkInstallState.Installed)
         assertEquals("1.0.1", (installer.installState.value as ApkInstallState.Installed).versionName)
+    }
+
+    @Test
+    fun `authoritative github repository config resolves iyeasin722 BLACK-MESSENGER main urls`() {
+        val config = UpdateRepoConfig()
+        assertTrue(config.isConfigured)
+        assertEquals("iyeasin722", config.normalizedOwner)
+        assertEquals("BLACK-MESSENGER", config.normalizedRepo)
+        assertEquals("main", config.normalizedBranch)
+        assertEquals("https://github.com/iyeasin722/BLACK-MESSENGER", config.repositoryWebUrl)
+        assertEquals(
+            "https://raw.githubusercontent.com/iyeasin722/BLACK-MESSENGER/main/version.json",
+            config.versionJsonRawUrl
+        )
+        assertEquals(
+            "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+            config.targetReleaseApkUrl()
+        )
+        assertTrue(
+            VersionChecker.isTrustedGitHubApkUrl(
+                "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+                config
+            )
+        )
+        assertFalse(
+            VersionChecker.isTrustedGitHubApkUrl(
+                "https://github.com/other-owner/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+                config
+            )
+        )
     }
 }
