@@ -1,0 +1,256 @@
+package com.example
+
+import com.example.core.model.AttachmentKind
+import com.example.tdlib.StagedTdLibMedia
+import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibMessageSendState
+import com.example.tdlib.TdLibTransferDirection
+import com.example.tdlib.TelegramRepository
+import dev.g000sha256.tdl.dto.AuthenticationCodeInfo
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSms
+import dev.g000sha256.tdl.dto.AuthorizationStateClosed
+import dev.g000sha256.tdl.dto.AuthorizationStateLoggingOut
+import dev.g000sha256.tdl.dto.AuthorizationStateReady
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitCode
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitPassword
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitRegistration
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
+import dev.g000sha256.tdl.dto.ConnectionStateReady
+import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
+import dev.g000sha256.tdl.dto.FileTypeDocument
+import dev.g000sha256.tdl.dto.FormattedText
+import dev.g000sha256.tdl.dto.MessageSendingStatePending
+import dev.g000sha256.tdl.dto.TermsOfService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TelegramRepositoryTest {
+
+    @Test
+    fun `missing api credentials or native binary enters EnvironmentIncomplete and never fakes Ready`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val env = FakeTdLibEnvironmentProvider(apiId = 0, apiHash = "REPLACE_WITH_TELEGRAM_API_HASH", nativeLoaded = false)
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = env,
+            driverFactory = FakeTdLibSessionDriverFactory { driver },
+            encryptionKeyProvider = FakeTdLibEncryptionKeyProvider(),
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope
+        )
+
+        repo.initializeClient()
+
+        val state = repo.authState.value as TdLibAuthState.EnvironmentIncomplete
+        assertFalse(state.hasApiId)
+        assertFalse(state.hasApiHash)
+        assertFalse(state.hasNativeTdJni)
+        assertTrue(state.detail.contains("TELEGRAM_API_ID"))
+        scope.cancel()
+    }
+
+    @Test
+    fun `full TDLib auth lifecycle passes Keystore key, supports OTP 2FA registration, and restarts cleanly on logout`() = runTest {
+        val drivers = mutableListOf<FakeTdLibSessionDriver>()
+        val env = FakeTdLibEnvironmentProvider()
+        val keyProvider = FakeTdLibEncryptionKeyProvider()
+        val factory = FakeTdLibSessionDriverFactory { FakeTdLibSessionDriver().also { drivers += it } }
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(env, factory, keyProvider, FakeTelegramMediaStaging(), scope)
+
+        repo.initializeClient()
+        val d1 = drivers.first()
+        assertEquals(1, d1.logVerbosityLevel)
+
+        d1.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        assertArrayEquals(keyProvider.fixedKey, d1.capturedDbKey)
+        assertEquals(env.apiId, d1.capturedApiId)
+        assertEquals(env.apiHash, d1.capturedApiHash)
+
+        d1.emitAuthState(AuthorizationStateWaitPhoneNumber())
+        assertEquals(TdLibAuthState.WaitPhoneNumber, repo.authState.value)
+
+        assertTrue(repo.submitPhoneNumber("+8801700000001").isSuccess)
+        assertEquals("+8801700000001", d1.submittedPhone)
+
+        d1.emitAuthState(
+            AuthorizationStateWaitCode(
+                AuthenticationCodeInfo("+8801700000001", AuthenticationCodeTypeSms(5), null, 60)
+            )
+        )
+        val waitCode = repo.authState.value as TdLibAuthState.WaitCode
+        assertEquals("SMS", waitCode.deliveryMethod)
+        assertEquals(60, waitCode.timeoutSec)
+
+        assertTrue(repo.submitAuthenticationCode("12345").isSuccess)
+        assertEquals("12345", d1.submittedCode)
+
+        d1.emitAuthState(AuthorizationStateWaitRegistration(TermsOfService(FormattedText("Telegram ToS", emptyArray()), 13, true)))
+        val waitReg = repo.authState.value as TdLibAuthState.WaitRegistration
+        assertEquals("Telegram ToS", waitReg.termsOfServiceText)
+        assertTrue(repo.registerUser("Yeasin", "Ali").isSuccess)
+        assertEquals("Yeasin", d1.registeredFirstName)
+
+        d1.emitAuthState(AuthorizationStateWaitPassword("pet-name", hasRecoveryEmailAddress = true, hasPassportData = false, recoveryEmailAddressPattern = "y***@xyz.com"))
+        val waitPw = repo.authState.value as TdLibAuthState.WaitPassword
+        assertEquals("pet-name", waitPw.hint)
+        assertTrue(repo.submitTwoFactorPassword("super-secret").isSuccess)
+        assertEquals("super-secret", d1.submittedPassword)
+
+        d1.emitAuthState(AuthorizationStateReady())
+        val ready = repo.authState.value as TdLibAuthState.Ready
+        assertEquals("Yeasin Ali", ready.userDisplayName)
+        assertEquals("yeasin_tg", ready.username)
+
+        assertTrue(repo.logOut().isSuccess)
+        assertEquals(1, d1.logOutCount)
+        d1.emitAuthState(AuthorizationStateLoggingOut())
+        assertEquals(TdLibAuthState.LoggingOut, repo.authState.value)
+
+        d1.emitAuthState(AuthorizationStateClosed())
+        assertEquals(2, factory.createCount)
+        scope.cancel()
+    }
+
+    @Test
+    fun `chats, pagination, send, reply, forward, and read receipts reflect real TDLib updates`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val peer = TdLibTestFactories.makeUser(2002L, "Rafi", "Hasan", "rafi_h")
+        driver.usersById[peer.id] = peer
+        driver.contactsUserIds = longArrayOf(peer.id)
+
+        val chat = TdLibTestFactories.makeChat(5001L, "Rafi Hasan", privateUserId = peer.id)
+        val targetChat = TdLibTestFactories.makeChat(5002L, "Engineering Group", privateUserId = peer.id)
+        driver.chatsById[chat.id] = chat
+        driver.chatsById[targetChat.id] = targetChat
+
+        val recentMsg = TdLibTestFactories.makeMessage(200L, chat.id, peer.id, isOutgoing = false, text = "Latest message")
+        val olderMsg = TdLibTestFactories.makeMessage(100L, chat.id, peer.id, isOutgoing = false, text = "Older history page")
+        driver.historyByChatAndFromId[chat.id to 0L] = listOf(recentMsg)
+        driver.historyByChatAndFromId[chat.id to 200L] = listOf(olderMsg)
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            FakeTelegramMediaStaging(),
+            scope
+        )
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+        driver.emitConnectionState(ConnectionStateReady())
+
+        assertEquals(TdLibConnectionState.READY, repo.connectionState.value)
+        assertEquals(2, repo.chats.value.size)
+        assertEquals(1, repo.contacts.value.size)
+
+        assertTrue(repo.openChat(chat.id).isSuccess)
+        assertEquals(listOf(200L), repo.messagesByChat.value[chat.id]?.map { it.id })
+
+        assertTrue(repo.loadChatHistory(chat.id, fromMessageId = 200L, limit = 30).isSuccess)
+        assertEquals(listOf(100L, 200L), repo.messagesByChat.value[chat.id]?.map { it.id })
+
+        driver.nextSentMessageProvider = { cid, _, _ ->
+            tdlSuccess(
+                TdLibTestFactories.makeMessage(
+                    id = 300L,
+                    chatId = cid,
+                    senderUserId = driver.meUser.id,
+                    isOutgoing = true,
+                    text = "Reply text",
+                    sendingState = MessageSendingStatePending(0)
+                )
+            )
+        }
+        assertTrue(repo.sendTextMessage(chat.id, "Reply text", replyToMessageId = 200L).isSuccess)
+        assertEquals(200L, driver.sentPayloads.single().second)
+        assertEquals(TdLibMessageSendState.SENDING, repo.messagesByChat.value[chat.id]?.last()?.sendState)
+
+        val confirmedMsg = TdLibTestFactories.makeMessage(id = 301L, chatId = chat.id, senderUserId = driver.meUser.id, isOutgoing = true, text = "Reply text")
+        driver.emitSendSucceeded(oldMessageId = 300L, message = confirmedMsg)
+        driver.emitReadOutbox(chat.id, lastReadOutboxId = 301L)
+
+        val stored = repo.messagesByChat.value[chat.id]?.last()
+        assertEquals(301L, stored?.id)
+        assertEquals(TdLibMessageSendState.SENT, stored?.sendState)
+        assertTrue(stored?.isReadByPeer == true)
+
+        assertTrue(repo.forwardMessages(targetChat.id, chat.id, longArrayOf(301L)).isSuccess)
+        val forwardedMsg = repo.messagesByChat.value[targetChat.id]?.single()
+        assertEquals("Yeasin Ali", forwardedMsg?.forwardFromLabel)
+        scope.cancel()
+    }
+
+    @Test
+    fun `real UpdateFile tracks upload and download progress, blocks duplicates, cancels cleanly, and reflects network loss`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val staging = FakeTelegramMediaStaging()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            staging,
+            scope
+        )
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+
+        val staged = StagedTdLibMedia(
+            localPath = "/tmp/staged_spec.pdf",
+            fileName = "spec.pdf",
+            mimeType = "application/pdf",
+            sizeBytes = 10_000L,
+            kind = AttachmentKind.DOCUMENT,
+            tdFileType = FileTypeDocument(),
+            isTemporaryCopy = true
+        )
+
+        val msgFile = TdLibTestFactories.makeFile(id = 55, size = 10_000L, isUploadingActive = true, uploadedSize = 1_000L)
+        driver.nextSentMessageProvider = { cid, _, _ ->
+            tdlSuccess(TdLibTestFactories.makeDocumentMessage(990L, cid, driver.meUser.id, true, msgFile, "spec.pdf", MessageSendingStatePending(0)))
+        }
+
+        val firstRes = repo.sendPreparedMedia(chatId = 5001L, sourceKey = "content://docs/spec.pdf", staged = staged)
+        assertTrue(firstRes.isSuccess)
+
+        // Prevent duplicate uploads while active!
+        val dupRes = repo.sendPreparedMedia(chatId = 5001L, sourceKey = "content://docs/spec.pdf", staged = staged)
+        assertTrue(dupRes.isFailure)
+
+        // Emit real TDLib UpdateFile byte progress + completion
+        driver.emitFile(TdLibTestFactories.makeFile(id = 55, size = 10_000L, isUploadingActive = true, uploadedSize = 6_000L))
+        assertEquals(6_000L, repo.fileTransfers.value.first { it.fileId == 55 }.transferredBytes)
+
+        driver.emitFile(TdLibTestFactories.makeFile(id = 55, size = 10_000L, isUploadingActive = false, isUploadingCompleted = true, uploadedSize = 10_000L))
+        val completed = repo.fileTransfers.value.first { it.fileId == 55 }
+        assertTrue(completed.isCompleted)
+        assertFalse(completed.isActive)
+        assertTrue(staging.cleanedPaths.contains("/tmp/staged_spec.pdf"))
+
+        // Download + cancel + network drop check
+        driver.emitConnectionState(ConnectionStateWaitingForNetwork())
+        assertEquals(TdLibConnectionState.WAITING_FOR_NETWORK, repo.connectionState.value)
+
+        assertTrue(repo.downloadMediaFile(88, 5001L, "manual.pdf", "application/pdf").isSuccess)
+        assertTrue(repo.cancelTransfer(88, TdLibTransferDirection.DOWNLOAD).isSuccess)
+        assertEquals(listOf(88), driver.cancelledDownloadIds)
+        assertTrue(repo.fileTransfers.value.first { it.fileId == 88 }.isCancelled)
+        scope.cancel()
+    }
+}

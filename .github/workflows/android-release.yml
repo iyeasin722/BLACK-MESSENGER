@@ -1,0 +1,224 @@
+name: BLACK MESSENGER Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.0.1)'
+        required: true
+      version_code:
+        description: 'Integer versionCode strictly higher than previous release (optional, auto-increments version.json if omitted)'
+        required: false
+      mandatory:
+        description: 'Mark update as mandatory (true/false)'
+        required: false
+        default: 'false'
+      min_supported_version:
+        description: 'Minimum supported versionCode before older builds require updating'
+        required: false
+        default: '1'
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    name: Build Signed Release APK & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate required release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_STORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing required signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD)."
+            echo "::error::Cannot build a compatible release APK without the original my-upload-key.jks (alias: upload)."
+            exit 1
+          fi
+
+      - name: Configure JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release version metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION_NAME="${TAG#v}"
+          CURRENT_CODE=$(jq -r '.versionCode // 1' version.json)
+          INPUT_CODE="${{ github.event.inputs.version_code }}"
+          if [ -n "$INPUT_CODE" ]; then
+            VERSION_CODE="$INPUT_CODE"
+          else
+            VERSION_CODE=$((CURRENT_CODE + 1))
+          fi
+          APK_NAME="BLACK-MESSENGER-${TAG}.apk"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode original release keystore securely
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare .env build config for Secrets Gradle Plugin
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          BLACK_API_BASE_URL: ${{ secrets.BLACK_API_BASE_URL }}
+          BLACK_WS_URL: ${{ secrets.BLACK_WS_URL }}
+        run: |
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          cat > .env <<EOF
+          TELEGRAM_API_ID=${TELEGRAM_API_ID:-0}
+          TELEGRAM_API_HASH=${TELEGRAM_API_HASH:-REPLACE_WITH_TELEGRAM_API_HASH}
+          BLACK_API_BASE_URL=${BLACK_API_BASE_URL:-https://api.blackmessenger.example.com}
+          BLACK_WS_URL=${BLACK_WS_URL:-wss://api.blackmessenger.example.com/ws}
+          GITHUB_UPDATE_OWNER=${OWNER}
+          GITHUB_UPDATE_REPO=${REPO}
+          EOF
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PblackVersionCode=${{ steps.meta.outputs.version_code }} \
+            -PblackVersionName=${{ steps.meta.outputs.version_name }} \
+            --no-daemon
+
+      - name: Verify APK package ID, release certificate & checksum
+        id: verify
+        run: |
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected signed release APK not found at $RAW_APK"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)
+          PKG_ID=$("${BUILD_TOOLS_DIR}/aapt2" dump badging "$RAW_APK" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p")
+          if [ "$PKG_ID" != "com.aistudio.blackmessenger.yxz94k" ]; then
+            echo "::error::Application ID mismatch ($PKG_ID). Must preserve com.aistudio.blackmessenger.yxz94k."
+            exit 1
+          fi
+
+          CERT_INFO=$("${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "$RAW_APK")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::Refusing to publish debug-signed APK as a production release."
+            exit 1
+          fi
+
+          OUT_APK="dist/${{ steps.meta.outputs.apk_name }}"
+          mkdir -p dist
+          cp "$RAW_APK" "$OUT_APK"
+          SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s "$OUT_APK")
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release-info.json & update version.json metadata
+        id: manifest
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK_NAME="${{ steps.meta.outputs.apk_name }}"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
+          MANDATORY="${{ github.event.inputs.mandatory || 'false' }}"
+          MIN_SUPPORTED="${{ github.event.inputs.min_supported_version || '1' }}"
+          jq -n \
+            --argjson versionCode "${{ steps.meta.outputs.version_code }}" \
+            --arg versionName "${{ steps.meta.outputs.version_name }}" \
+            --arg apkUrl "$APK_URL" \
+            --arg sha256 "${{ steps.verify.outputs.sha256 }}" \
+            --argjson fileSizeBytes "${{ steps.verify.outputs.size_bytes }}" \
+            --argjson mandatory "$MANDATORY" \
+            --argjson minSupportedVersion "$MIN_SUPPORTED" \
+            --arg releaseTag "$TAG" \
+            '{
+              versionCode: $versionCode,
+              versionName: $versionName,
+              apkUrl: $apkUrl,
+              sha256: $sha256,
+              fileSizeBytes: $fileSizeBytes,
+              mandatory: $mandatory,
+              minSupportedVersion: $minSupportedVersion,
+              releaseTag: $releaseTag,
+              changelog: [
+                "Improved performance",
+                "Bug fixes",
+                "New features"
+              ]
+            }' > dist/release-info.json
+          cp dist/release-info.json version.json
+
+      - name: Create draft GitHub Release and upload APK assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          gh release create "$TAG" \
+            "${{ steps.verify.outputs.apk_path }}" \
+            "dist/release-info.json" \
+            --draft \
+            --title "BLACK MESSENGER ${TAG}" \
+            --notes "Release ${TAG} (versionCode ${{ steps.meta.outputs.version_code }}) · SHA-256: \`${{ steps.verify.outputs.sha256 }}\`"
+
+      - name: Commit updated version.json to default branch
+        run: |
+          DEFAULT_BRANCH=$(git remote show origin | sed -n '/HEAD branch/s/.*: //p')
+          TARGET_BRANCH="${DEFAULT_BRANCH:-main}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$TARGET_BRANCH"
+          cp version.json /tmp/version.json.next
+          git checkout "$TARGET_BRANCH"
+          cp /tmp/version.json.next version.json
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): update version.json for ${{ steps.meta.outputs.tag }} [skip ci]"
+            git push origin "$TARGET_BRANCH"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "${{ steps.meta.outputs.tag }}" --draft=false
+
+      - name: Clean up temporary keystore & secrets
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/my-upload-key.jks" .env /tmp/version.json.next

@@ -1,0 +1,332 @@
+package com.example.tdlib
+
+import com.example.core.model.AttachmentKind
+import com.example.core.model.ChatType
+import dev.g000sha256.tdl.dto.AuthenticationCodeType
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeCall
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFirebaseAndroid
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFirebaseIos
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFlashCall
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFragment
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeMissedCall
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSms
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsPhrase
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsWord
+import dev.g000sha256.tdl.dto.AuthenticationCodeTypeTelegramMessage
+import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.ChatTypeBasicGroup
+import dev.g000sha256.tdl.dto.ChatTypePrivate
+import dev.g000sha256.tdl.dto.ChatTypeSupergroup
+import dev.g000sha256.tdl.dto.ConnectionState
+import dev.g000sha256.tdl.dto.ConnectionStateConnecting
+import dev.g000sha256.tdl.dto.ConnectionStateConnectingToProxy
+import dev.g000sha256.tdl.dto.ConnectionStateReady
+import dev.g000sha256.tdl.dto.ConnectionStateUpdating
+import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
+import dev.g000sha256.tdl.dto.File
+import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageAudio
+import dev.g000sha256.tdl.dto.MessageContent
+import dev.g000sha256.tdl.dto.MessageDocument
+import dev.g000sha256.tdl.dto.MessageOriginChannel
+import dev.g000sha256.tdl.dto.MessageOriginChat
+import dev.g000sha256.tdl.dto.MessageOriginHiddenUser
+import dev.g000sha256.tdl.dto.MessageOriginUser
+import dev.g000sha256.tdl.dto.MessagePhoto
+import dev.g000sha256.tdl.dto.MessageReplyToMessage
+import dev.g000sha256.tdl.dto.MessageSender
+import dev.g000sha256.tdl.dto.MessageSenderChat
+import dev.g000sha256.tdl.dto.MessageSenderUser
+import dev.g000sha256.tdl.dto.MessageSendingStateFailed
+import dev.g000sha256.tdl.dto.MessageSendingStatePending
+import dev.g000sha256.tdl.dto.MessageText
+import dev.g000sha256.tdl.dto.MessageVideo
+import dev.g000sha256.tdl.dto.MessageVoiceNote
+import dev.g000sha256.tdl.dto.User
+import dev.g000sha256.tdl.dto.UserStatusEmpty
+import dev.g000sha256.tdl.dto.UserStatusLastMonth
+import dev.g000sha256.tdl.dto.UserStatusLastWeek
+import dev.g000sha256.tdl.dto.UserStatusOffline
+import dev.g000sha256.tdl.dto.UserStatusOnline
+import dev.g000sha256.tdl.dto.UserStatusRecently
+
+internal object TdLibDtoMappers {
+
+    fun mapConnectionState(state: ConnectionState): TdLibConnectionState = when (state) {
+        is ConnectionStateWaitingForNetwork -> TdLibConnectionState.WAITING_FOR_NETWORK
+        is ConnectionStateConnecting -> TdLibConnectionState.CONNECTING
+        is ConnectionStateConnectingToProxy -> TdLibConnectionState.CONNECTING_TO_PROXY
+        is ConnectionStateUpdating -> TdLibConnectionState.UPDATING
+        is ConnectionStateReady -> TdLibConnectionState.READY
+    }
+
+    fun mapCodeDeliveryMethod(type: AuthenticationCodeType): String = when (type) {
+        is AuthenticationCodeTypeTelegramMessage -> "Telegram App Message"
+        is AuthenticationCodeTypeSms -> "SMS"
+        is AuthenticationCodeTypeSmsWord -> "SMS Word"
+        is AuthenticationCodeTypeSmsPhrase -> "SMS Phrase"
+        is AuthenticationCodeTypeCall -> "Phone Call"
+        is AuthenticationCodeTypeFlashCall -> "Flash Call"
+        is AuthenticationCodeTypeMissedCall -> "Missed Call"
+        is AuthenticationCodeTypeFragment -> "Fragment"
+        is AuthenticationCodeTypeFirebaseAndroid -> "Firebase Android Verification"
+        is AuthenticationCodeTypeFirebaseIos -> "Firebase iOS Verification"
+    }
+
+    fun mapChat(
+        chat: Chat,
+        usersById: Map<Long, User>
+    ): TdLibChat {
+        val chatType = when (val t = chat.type) {
+            is ChatTypePrivate -> ChatType.PRIVATE
+            is ChatTypeBasicGroup -> ChatType.GROUP
+            is ChatTypeSupergroup -> if (t.isChannel) ChatType.CHANNEL else ChatType.GROUP
+            else -> ChatType.PRIVATE
+        }
+        val privateUserId = (chat.type as? ChatTypePrivate)?.userId
+        val subtitle = when (val t = chat.type) {
+            is ChatTypePrivate -> {
+                val u = usersById[t.userId]
+                val username = u?.usernames?.activeUsernames?.firstOrNull()
+                when {
+                    !username.isNullOrBlank() -> "@$username · Private"
+                    u != null && u.phoneNumber.isNotBlank() -> "+${u.phoneNumber} · Private"
+                    else -> "Telegram Private Chat"
+                }
+            }
+            is ChatTypeBasicGroup -> "Telegram Group"
+            is ChatTypeSupergroup -> if (t.isChannel) "Telegram Channel" else "Telegram Supergroup"
+            else -> "Telegram Chat"
+        }
+
+        val mainPos = chat.positions.firstOrNull { it.list is ChatListMain } ?: chat.positions.firstOrNull()
+        val lastMsg = chat.lastMessage
+        val previewText = lastMsg?.let { describeMessageContent(it.content) }.orEmpty()
+
+        return TdLibChat(
+            id = chat.id,
+            title = chat.title,
+            chatType = chatType,
+            subtitle = subtitle,
+            lastMessagePreview = previewText,
+            lastMessageDateSec = lastMsg?.date ?: 0,
+            unreadCount = chat.unreadCount,
+            lastReadInboxMessageId = chat.lastReadInboxMessageId,
+            lastReadOutboxMessageId = chat.lastReadOutboxMessageId,
+            isPinned = mainPos?.isPinned == true,
+            order = mainPos?.order ?: 0L,
+            privateUserId = privateUserId
+        )
+    }
+
+    fun mapMessage(
+        message: Message,
+        usersById: Map<Long, User>,
+        chatsById: Map<Long, Chat>,
+        lastReadOutboxMessageId: Long
+    ): TdLibMessage {
+        val senderName = if (message.isOutgoing) {
+            "You"
+        } else {
+            resolveSenderName(message.senderId, usersById, chatsById)
+        }
+
+        val (sendState, sendError) = when (val ss = message.sendingState) {
+            is MessageSendingStatePending -> TdLibMessageSendState.SENDING to null
+            is MessageSendingStateFailed -> TdLibMessageSendState.FAILED to ss.error.message
+            null -> TdLibMessageSendState.SENT to null
+        }
+
+        val reply = message.replyTo as? MessageReplyToMessage
+        val replySnippet = reply?.content?.let { describeMessageContent(it) }
+        val replySender = reply?.origin?.let { origin ->
+            when (origin) {
+                is MessageOriginUser -> resolveUserName(usersById[origin.senderUserId]) ?: "User"
+                is MessageOriginChat -> chatsById[origin.senderChatId]?.title ?: "Chat"
+                is MessageOriginChannel -> chatsById[origin.chatId]?.title ?: "Channel"
+                is MessageOriginHiddenUser -> origin.senderName
+            }
+        } ?: if (reply != null) "Reply" else null
+
+        val forwardLabel = message.forwardInfo?.origin?.let { origin ->
+            when (origin) {
+                is MessageOriginUser -> resolveUserName(usersById[origin.senderUserId]) ?: "Telegram User"
+                is MessageOriginChat -> chatsById[origin.senderChatId]?.title ?: "Group"
+                is MessageOriginChannel -> chatsById[origin.chatId]?.title ?: "Channel"
+                is MessageOriginHiddenUser -> origin.senderName
+            }
+        }
+
+        val extracted = extractTextAndMedia(message.content)
+        val isReadByPeer = message.isOutgoing &&
+            sendState == TdLibMessageSendState.SENT &&
+            lastReadOutboxMessageId > 0L &&
+            message.id <= lastReadOutboxMessageId
+
+        return TdLibMessage(
+            id = message.id,
+            chatId = message.chatId,
+            senderName = senderName,
+            isOutgoing = message.isOutgoing,
+            text = extracted.first,
+            dateSec = message.date,
+            sendState = sendState,
+            sendError = sendError,
+            isReadByPeer = isReadByPeer,
+            replyToMessageId = reply?.messageId,
+            replyToSender = replySender,
+            replyToSnippet = replySnippet,
+            forwardFromLabel = forwardLabel,
+            media = extracted.second
+        )
+    }
+
+    fun mapContact(user: User): TdLibContact {
+        val fullName = listOf(user.firstName, user.lastName)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .ifBlank { "Telegram User #${user.id}" }
+        val statusLabel = when (val st = user.status) {
+            is UserStatusOnline -> "Online"
+            is UserStatusRecently -> "Last seen recently"
+            is UserStatusLastWeek -> "Last seen within a week"
+            is UserStatusLastMonth -> "Last seen within a month"
+            is UserStatusOffline -> "Offline"
+            is UserStatusEmpty -> "Telegram Contact"
+        }
+        return TdLibContact(
+            userId = user.id,
+            displayName = fullName,
+            username = user.usernames?.activeUsernames?.firstOrNull(),
+            phoneNumber = user.phoneNumber,
+            statusLabel = statusLabel
+        )
+    }
+
+    fun mapFileToMedia(file: File, previous: TdLibMediaAttachment): TdLibMediaAttachment {
+        val total = maxOf(file.expectedSize, file.size, previous.expectedSizeBytes)
+        return previous.copy(
+            expectedSizeBytes = total,
+            localPath = file.local.path.takeIf { it.isNotBlank() } ?: previous.localPath,
+            isDownloadingActive = file.local.isDownloadingActive,
+            isDownloadingCompleted = file.local.isDownloadingCompleted,
+            downloadedBytes = file.local.downloadedSize,
+            isUploadingActive = file.remote.isUploadingActive,
+            isUploadingCompleted = file.remote.isUploadingCompleted,
+            uploadedBytes = file.remote.uploadedSize
+        )
+    }
+
+    private fun resolveSenderName(
+        sender: MessageSender,
+        usersById: Map<Long, User>,
+        chatsById: Map<Long, Chat>
+    ): String = when (sender) {
+        is MessageSenderUser -> resolveUserName(usersById[sender.userId]) ?: "User #${sender.userId}"
+        is MessageSenderChat -> chatsById[sender.chatId]?.title ?: "Channel #${sender.chatId}"
+    }
+
+    fun resolveUserName(user: User?): String? {
+        if (user == null) return null
+        return listOf(user.firstName, user.lastName)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .takeIf { it.isNotBlank() }
+            ?: user.usernames?.activeUsernames?.firstOrNull()?.let { "@$it" }
+    }
+
+    fun describeMessageContent(content: MessageContent): String = when (content) {
+        is MessageText -> content.text.text
+        is MessagePhoto -> content.caption.text.ifBlank { "[Photo]" }
+        is MessageVideo -> content.caption.text.ifBlank { "[Video] ${content.video.fileName}".trim() }
+        is MessageAudio -> content.caption.text.ifBlank { "[Audio] ${content.audio.fileName}".trim() }
+        is MessageDocument -> content.caption.text.ifBlank { "[Document] ${content.document.fileName}".trim() }
+        is MessageVoiceNote -> content.caption.text.ifBlank { "[Voice message · ${content.voiceNote.duration}s]" }
+        else -> "[${content::class.simpleName?.removePrefix("Message") ?: "Message"}]"
+    }
+
+    private fun extractTextAndMedia(content: MessageContent): Pair<String, TdLibMediaAttachment?> = when (content) {
+        is MessageText -> content.text.text to null
+        is MessagePhoto -> {
+            val bestSize = content.photo.sizes.lastOrNull()
+            val media = bestSize?.photo?.let { f ->
+                fromFile(
+                    file = f,
+                    kind = AttachmentKind.IMAGE,
+                    name = "photo_${f.id}.jpg",
+                    mime = "image/jpeg"
+                )
+            }
+            content.caption.text.ifBlank { "Photo" } to media
+        }
+        is MessageVideo -> {
+            val v = content.video
+            val media = fromFile(
+                file = v.video,
+                kind = AttachmentKind.VIDEO,
+                name = v.fileName.ifBlank { "video_${v.video.id}.mp4" },
+                mime = v.mimeType.ifBlank { "video/mp4" }
+            )
+            content.caption.text.ifBlank { v.fileName.ifBlank { "Video" } } to media
+        }
+        is MessageAudio -> {
+            val a = content.audio
+            val media = fromFile(
+                file = a.audio,
+                kind = AttachmentKind.AUDIO,
+                name = a.fileName.ifBlank { a.title.ifBlank { "audio_${a.audio.id}.mp3" } },
+                mime = a.mimeType.ifBlank { "audio/mpeg" },
+                voiceDuration = a.duration
+            )
+            content.caption.text.ifBlank { a.title.ifBlank { "Audio" } } to media
+        }
+        is MessageDocument -> {
+            val d = content.document
+            val media = fromFile(
+                file = d.document,
+                kind = AttachmentKind.DOCUMENT,
+                name = d.fileName.ifBlank { "document_${d.document.id}" },
+                mime = d.mimeType.ifBlank { "application/octet-stream" }
+            )
+            content.caption.text.ifBlank { d.fileName.ifBlank { "Document" } } to media
+        }
+        is MessageVoiceNote -> {
+            val vn = content.voiceNote
+            val media = fromFile(
+                file = vn.voice,
+                kind = AttachmentKind.VOICE,
+                name = "voice_${vn.voice.id}.ogg",
+                mime = vn.mimeType.ifBlank { "audio/ogg" },
+                voiceDuration = vn.duration
+            )
+            content.caption.text.ifBlank { "Voice Note (${vn.duration}s)" } to media
+        }
+        else -> describeMessageContent(content) to null
+    }
+
+    private fun fromFile(
+        file: File,
+        kind: AttachmentKind,
+        name: String,
+        mime: String,
+        voiceDuration: Int? = null
+    ): TdLibMediaAttachment {
+        val total = maxOf(file.expectedSize, file.size)
+        return TdLibMediaAttachment(
+            fileId = file.id,
+            kind = kind,
+            fileName = name,
+            mimeType = mime,
+            expectedSizeBytes = total,
+            localPath = file.local.path.takeIf { it.isNotBlank() },
+            isDownloadingActive = file.local.isDownloadingActive,
+            isDownloadingCompleted = file.local.isDownloadingCompleted,
+            downloadedBytes = file.local.downloadedSize,
+            isUploadingActive = file.remote.isUploadingActive,
+            isUploadingCompleted = file.remote.isUploadingCompleted,
+            uploadedBytes = file.remote.uploadedSize,
+            voiceDurationSec = voiceDuration
+        )
+    }
+}

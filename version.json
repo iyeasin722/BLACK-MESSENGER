@@ -1,0 +1,13 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0",
+  "apkUrl": "",
+  "sha256": "",
+  "mandatory": false,
+  "minSupportedVersion": 1,
+  "changelog": [
+    "Initial baseline release of BLACK MESSENGER",
+    "Telegram Mode via genuine TDLib MTProto and BLACK Mode via independent REST/WSS backend",
+    "Real-time BLACK WebRTC voice & video calling"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BLACK MESSENGER",
+  "description": "Hybrid native Android messaging platform combining official Telegram TDLib mode and an independent BLACK backend mode. Powered by Yeasin XYZ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
