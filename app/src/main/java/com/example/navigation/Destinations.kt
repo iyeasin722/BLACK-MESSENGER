@@ -45,6 +45,9 @@ data class ChatDetailRoute(
 data object UploadManagerRoute
 
 @Serializable
+data object LoginRoute
+
+@Serializable
 data object TelegramAuthRoute
 
 @Serializable

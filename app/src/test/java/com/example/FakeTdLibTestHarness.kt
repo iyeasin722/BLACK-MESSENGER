@@ -10,6 +10,7 @@ import com.example.tdlib.TdLibSessionDriverFactory
 import com.example.tdlib.TelegramMediaStaging
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.AuthorizationState
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
 import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
 import dev.g000sha256.tdl.dto.Chat
@@ -300,7 +301,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         TdLibTestFactories.makeFile(id = 88, size = 5_000L, isDownloadingActive = true, isDownloadingCompleted = false, downloadedSize = 1_000L)
     )
 
+    private var currentAuthState: AuthorizationState = AuthorizationStateWaitTdlibParameters()
+
     fun emitAuthState(state: AuthorizationState) {
+        currentAuthState = state
         _authUpdates.tryEmit(UpdateAuthorizationState(state))
     }
 
@@ -332,6 +336,9 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     fun emitFile(file: File) {
         _fileUpdates.tryEmit(UpdateFile(file))
     }
+
+    override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
+        tdlSuccess(currentAuthState)
 
     override suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok> {
         logVerbosityLevel = level

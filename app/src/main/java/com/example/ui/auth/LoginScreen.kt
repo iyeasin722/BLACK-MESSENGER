@@ -1,0 +1,1300 @@
+package com.example.ui.auth
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.core.designsystem.BannerTone
+import com.example.core.designsystem.BlackMonogramTile
+import com.example.core.designsystem.HonestStatusChip
+import com.example.core.designsystem.IntegrationBanner
+import com.example.core.model.ThemePreference
+import com.example.tdlib.CountryDialEntry
+import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibConnectionState
+import com.example.ui.theme.BlackMessengerTheme
+import com.example.ui.theme.LocalBlackExtendedColors
+
+/**
+ * Dedicated Jetpack Compose LoginScreen implementing the official Telegram TDLib authentication flow:
+ * WaitTdlibParameters -> WaitPhoneNumber -> WaitCode -> WaitRegistration / WaitPassword -> Ready.
+ */
+@Composable
+fun LoginScreen(
+    onBack: () -> Unit = {},
+    onLoginSuccess: () -> Unit = {},
+    viewModel: LoginViewModel = hiltViewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var showCountryPicker by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var sawUnauthenticatedState by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.authState) {
+        if (state.authState !is TdLibAuthState.Ready) {
+            sawUnauthenticatedState = true
+        } else if (sawUnauthenticatedState) {
+            onLoginSuccess()
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadRegistrationProfilePhoto(uri)
+        }
+    }
+
+    LoginContent(
+        state = state,
+        onBack = onBack,
+        onOpenCountryPicker = { showCountryPicker = true },
+        onSelectCountry = viewModel::selectCountry,
+        onPhoneChange = viewModel::updatePhone,
+        onNextClick = viewModel::onNextClicked,
+        onOtpChange = viewModel::updateOtp,
+        onSubmitOtp = viewModel::submitOtp,
+        onResendCode = viewModel::resendCode,
+        onEditPhoneNumber = viewModel::recheckEnvironment,
+        onFirstNameChange = viewModel::updateFirstName,
+        onLastNameChange = viewModel::updateLastName,
+        onPickRegistrationPhoto = {
+            photoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        },
+        onSubmitRegistration = viewModel::submitRegistration,
+        onPasswordChange = viewModel::updatePassword,
+        onSubmitPassword = viewModel::submitPassword,
+        onStartPasswordRecovery = viewModel::startPasswordRecovery,
+        onExitRecoveryMode = viewModel::exitRecoveryMode,
+        onRecoveryCodeChange = viewModel::updateRecoveryCode,
+        onNewRecoveryPasswordChange = viewModel::updateNewRecoveryPassword,
+        onNewRecoveryHintChange = viewModel::updateNewRecoveryHint,
+        onSubmitPasswordRecovery = viewModel::submitPasswordRecovery,
+        onRetryInitialization = viewModel::recheckEnvironment,
+        onContinueToChats = onLoginSuccess,
+        onRequestLogout = { showLogoutConfirm = true }
+    )
+
+    if (showCountryPicker) {
+        CountryPickerBottomSheet(
+            selectedCountry = state.selectedCountry,
+            onSelectCountry = viewModel::selectCountry,
+            onDismiss = { showCountryPicker = false }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        val ext = LocalBlackExtendedColors.current
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Log Out of Telegram?") },
+            text = {
+                Text("TDLib will sign out of this MTProto session and return to phone number login.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutConfirm = false
+                        viewModel.logout()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Log Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun LoginContent(
+    state: TelegramAuthUiState,
+    onBack: () -> Unit = {},
+    onOpenCountryPicker: () -> Unit = {},
+    onSelectCountry: (CountryDialEntry) -> Unit = {},
+    onPhoneChange: (String) -> Unit = {},
+    onNextClick: () -> Unit = {},
+    onOtpChange: (String) -> Unit = {},
+    onSubmitOtp: () -> Unit = {},
+    onResendCode: () -> Unit = {},
+    onEditPhoneNumber: () -> Unit = {},
+    onFirstNameChange: (String) -> Unit = {},
+    onLastNameChange: (String) -> Unit = {},
+    onPickRegistrationPhoto: () -> Unit = {},
+    onSubmitRegistration: () -> Unit = {},
+    onPasswordChange: (String) -> Unit = {},
+    onSubmitPassword: () -> Unit = {},
+    onStartPasswordRecovery: () -> Unit = {},
+    onExitRecoveryMode: () -> Unit = {},
+    onRecoveryCodeChange: (String) -> Unit = {},
+    onNewRecoveryPasswordChange: (String) -> Unit = {},
+    onNewRecoveryHintChange: (String) -> Unit = {},
+    onSubmitPasswordRecovery: () -> Unit = {},
+    onRetryInitialization: () -> Unit = {},
+    onContinueToChats: () -> Unit = {},
+    onRequestLogout: () -> Unit = {}
+) {
+    val ext = LocalBlackExtendedColors.current
+    val accent = ext.cyanAccent
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+
+    Scaffold(
+        containerColor = ext.voidBackground,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(ext.voidBackground)
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Minimal Telegram-style top navigation & connection status row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("login_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    HonestStatusChip(
+                        label = state.connectionState.label,
+                        accentColor = if (state.connectionState == TdLibConnectionState.READY) ext.success else accent
+                    )
+
+                    IconButton(
+                        onClick = onRetryInitialization,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("login_refresh_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Reconnect TDLib",
+                            tint = accent
+                        )
+                    }
+                }
+
+                if (state.feedbackMessage != null) {
+                    IntegrationBanner(
+                        title = "Telegram Authentication",
+                        body = state.feedbackMessage,
+                        tone = BannerTone.WARNING
+                    )
+                }
+
+                val stepKey = when (state.authState) {
+                    is TdLibAuthState.EnvironmentIncomplete -> "env"
+                    TdLibAuthState.LoggingOut,
+                    TdLibAuthState.Closing -> "loading"
+                    TdLibAuthState.Uninitialized,
+                    TdLibAuthState.WaitTdlibParameters,
+                    TdLibAuthState.WaitPhoneNumber -> "phone"
+                    is TdLibAuthState.WaitCode -> "code"
+                    is TdLibAuthState.WaitRegistration -> "register"
+                    is TdLibAuthState.WaitPassword -> "password"
+                    is TdLibAuthState.Ready -> "ready"
+                    TdLibAuthState.Closed,
+                    is TdLibAuthState.Error -> "error"
+                }
+
+                AnimatedContent(
+                    targetState = stepKey,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                    },
+                    label = "tdlib_login_step"
+                ) { _ ->
+                    when (val auth = state.authState) {
+                        is TdLibAuthState.EnvironmentIncomplete -> {
+                            EnvironmentMissingStep(
+                                detail = auth.detail,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onRetry = onRetryInitialization
+                            )
+                        }
+
+                        TdLibAuthState.LoggingOut,
+                        TdLibAuthState.Closing -> {
+                            ConnectingStep(
+                                statusLabel = when (auth) {
+                                    TdLibAuthState.LoggingOut -> "Signing out of Telegram..."
+                                    else -> "Closing local session..."
+                                },
+                                accent = accent
+                            )
+                        }
+
+                        TdLibAuthState.Uninitialized,
+                        TdLibAuthState.WaitTdlibParameters,
+                        TdLibAuthState.WaitPhoneNumber -> {
+                            PhoneNumberStep(
+                                selectedCountry = state.selectedCountry,
+                                phoneInput = state.phoneInput,
+                                formattedPreview = state.formattedPreviewE164,
+                                isInitializingTdLib = auth !is TdLibAuthState.WaitPhoneNumber,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onOpenCountryPicker = onOpenCountryPicker,
+                                onSelectCountry = onSelectCountry,
+                                onPhoneChange = onPhoneChange,
+                                onNextClick = onNextClick
+                            )
+                        }
+
+                        is TdLibAuthState.WaitCode -> {
+                            VerificationCodeStep(
+                                phoneMasked = auth.phoneNumberMasked,
+                                deliveryMethod = auth.deliveryMethod,
+                                otpInput = state.otpInput,
+                                resendCountdownSec = state.resendCountdownSec,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onOtpChange = onOtpChange,
+                                onSubmitOtp = onSubmitOtp,
+                                onResendCode = onResendCode,
+                                onEditPhone = onEditPhoneNumber
+                            )
+                        }
+
+                        is TdLibAuthState.WaitRegistration -> {
+                            RegistrationStep(
+                                firstName = state.firstNameInput,
+                                lastName = state.lastNameInput,
+                                termsOfService = auth.termsOfServiceText,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onFirstNameChange = onFirstNameChange,
+                                onLastNameChange = onLastNameChange,
+                                onPickPhoto = onPickRegistrationPhoto,
+                                onSubmitRegistration = onSubmitRegistration
+                            )
+                        }
+
+                        is TdLibAuthState.WaitPassword -> {
+                            TwoStepPasswordStep(
+                                hint = auth.hint,
+                                hasRecoveryEmail = auth.hasRecoveryEmailAddress,
+                                recoveryEmailPattern = state.recoveryEmailPattern ?: auth.recoveryEmailPattern,
+                                passwordInput = state.passwordInput,
+                                isRecoveryMode = state.isRecoveryMode,
+                                recoveryCodeInput = state.recoveryCodeInput,
+                                newRecoveryPasswordInput = state.newRecoveryPasswordInput,
+                                newRecoveryHintInput = state.newRecoveryHintInput,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onPasswordChange = onPasswordChange,
+                                onSubmitPassword = onSubmitPassword,
+                                onStartRecovery = onStartPasswordRecovery,
+                                onExitRecovery = onExitRecoveryMode,
+                                onRecoveryCodeChange = onRecoveryCodeChange,
+                                onNewRecoveryPasswordChange = onNewRecoveryPasswordChange,
+                                onNewRecoveryHintChange = onNewRecoveryHintChange,
+                                onSubmitRecovery = onSubmitPasswordRecovery
+                            )
+                        }
+
+                        is TdLibAuthState.Ready -> {
+                            AuthenticatedReadyStep(
+                                auth = auth,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onContinueToChats = onContinueToChats,
+                                onRequestLogout = onRequestLogout
+                            )
+                        }
+
+                        TdLibAuthState.Closed,
+                        is TdLibAuthState.Error -> {
+                            SessionErrorStep(
+                                message = (auth as? TdLibAuthState.Error)?.message
+                                    ?: "TDLib session closed. Tap below to reconnect.",
+                                accent = accent,
+                                onAccent = onAccent,
+                                onRetry = onRetryInitialization
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginStepEmblem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color
+) {
+    val ext = LocalBlackExtendedColors.current
+    Box(
+        modifier = Modifier
+            .size(76.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        accent.copy(alpha = 0.22f),
+                        ext.telegramAccent.copy(alpha = 0.12f)
+                    )
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(34.dp)
+        )
+    }
+}
+
+@Composable
+private fun ConnectingStep(
+    statusLabel: String,
+    accent: Color
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(38.dp),
+            color = accent,
+            strokeWidth = 3.dp
+        )
+        Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Preparing TDLib MTProto handshake and Keystore-encrypted session storage.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.subtleText,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun PhoneNumberStep(
+    selectedCountry: CountryDialEntry,
+    phoneInput: String,
+    formattedPreview: String,
+    isInitializingTdLib: Boolean,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onOpenCountryPicker: () -> Unit,
+    onSelectCountry: (CountryDialEntry) -> Unit,
+    onPhoneChange: (String) -> Unit,
+    onNextClick: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    var dialCodeDigits by remember(selectedCountry.dialCode) {
+        mutableStateOf(selectedCountry.dialCode.removePrefix("+"))
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.AutoMirrored.Filled.Send, accent = accent)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Your phone number",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "Please confirm your country code and enter your phone number.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+            if (isInitializingTdLib) {
+                Text(
+                    text = "Connecting to Telegram TDLib...",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        // Official Telegram Country Selector Row
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .minimumInteractiveComponentSize()
+                .clickable { onOpenCountryPicker() }
+                .testTag("login_country_selector"),
+            shape = RoundedCornerShape(12.dp),
+            color = ext.cardSurface,
+            border = BorderStroke(1.dp, ext.cardBorder)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(text = selectedCountry.flagEmoji, fontSize = 22.sp)
+                Text(
+                    text = selectedCountry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "Choose country",
+                    tint = ext.subtleText
+                )
+            }
+        }
+
+        // Official Telegram split Country Code + Phone Number text fields
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            OutlinedTextField(
+                value = dialCodeDigits,
+                onValueChange = { raw ->
+                    val cleaned = raw.filter { it.isDigit() }.take(4)
+                    dialCodeDigits = cleaned
+                    val matched = com.example.tdlib.CountryCodeCatalog.countries
+                        .firstOrNull { it.dialCode == "+$cleaned" }
+                    if (matched != null) {
+                        onSelectCountry(matched)
+                    }
+                },
+                label = { Text("Code") },
+                prefix = {
+                    Text(
+                        text = "+",
+                        color = accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                ),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next
+                ),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = ext.cardBorder,
+                    focusedLabelColor = accent
+                ),
+                modifier = Modifier
+                    .width(104.dp)
+                    .testTag("login_country_code_input")
+            )
+
+            OutlinedTextField(
+                value = phoneInput,
+                onValueChange = onPhoneChange,
+                label = { Text("Phone number") },
+                placeholder = { Text(selectedCountry.exampleHint) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (!isSubmitting) onNextClick() }
+                ),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = ext.cardBorder,
+                    focusedLabelColor = accent
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("login_phone_input")
+            )
+        }
+
+        if (phoneInput.isNotBlank()) {
+            Text(
+                text = "Telegram format: $formattedPreview",
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.subtleText,
+                modifier = Modifier.align(Alignment.Start)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Button(
+            onClick = onNextClick,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_next_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = onAccent
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text("Connecting...", fontWeight = FontWeight.Bold)
+            } else {
+                Text("Next", fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.telegram_disclosure_body),
+            style = MaterialTheme.typography.labelSmall,
+            color = ext.subtleText,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun VerificationCodeStep(
+    phoneMasked: String,
+    deliveryMethod: String,
+    otpInput: String,
+    resendCountdownSec: Int,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onOtpChange: (String) -> Unit,
+    onSubmitOtp: () -> Unit,
+    onResendCode: () -> Unit,
+    onEditPhone: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.Sms, accent = accent)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Enter code",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "We've sent a verification code to $phoneMasked via $deliveryMethod.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        OutlinedTextField(
+            value = otpInput,
+            onValueChange = onOtpChange,
+            label = { Text("Verification code") },
+            placeholder = { Text("•••••") },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 8.sp,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { if (!isSubmitting) onSubmitOtp() }
+            ),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = accent,
+                unfocusedBorderColor = ext.cardBorder,
+                focusedLabelColor = accent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("login_otp_input")
+        )
+
+        Button(
+            onClick = onSubmitOtp,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_submit_otp_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            Text(if (isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onResendCode,
+                enabled = !isSubmitting && resendCountdownSec == 0,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("login_resend_code_btn")
+            ) {
+                Text(
+                    text = if (resendCountdownSec > 0) {
+                        "Resend (${resendCountdownSec}s)"
+                    } else {
+                        "Resend Code"
+                    },
+                    maxLines = 1
+                )
+            }
+
+            OutlinedButton(
+                onClick = onEditPhone,
+                enabled = !isSubmitting,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("login_edit_phone_btn")
+            ) {
+                Text("Wrong Number?", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegistrationStep(
+    firstName: String,
+    lastName: String,
+    termsOfService: String,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onFirstNameChange: (String) -> Unit,
+    onLastNameChange: (String) -> Unit,
+    onPickPhoto: () -> Unit,
+    onSubmitRegistration: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(84.dp)
+                .clip(CircleShape)
+                .minimumInteractiveComponentSize()
+                .clickable { onPickPhoto() }
+                .testTag("login_reg_photo_btn"),
+            shape = CircleShape,
+            color = accent.copy(alpha = 0.14f),
+            border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.AddAPhoto,
+                    contentDescription = "Add profile photo",
+                    tint = accent,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+
+        Text(
+            text = "Your Info",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Enter your name and add an optional profile picture.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ext.subtleText,
+            textAlign = TextAlign.Center
+        )
+
+        OutlinedTextField(
+            value = firstName,
+            onValueChange = onFirstNameChange,
+            label = { Text("First name (required)") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("login_reg_first_input")
+        )
+
+        OutlinedTextField(
+            value = lastName,
+            onValueChange = onLastNameChange,
+            label = { Text("Last name (optional)") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("login_reg_last_input")
+        )
+
+        if (termsOfService.isNotBlank()) {
+            Text(
+                text = termsOfService,
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Button(
+            onClick = onSubmitRegistration,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_submit_reg_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            Text(if (isSubmitting) "Creating Account..." else "Sign Up", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun TwoStepPasswordStep(
+    hint: String?,
+    hasRecoveryEmail: Boolean,
+    recoveryEmailPattern: String?,
+    passwordInput: String,
+    isRecoveryMode: Boolean,
+    recoveryCodeInput: String,
+    newRecoveryPasswordInput: String,
+    newRecoveryHintInput: String,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onPasswordChange: (String) -> Unit,
+    onSubmitPassword: () -> Unit,
+    onStartRecovery: () -> Unit,
+    onExitRecovery: () -> Unit,
+    onRecoveryCodeChange: (String) -> Unit,
+    onNewRecoveryPasswordChange: (String) -> Unit,
+    onNewRecoveryHintChange: (String) -> Unit,
+    onSubmitRecovery: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.Lock, accent = accent)
+
+        Text(
+            text = if (isRecoveryMode) "Recover Password" else "Your Password",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = if (isRecoveryMode) {
+                "Enter the recovery code sent to ${recoveryEmailPattern ?: "your recovery email"}."
+            } else {
+                "Your account is protected with Telegram two-step verification."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = ext.subtleText,
+            textAlign = TextAlign.Center
+        )
+
+        if (!isRecoveryMode) {
+            if (!hint.isNullOrBlank()) {
+                HonestStatusChip(label = "Hint: $hint", accentColor = accent)
+            }
+
+            OutlinedTextField(
+                value = passwordInput,
+                onValueChange = onPasswordChange,
+                label = { Text("Cloud password") },
+                singleLine = true,
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { passwordVisible = !passwordVisible },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("login_password_toggle_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (!isSubmitting) onSubmitPassword() }
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_password_input")
+            )
+
+            Button(
+                onClick = onSubmitPassword,
+                enabled = !isSubmitting,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("login_submit_password_btn"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = onAccent
+                )
+            ) {
+                Text(if (isSubmitting) "Checking Password..." else "Unlock", fontWeight = FontWeight.Bold)
+            }
+
+            if (hasRecoveryEmail) {
+                TextButton(
+                    onClick = onStartRecovery,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("login_forgot_password_btn")
+                ) {
+                    Text(
+                        text = "Forgot password? Recover via ${recoveryEmailPattern ?: "email"}",
+                        color = accent
+                    )
+                }
+            }
+        } else {
+            OutlinedTextField(
+                value = recoveryCodeInput,
+                onValueChange = onRecoveryCodeChange,
+                label = { Text("Email recovery code") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = newRecoveryPasswordInput,
+                onValueChange = onNewRecoveryPasswordChange,
+                label = { Text("New cloud password (or blank to clear)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = newRecoveryHintInput,
+                onValueChange = onNewRecoveryHintChange,
+                label = { Text("New hint (optional)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onExitRecovery,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                ) {
+                    Text("Back")
+                }
+                Button(
+                    onClick = onSubmitRecovery,
+                    enabled = !isSubmitting,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = onAccent
+                    )
+                ) {
+                    Text("Reset Password", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedReadyStep(
+    auth: TdLibAuthState.Ready,
+    accent: Color,
+    onAccent: Color,
+    onContinueToChats: () -> Unit,
+    onRequestLogout: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        BlackMonogramTile(
+            name = auth.userDisplayName,
+            sizeDp = 80,
+            photoPath = auth.profilePhotoPath
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = auth.userDisplayName,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = "Authenticated",
+                tint = ext.success,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Text(
+            text = listOfNotNull(
+                auth.username?.let { "@$it" },
+                auth.phoneMasked.takeIf { it.isNotBlank() }
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+            color = accent
+        )
+
+        HonestStatusChip(
+            label = "MTPROTO AUTHENTICATED · TDLIB ENCRYPTED DB",
+            accentColor = ext.success
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Button(
+            onClick = onContinueToChats,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_continue_chats_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            Text("Continue to Chats", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onRequestLogout,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("login_logout_btn")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = null,
+                tint = ext.danger,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Log Out", color = ext.danger)
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentMissingStep(
+    detail: String,
+    accent: Color,
+    onAccent: Color,
+    onRetry: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.ErrorOutline, accent = LocalBlackExtendedColors.current.warning)
+        IntegrationBanner(
+            title = "Telegram App API Credentials Needed",
+            body = detail,
+            tone = BannerTone.WARNING
+        )
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_retry_btn"),
+            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+        ) {
+            Text("Retry Initialization", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun SessionErrorStep(
+    message: String,
+    accent: Color,
+    onAccent: Color,
+    onRetry: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.ErrorOutline, accent = ext.danger)
+        IntegrationBanner(
+            title = "TDLib Connection Interrupted",
+            body = message,
+            tone = BannerTone.WARNING
+        )
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_retry_btn"),
+            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+        ) {
+            Text("Reconnect to Telegram", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun LoginPhoneStepPreview() {
+    BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+        LoginContent(
+            state = TelegramAuthUiState(
+                authState = TdLibAuthState.WaitPhoneNumber,
+                connectionState = TdLibConnectionState.CONNECTING,
+                phoneInput = "1712345678"
+            )
+        )
+    }
+}

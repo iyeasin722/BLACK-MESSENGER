@@ -84,4 +84,10 @@ class DrawerViewModel @Inject constructor(
             )
         }
     }
+
+    fun markOnboardingCompleted() {
+        viewModelScope.launch {
+            tokenStore.setOnboardingCompleted(true)
+        }
+    }
 }

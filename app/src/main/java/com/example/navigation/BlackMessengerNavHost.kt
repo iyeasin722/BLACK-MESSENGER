@@ -86,6 +86,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.model.ChatSummary
+import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.TelegramAuthScreen
 import com.example.ui.calls.CallsScreen
 import com.example.ui.chatdetail.ChatDetailScreen
@@ -267,7 +268,7 @@ fun BlackMessengerNavHost(
                 onToggleTheme = { drawerViewModel.toggleLightDark(ext.isDark) },
                 onHeaderClick = {
                     navigateFromDrawer(
-                        if (drawerTelemetry.isTelegramReady) ProfileRoute else TelegramAuthRoute
+                        if (drawerTelemetry.isTelegramReady) ProfileRoute else LoginRoute
                     )
                 },
                 onNavigate = ::navigateFromDrawer
@@ -322,6 +323,9 @@ fun BlackMessengerNavHost(
                                     navController.navigate(HomeRoute) {
                                         popUpTo<OnboardingRoute> { inclusive = true }
                                     }
+                                },
+                                onStartMessaging = {
+                                    navController.navigate(LoginRoute) { launchSingleTop = true }
                                 }
                             )
                         }
@@ -329,7 +333,7 @@ fun BlackMessengerNavHost(
                             HomeScreen(
                                 onOpenDrawer = { drawerScope.launch { drawerState.open() } },
                                 onOpenChats = { navigateTopLevel(ChatsRoute) },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
                                 onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
                                 onOpenContacts = { navController.navigate(ContactsRoute) },
@@ -344,7 +348,7 @@ fun BlackMessengerNavHost(
                                 showBackButton = true,
                                 onBack = { navController.popBackStack() },
                                 onOpenChat = { chat -> openChatDetail(chat) },
-                                onOpenAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenAuth = { navController.navigate(LoginRoute) },
                                 onOpenUploads = { navController.navigate(UploadManagerRoute) },
                                 onOpenContacts = { navController.navigate(ContactsRoute) }
                             )
@@ -352,7 +356,7 @@ fun BlackMessengerNavHost(
                         composable<ContactsRoute> {
                             ContactsScreen(
                                 onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onStartChat = { chat -> openChatDetail(chat) },
                                 onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) }
                             )
@@ -360,7 +364,7 @@ fun BlackMessengerNavHost(
                         composable<CallsRoute> {
                             CallsScreen(
                                 onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onOpenArchitecture = { navController.navigate(ArchitectureRoute) }
                             )
                         }
@@ -422,13 +426,25 @@ fun BlackMessengerNavHost(
                                 title = args.title,
                                 onBack = { navController.popBackStack() },
                                 onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) }
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) }
                             )
                         }
                         composable<UploadManagerRoute> {
                             UploadManagerScreen(
                                 showBackButton = true,
                                 onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<LoginRoute> {
+                            LoginScreen(
+                                onBack = { navController.popBackStack() },
+                                onLoginSuccess = {
+                                    drawerViewModel.markOnboardingCompleted()
+                                    navController.navigate(HomeRoute) {
+                                        popUpTo(navController.graph.id) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
                         composable<TelegramAuthRoute> {

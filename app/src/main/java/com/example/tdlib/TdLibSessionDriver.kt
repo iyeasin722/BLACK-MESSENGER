@@ -6,6 +6,7 @@ import com.example.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
 import dev.g000sha256.tdl.dto.BlockListMain
@@ -144,6 +145,7 @@ interface TdLibSessionDriver {
     val userUpdates: Flow<UpdateUser>
     val fileUpdates: Flow<UpdateFile>
 
+    suspend fun getAuthorizationState(): TdlResult<AuthorizationState>
     suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok>
     suspend fun setTdlibParameters(
         databaseDirectory: String,
@@ -311,6 +313,9 @@ class TdlCoroutinesSessionDriver(
 
     override val fileUpdates: Flow<UpdateFile>
         get() = client.fileUpdates
+
+    override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
+        client.getAuthorizationState()
 
     override suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok> =
         client.setLogVerbosityLevel(newVerbosityLevel = level)

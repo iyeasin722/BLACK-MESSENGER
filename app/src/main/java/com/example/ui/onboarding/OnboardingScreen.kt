@@ -122,6 +122,7 @@ class OnboardingViewModel @Inject constructor(
 @Composable
 fun OnboardingScreen(
     onFinished: () -> Unit,
+    onStartMessaging: (() -> Unit)? = null,
     viewModel: OnboardingViewModel = hiltViewModel(),
     authViewModel: TelegramAuthViewModel = hiltViewModel()
 ) {
@@ -147,31 +148,41 @@ fun OnboardingScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ext.voidBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        contentAlignment = Alignment.Center
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = ext.voidBackground,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
-            when (currentStep) {
-                OnboardingStep.WELCOME -> {
-                    WelcomeStepContent(
-                        onStartMessaging = { currentStep = OnboardingStep.TELEGRAM_AUTH },
-                        onOpenTos = { showLegalDialogTitle = "Terms of Service" },
-                        onOpenPrivacy = { showLegalDialogTitle = "Privacy Policy" },
-                        onExploreWorkspace = {
-                            viewModel.completeOnboarding(permissionsGrantedStep = false, onFinished = onFinished)
-                        }
-                    )
-                }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+            ) {
+                when (currentStep) {
+                    OnboardingStep.WELCOME -> {
+                        WelcomeStepContent(
+                            onStartMessaging = {
+                                if (onStartMessaging != null) {
+                                    onStartMessaging()
+                                } else {
+                                    currentStep = OnboardingStep.TELEGRAM_AUTH
+                                }
+                            },
+                            onOpenTos = { showLegalDialogTitle = "Terms of Service" },
+                            onOpenPrivacy = { showLegalDialogTitle = "Privacy Policy" },
+                            onExploreWorkspace = {
+                                viewModel.completeOnboarding(permissionsGrantedStep = false, onFinished = onFinished)
+                            }
+                        )
+                    }
 
                 OnboardingStep.TELEGRAM_AUTH -> {
                     TelegramOnboardingAuthStep(
@@ -185,13 +196,14 @@ fun OnboardingScreen(
                     )
                 }
 
-                OnboardingStep.PERMISSIONS -> {
-                    PermissionsStepContent(
-                        onBack = { currentStep = OnboardingStep.WELCOME },
-                        onFinish = {
-                            viewModel.completeOnboarding(permissionsGrantedStep = true, onFinished = onFinished)
-                        }
-                    )
+                    OnboardingStep.PERMISSIONS -> {
+                        PermissionsStepContent(
+                            onBack = { currentStep = OnboardingStep.WELCOME },
+                            onFinish = {
+                                viewModel.completeOnboarding(permissionsGrantedStep = true, onFinished = onFinished)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -443,13 +455,21 @@ private fun TelegramOnboardingAuthStep(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(36.dp), color = ext.cyanAccent)
-                    Text("Connecting to Telegram...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Preparing Keystore-encrypted TDLib storage and MTProto handshake.",
+                        text = "Connecting to Telegram...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Preparing Keystore-encrypted TDLib storage and MTProto handshake.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.subtleText,
                         textAlign = TextAlign.Center
                     )
+                    TextButton(onClick = authViewModel::recheckEnvironment) {
+                        Text("Retry Connection", color = ext.cyanAccent)
+                    }
                 }
             }
 

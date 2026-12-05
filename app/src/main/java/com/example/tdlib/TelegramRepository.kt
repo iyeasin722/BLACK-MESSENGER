@@ -47,6 +47,7 @@ import dev.g000sha256.tdl.dto.UserPrivacySettingShowLinkInForwardedMessages
 import dev.g000sha256.tdl.dto.UserPrivacySettingShowPhoneNumber
 import dev.g000sha256.tdl.dto.UserPrivacySettingShowProfilePhoto
 import dev.g000sha256.tdl.dto.UserPrivacySettingShowStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,7 @@ class TelegramRepository private constructor(
     }
 
     private val initMutex = Mutex()
+    private val authMutex = Mutex()
     private val transferLock = Any()
 
     private var activeDriver: TdLibSessionDriver? = null
@@ -162,7 +164,17 @@ class TelegramRepository private constructor(
 
     suspend fun initializeClient(forceRestart: Boolean = false) {
         initMutex.withLock {
-            if (!forceRestart && activeDriver != null && _authState.value !is TdLibAuthState.Closed) {
+            val currentAuth = _authState.value
+            if (!forceRestart && activeDriver != null &&
+                currentAuth !is TdLibAuthState.Closed &&
+                currentAuth !is TdLibAuthState.Error
+            ) {
+                if (currentAuth is TdLibAuthState.Uninitialized) {
+                    val synced = runCatching { activeDriver?.getAuthorizationState() }.getOrNull()
+                    if (synced is TdlResult.Success) {
+                        activeDriver?.let { handleAuthorizationState(it, synced.result) }
+                    }
+                }
                 return
             }
 
@@ -189,7 +201,13 @@ class TelegramRepository private constructor(
                 return
             }
 
+            val previousDriver = activeDriver
+            activeDriver = null
             tearDownCollectorsLocked()
+            if (previousDriver != null) {
+                runCatching { previousDriver.close() }
+            }
+            _authState.value = TdLibAuthState.Uninitialized
 
             val driver = try {
                 driverFactory.create()
@@ -201,8 +219,16 @@ class TelegramRepository private constructor(
             }
 
             activeDriver = driver
-            runCatching { driver.setLogVerbosityLevel(1) }
+            // Subscribe collectors BEFORE triggering TDLib requests so no initial AuthorizationState update is missed.
             startCollectors(driver)
+            runCatching { driver.setLogVerbosityLevel(1) }
+
+            if (_authState.value is TdLibAuthState.Uninitialized) {
+                val initialStateRes = runCatching { driver.getAuthorizationState() }.getOrNull()
+                if (initialStateRes is TdlResult.Success && _authState.value is TdLibAuthState.Uninitialized) {
+                    handleAuthorizationState(driver, initialStateRes.result)
+                }
+            }
         }
     }
 
@@ -1387,104 +1413,118 @@ class TelegramRepository private constructor(
         driver: TdLibSessionDriver,
         state: AuthorizationState
     ) {
-        when (state) {
-            is AuthorizationStateWaitTdlibParameters -> {
-                _authState.value = TdLibAuthState.WaitTdlibParameters
-                val dbKey = encryptionKeyProvider.getOrCreateTdLibDbEncryptionKey()
-                val res = driver.setTdlibParameters(
-                    databaseDirectory = environment.databaseDir.absolutePath,
-                    filesDirectory = environment.filesDir.absolutePath,
-                    databaseEncryptionKey = dbKey,
-                    apiId = environment.apiId,
-                    apiHash = environment.apiHash,
-                    systemLanguageCode = environment.systemLanguageCode,
-                    deviceModel = environment.deviceModel,
-                    systemVersion = environment.systemVersion,
-                    applicationVersion = environment.applicationVersion
-                )
-                if (res is TdlResult.Failure) {
-                    _authState.value = TdLibAuthState.Error("SetTdlibParameters failed (${res.code}): ${res.message}")
+        var shouldRestartAfterUnlock = false
+        authMutex.withLock {
+            try {
+                when (state) {
+                    is AuthorizationStateWaitTdlibParameters -> {
+                        if (_authState.value is TdLibAuthState.WaitTdlibParameters) {
+                            return@withLock
+                        }
+                        _authState.value = TdLibAuthState.WaitTdlibParameters
+                        val dbKey = encryptionKeyProvider.getOrCreateTdLibDbEncryptionKey()
+                        val res = driver.setTdlibParameters(
+                            databaseDirectory = environment.databaseDir.absolutePath,
+                            filesDirectory = environment.filesDir.absolutePath,
+                            databaseEncryptionKey = dbKey,
+                            apiId = environment.apiId,
+                            apiHash = environment.apiHash,
+                            systemLanguageCode = environment.systemLanguageCode,
+                            deviceModel = environment.deviceModel,
+                            systemVersion = environment.systemVersion,
+                            applicationVersion = environment.applicationVersion
+                        )
+                        if (res is TdlResult.Failure) {
+                            _authState.value = TdLibAuthState.Error("SetTdlibParameters failed (${res.code}): ${res.message}")
+                        }
+                    }
+
+                    is AuthorizationStateWaitPhoneNumber -> {
+                        _authState.value = TdLibAuthState.WaitPhoneNumber
+                    }
+
+                    is AuthorizationStateWaitCode -> {
+                        val masked = maskPhoneNumber(
+                            state.codeInfo.phoneNumber.ifBlank { lastSubmittedPhone }
+                        )
+                        _authState.value = TdLibAuthState.WaitCode(
+                            phoneNumberMasked = masked,
+                            deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(state.codeInfo.type),
+                            timeoutSec = state.codeInfo.timeout
+                        )
+                    }
+
+                    is AuthorizationStateWaitRegistration -> {
+                        _authState.value = TdLibAuthState.WaitRegistration(
+                            termsOfServiceText = state.termsOfService.text.text
+                        )
+                    }
+
+                    is AuthorizationStateWaitPassword -> {
+                        _authState.value = TdLibAuthState.WaitPassword(
+                            hint = state.passwordHint.takeIf { it.isNotBlank() },
+                            hasRecoveryEmailAddress = state.hasRecoveryEmailAddress,
+                            recoveryEmailPattern = state.recoveryEmailAddressPattern.takeIf { it.isNotBlank() }
+                        )
+                    }
+
+                    is AuthorizationStateReady -> {
+                        val meRes = driver.getMe()
+                        val me = (meRes as? TdlResult.Success)?.result
+                        if (me != null) {
+                            rawUsers[me.id] = me
+                        }
+                        val displayName = TdLibDtoMappers.resolveUserName(me) ?: "Telegram User"
+                        val phone = me?.phoneNumber?.takeIf { it.isNotBlank() }
+                            ?.let { maskPhoneNumber("+$it") }
+                            ?: maskPhoneNumber(lastSubmittedPhone)
+                        val username = me?.usernames?.activeUsernames?.firstOrNull()
+                        _authState.value = TdLibAuthState.Ready(
+                            userDisplayName = displayName,
+                            phoneMasked = phone,
+                            userId = me?.id ?: 0L,
+                            username = username
+                        )
+                        scope.launch {
+                            refreshMeProfile()
+                            refreshChats()
+                            loadContacts()
+                        }
+                    }
+
+                    is AuthorizationStateLoggingOut -> {
+                        _authState.value = TdLibAuthState.LoggingOut
+                        clearInMemoryCaches()
+                    }
+
+                    is AuthorizationStateClosing -> {
+                        _authState.value = TdLibAuthState.Closing
+                    }
+
+                    is AuthorizationStateClosed -> {
+                        _authState.value = TdLibAuthState.Closed
+                        val shouldRestart = restartAfterClose
+                        restartAfterClose = false
+                        tearDownCollectorsLocked()
+                        activeDriver = null
+                        shouldRestartAfterUnlock = shouldRestart
+                    }
+
+                    else -> {
+                        _authState.value = TdLibAuthState.Error(
+                            "Unsupported Telegram authorization state: ${state::class.simpleName}"
+                        )
+                    }
                 }
-            }
-
-            is AuthorizationStateWaitPhoneNumber -> {
-                _authState.value = TdLibAuthState.WaitPhoneNumber
-            }
-
-            is AuthorizationStateWaitCode -> {
-                val masked = maskPhoneNumber(
-                    state.codeInfo.phoneNumber.ifBlank { lastSubmittedPhone }
-                )
-                _authState.value = TdLibAuthState.WaitCode(
-                    phoneNumberMasked = masked,
-                    deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(state.codeInfo.type),
-                    timeoutSec = state.codeInfo.timeout
-                )
-            }
-
-            is AuthorizationStateWaitRegistration -> {
-                _authState.value = TdLibAuthState.WaitRegistration(
-                    termsOfServiceText = state.termsOfService.text.text
-                )
-            }
-
-            is AuthorizationStateWaitPassword -> {
-                _authState.value = TdLibAuthState.WaitPassword(
-                    hint = state.passwordHint.takeIf { it.isNotBlank() },
-                    hasRecoveryEmailAddress = state.hasRecoveryEmailAddress,
-                    recoveryEmailPattern = state.recoveryEmailAddressPattern.takeIf { it.isNotBlank() }
-                )
-            }
-
-            is AuthorizationStateReady -> {
-                val meRes = driver.getMe()
-                val me = (meRes as? TdlResult.Success)?.result
-                if (me != null) {
-                    rawUsers[me.id] = me
-                }
-                val displayName = TdLibDtoMappers.resolveUserName(me) ?: "Telegram User"
-                val phone = me?.phoneNumber?.takeIf { it.isNotBlank() }
-                    ?.let { maskPhoneNumber("+$it") }
-                    ?: maskPhoneNumber(lastSubmittedPhone)
-                val username = me?.usernames?.activeUsernames?.firstOrNull()
-                _authState.value = TdLibAuthState.Ready(
-                    userDisplayName = displayName,
-                    phoneMasked = phone,
-                    userId = me?.id ?: 0L,
-                    username = username
-                )
-                scope.launch {
-                    refreshMeProfile()
-                    refreshChats()
-                    loadContacts()
-                }
-            }
-
-            is AuthorizationStateLoggingOut -> {
-                _authState.value = TdLibAuthState.LoggingOut
-                clearInMemoryCaches()
-            }
-
-            is AuthorizationStateClosing -> {
-                _authState.value = TdLibAuthState.Closing
-            }
-
-            is AuthorizationStateClosed -> {
-                _authState.value = TdLibAuthState.Closed
-                val shouldRestart = restartAfterClose
-                restartAfterClose = false
-                tearDownCollectorsLocked()
-                activeDriver = null
-                if (shouldRestart) {
-                    initializeClient(forceRestart = true)
-                }
-            }
-
-            else -> {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 _authState.value = TdLibAuthState.Error(
-                    "Unsupported Telegram authorization state: ${state::class.simpleName}"
+                    t.message ?: "TDLib authorization step failed."
                 )
             }
+        }
+        if (shouldRestartAfterUnlock) {
+            initializeClient(forceRestart = true)
         }
     }
 
