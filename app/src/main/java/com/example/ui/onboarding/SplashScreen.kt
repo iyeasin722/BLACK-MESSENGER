@@ -43,27 +43,50 @@ import com.example.R
 import com.example.core.designsystem.BlackMonolithMark
 import com.example.core.model.ThemePreference
 import com.example.core.security.SecureTokenStore
+import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TelegramRepository
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+sealed interface SplashDestination {
+    data object Pending : SplashDestination
+    data object Onboarding : SplashDestination
+    data object Home : SplashDestination
+}
 
 @HiltViewModel
 class SplashViewModel @Inject constructor(
-    tokenStore: SecureTokenStore
+    tokenStore: SecureTokenStore,
+    telegramRepository: TelegramRepository
 ) : ViewModel() {
-    val onboardingCompleted: StateFlow<Boolean?> = tokenStore.onboardingCompletedFlow
-        .map<Boolean, Boolean?> { it }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = null
-        )
+
+    init {
+        viewModelScope.launch {
+            telegramRepository.initializeClient()
+        }
+    }
+
+    val destination: StateFlow<SplashDestination> = combine(
+        tokenStore.onboardingCompletedFlow,
+        telegramRepository.authState
+    ) { completed, authState ->
+        when {
+            completed || authState is TdLibAuthState.Ready -> SplashDestination.Home
+            else -> SplashDestination.Onboarding
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = SplashDestination.Pending
+    )
 }
 
 @Composable
@@ -72,22 +95,22 @@ fun SplashScreen(
     onNavigateToHome: () -> Unit,
     viewModel: SplashViewModel = hiltViewModel()
 ) {
-    val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
-    var targetProgress by remember { mutableStateOf(0.18f) }
+    val dest by viewModel.destination.collectAsStateWithLifecycle()
+    var targetProgress by remember { mutableStateOf(0.22f) }
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
         label = "splash_progress"
     )
 
-    LaunchedEffect(onboardingCompleted) {
-        val completed = onboardingCompleted ?: return@LaunchedEffect
+    LaunchedEffect(dest) {
+        if (dest == SplashDestination.Pending) return@LaunchedEffect
         targetProgress = 1f
-        delay(800L)
-        if (completed) {
-            onNavigateToHome()
-        } else {
-            onNavigateToOnboarding()
+        delay(650L)
+        when (dest) {
+            SplashDestination.Home -> onNavigateToHome()
+            SplashDestination.Onboarding -> onNavigateToOnboarding()
+            SplashDestination.Pending -> Unit
         }
     }
 
@@ -106,7 +129,6 @@ fun SplashContent(progress: Float) {
             .testTag("splash_screen"),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle radial cyan aura around the BLACK Monolith mark
         Box(
             modifier = Modifier
                 .size(260.dp)
@@ -139,10 +161,10 @@ fun SplashContent(progress: Float) {
                     letterSpacing = 2.4.sp
                 )
                 Text(
-                    text = stringResource(R.string.brand_tagline).uppercase(),
+                    text = stringResource(R.string.brand_tagline),
                     style = MaterialTheme.typography.labelMedium,
                     color = ext.cyanAccent,
-                    letterSpacing = 1.4.sp
+                    letterSpacing = 0.8.sp
                 )
             }
 
@@ -166,14 +188,6 @@ fun SplashContent(progress: Float) {
 @Composable
 private fun SplashScreenDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
-        SplashContent(progress = 0.72f)
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun SplashScreenLightPreview() {
-    BlackMessengerTheme(themePreference = ThemePreference.LIGHT) {
         SplashContent(progress = 0.72f)
     }
 }

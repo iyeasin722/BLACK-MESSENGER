@@ -5,7 +5,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +92,6 @@ fun UploadManagerScreen(
         showBackButton = showBackButton,
         onBack = onBack,
         onClearFinished = viewModel::clearFinished,
-        onSelectPipeline = viewModel::selectPipeline,
         onPickMedia = {
             mediaPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
@@ -113,7 +111,6 @@ fun UploadManagerContent(
     showBackButton: Boolean = true,
     onBack: () -> Unit = {},
     onClearFinished: () -> Unit,
-    onSelectPipeline: (UploadPipeline) -> Unit,
     onPickMedia: () -> Unit,
     onPickFile: () -> Unit,
     onRunDryRun: () -> Unit,
@@ -127,7 +124,7 @@ fun UploadManagerContent(
         containerColor = ext.voidBackground,
         topBar = {
             BlackMastheadBar(
-                title = "BLACK TRANSFER",
+                title = "TRANSFERS",
                 subtitle = "${state.activeCount} ACTIVE · ${state.queuedCount} QUEUED · ${state.completedCount} DONE",
                 showBack = showBackButton,
                 onBack = onBack,
@@ -166,13 +163,12 @@ fun UploadManagerContent(
             ) {
                 item {
                     IntegrationBanner(
-                        title = if (state.isNetworkOnline) "Transfer Queue Ready (Online)" else "Offline — Network Recovery Armed",
-                        body = "Actual multipart / TDLib transfers are strictly tagged separately from UI DRY-RUN PREVIEWS.",
+                        title = if (state.isNetworkOnline) "Telegram TDLib Transfer Queue (Online)" else "Offline — WorkManager Recovery Armed",
+                        body = "Live TDLib uploads/downloads report real MTProto progress, EMA speed, and ETA. UI Dry-Runs are tagged separately.",
                         tone = if (state.isNetworkOnline) BannerTone.SECURITY else BannerTone.WARNING
                     )
                 }
 
-                // Telemetry Stat Strip
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -199,7 +195,6 @@ fun UploadManagerContent(
                     }
                 }
 
-                // Target Pipeline & Enqueue Controls
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -211,44 +206,18 @@ fun UploadManagerContent(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "TARGET TRANSFER PIPELINE",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ext.cyanAccent,
-                                fontWeight = FontWeight.Bold
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                UploadPipeline.entries.forEach { pipeline ->
-                                    val selected = state.selectedPipeline == pipeline
-                                    val accent = if (pipeline == UploadPipeline.TELEGRAM_TDLIB) ext.telegramAccent else ext.cyanAccent
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("upload_pipeline_${pipeline.name.lowercase()}")
-                                            .clickable { onSelectPipeline(pipeline) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) accent.copy(alpha = 0.16f) else ext.elevatedSurface,
-                                        border = BorderStroke(1.dp, if (selected) accent else ext.cardBorder)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = if (pipeline == UploadPipeline.TELEGRAM_TDLIB) "Telegram TDLib" else "BLACK 512KB",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (selected) accent else ext.subtleText,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
+                                Text(
+                                    text = "TELEGRAM TDLIB PIPELINE",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.cyanAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                HonestStatusChip(label = "MTPROTO", accentColor = ext.telegramAccent)
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -300,43 +269,19 @@ fun UploadManagerContent(
 
                 item {
                     SectionHeader(
-                        title = "Telegram TDLib Pipeline",
-                        subtitle = "${state.telegramTasks.size} queued"
+                        title = "Telegram TDLib Transfers",
+                        subtitle = "${state.tasks.size} total"
                     )
                 }
 
-                if (state.telegramTasks.isEmpty()) {
+                if (state.tasks.isEmpty()) {
                     item {
                         EmptyPipelineCard(
-                            text = "No Telegram transfer tasks queued. Select 'Telegram TDLib' above and pick a file or run a UI Dry-Run."
+                            text = "No Telegram transfer tasks queued. Send media in a chat, pick a file above, or run a UI Dry-Run."
                         )
                     }
                 } else {
-                    items(state.telegramTasks, key = { it.id }) { task ->
-                        UploadTaskCard(
-                            task = task,
-                            onPause = { onPause(task.id) },
-                            onResume = { onResume(task.id) },
-                            onCancel = { onCancel(task.id) }
-                        )
-                    }
-                }
-
-                item {
-                    SectionHeader(
-                        title = "BLACK Multipart Pipeline",
-                        subtitle = "${state.blackTasks.size} queued"
-                    )
-                }
-
-                if (state.blackTasks.isEmpty()) {
-                    item {
-                        EmptyPipelineCard(
-                            text = "No BLACK Mode transfer tasks queued. Select 'BLACK 512KB' above and pick media/files or run a UI Dry-Run."
-                        )
-                    }
-                } else {
-                    items(state.blackTasks, key = { it.id }) { task ->
+                    items(state.tasks, key = { it.id }) { task ->
                         UploadTaskCard(
                             task = task,
                             onPause = { onPause(task.id) },
@@ -539,12 +484,11 @@ private fun UploadDashboardDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         UploadManagerContent(
             state = UploadManagerUiState(
-                selectedPipeline = UploadPipeline.BLACK_MULTIPART,
                 isNetworkOnline = true,
                 activeCount = 1,
                 queuedCount = 1,
                 completedCount = 0,
-                telegramTasks = listOf(
+                tasks = listOf(
                     UploadTaskUi(
                         id = "prev_tg",
                         pipeline = UploadPipeline.TELEGRAM_TDLIB,
@@ -561,12 +505,10 @@ private fun UploadDashboardDarkPreview() {
                         isDryRun = true,
                         errorMessage = null
                     )
-                ),
-                blackTasks = emptyList()
+                )
             ),
             onBack = {},
             onClearFinished = {},
-            onSelectPipeline = {},
             onPickMedia = {},
             onPickFile = {},
             onRunDryRun = {},

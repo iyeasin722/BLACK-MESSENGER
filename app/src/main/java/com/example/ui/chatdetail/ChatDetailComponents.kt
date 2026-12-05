@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -27,22 +30,33 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,49 +74,45 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.core.model.AttachmentKind
 import com.example.core.model.ChatMessage
 import com.example.core.model.ChatSummary
 import com.example.core.model.MessageDeliveryStatus
-import com.example.core.model.SystemMode
+import com.example.tdlib.TdLibAdminAction
+import com.example.tdlib.TdLibChatGroupInfo
+import com.example.tdlib.formatByteSize
 import com.example.ui.theme.LocalBlackExtendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-/**
- * Original BLACK CONVERSATIONS Transmission Block —
- * Incoming blocks carry an asymmetric top-left node & left engine bar;
- * Outgoing blocks carry an asymmetric top-right node & cyan-tinted graphite border.
- */
+private val QUICK_REACTIONS = listOf("👍", "❤️", "🔥", "😂", "🎉", "😢")
+
 @Composable
 internal fun MessageBubble(
     message: ChatMessage,
-    modeAccent: Color,
+    accent: Color,
     isPlayingAudio: Boolean,
     onToggleAudio: () -> Unit,
     onReply: () -> Unit,
-    onForward: (() -> Unit)? = null,
+    onForward: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDelete: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleReaction: (String) -> Unit,
     onDownloadAttachment: () -> Unit = {},
     onCancelTransfer: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
     val bubbleColor = if (message.isOutgoing) ext.outgoingBubble else ext.incomingBubble
-    val borderStroke = if (message.isOutgoing) {
-        BorderStroke(1.dp, ext.outgoingBorder)
-    } else {
-        BorderStroke(1.dp, ext.cardBorder)
-    }
     val primaryTextColor = MaterialTheme.colorScheme.onSurface
-    val metaColor = if (message.isOutgoing) modeAccent.copy(alpha = 0.85f) else ext.subtleText
+    val metaColor = if (message.isOutgoing) accent.copy(alpha = 0.85f) else ext.subtleText
 
     var contextMenuExpanded by remember { mutableStateOf(false) }
 
@@ -113,38 +123,24 @@ internal fun MessageBubble(
         Box {
             Surface(
                 modifier = Modifier
-                    .widthIn(min = 104.dp, max = 316.dp)
+                    .widthIn(min = 104.dp, max = 320.dp)
                     .clickable { contextMenuExpanded = true },
                 shape = RoundedCornerShape(
-                    topStart = if (message.isOutgoing) 18.dp else 4.dp,
-                    topEnd = if (message.isOutgoing) 4.dp else 18.dp,
-                    bottomStart = 18.dp,
-                    bottomEnd = 18.dp
+                    topStart = 18.dp,
+                    topEnd = 18.dp,
+                    bottomStart = if (message.isOutgoing) 18.dp else 4.dp,
+                    bottomEnd = if (message.isOutgoing) 4.dp else 18.dp
                 ),
                 color = bubbleColor,
-                border = borderStroke,
-                shadowElevation = if (ext.isDark) 0.dp else 1.dp
+                shadowElevation = if (ext.isDark) 0.dp else 1.5.dp
             ) {
-                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                    if (!message.isOutgoing) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.5.dp)
-                                .height(22.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(modeAccent)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (!message.isOutgoing) {
                             Text(
                                 text = message.senderName,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = modeAccent,
+                                color = accent,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -153,9 +149,9 @@ internal fun MessageBubble(
 
                         if (!message.forwardFromLabel.isNullOrBlank()) {
                             Text(
-                                text = "RELAY // ${message.forwardFromLabel}",
+                                text = "Forwarded from ${message.forwardFromLabel}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = modeAccent,
+                                color = accent,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -164,7 +160,7 @@ internal fun MessageBubble(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = ext.voidBackground.copy(alpha = if (ext.isDark) 0.45f else 0.7f),
-                                border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.25f))
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -177,13 +173,13 @@ internal fun MessageBubble(
                                         modifier = Modifier
                                             .width(2.5.dp)
                                             .height(26.dp)
-                                            .background(modeAccent)
+                                            .background(accent)
                                     )
                                     Column {
                                         Text(
                                             text = message.replyToSender,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = modeAccent,
+                                            color = accent,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -203,7 +199,7 @@ internal fun MessageBubble(
                         if (message.attachmentName != null) {
                             AttachmentPreviewCard(
                                 message = message,
-                                modeAccent = modeAccent,
+                                accent = accent,
                                 isPlayingAudio = isPlayingAudio,
                                 onToggleAudio = onToggleAudio,
                                 onDownloadAttachment = onDownloadAttachment,
@@ -220,11 +216,54 @@ internal fun MessageBubble(
                             )
                         }
 
+                        if (message.reactions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                message.reactions.forEach { reaction ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onToggleReaction(reaction.emoji) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (reaction.isChosen) accent.copy(alpha = 0.20f) else ext.elevatedSurface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (reaction.isChosen) accent else ext.cardBorder
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "${reaction.emoji} ${reaction.count}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (reaction.isChosen) accent else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.align(Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            if (message.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Filled.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            if (message.isEdited) {
+                                Text(
+                                    text = "edited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = metaColor
+                                )
+                            }
                             Text(
                                 text = message.timestampLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -257,6 +296,26 @@ internal fun MessageBubble(
                 expanded = contextMenuExpanded,
                 onDismissRequest = { contextMenuExpanded = false }
             ) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QUICK_REACTIONS.forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 18.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    contextMenuExpanded = false
+                                    onToggleReaction(emoji)
+                                }
+                                .padding(4.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
                 DropdownMenuItem(
                     text = { Text("Reply") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
@@ -265,17 +324,41 @@ internal fun MessageBubble(
                         onReply()
                     }
                 )
-                if (onForward != null) {
+                DropdownMenuItem(
+                    text = { Text("Forward") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
+                    onClick = {
+                        contextMenuExpanded = false
+                        onForward()
+                    },
+                    modifier = Modifier.testTag("forward_message_btn_${message.id}")
+                )
+                if (onEdit != null) {
                     DropdownMenuItem(
-                        text = { Text("Forward") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
+                        text = { Text("Edit Message") },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = {
                             contextMenuExpanded = false
-                            onForward()
-                        },
-                        modifier = Modifier.testTag("forward_message_btn_${message.id}")
+                            onEdit()
+                        }
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text(if (message.isPinned) "Unpin" else "Pin Message") },
+                    leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) },
+                    onClick = {
+                        contextMenuExpanded = false
+                        onTogglePin()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete", color = ext.danger) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = ext.danger) },
+                    onClick = {
+                        contextMenuExpanded = false
+                        onDelete()
+                    }
+                )
             }
         }
     }
@@ -284,7 +367,7 @@ internal fun MessageBubble(
 @Composable
 private fun AttachmentPreviewCard(
     message: ChatMessage,
-    modeAccent: Color,
+    accent: Color,
     isPlayingAudio: Boolean,
     onToggleAudio: () -> Unit,
     onDownloadAttachment: () -> Unit,
@@ -294,7 +377,7 @@ private fun AttachmentPreviewCard(
     val name = message.attachmentName ?: "attachment"
     val kind = message.attachmentKind ?: AttachmentKind.DOCUMENT
     val sizeBytes = message.attachmentSizeBytes
-    val sizeLabel = sizeBytes?.let { formatBytes(it) } ?: ""
+    val sizeLabel = sizeBytes?.let { formatByteSize(it) } ?: ""
 
     val localBitmap by produceState<ImageBitmap?>(
         initialValue = null,
@@ -324,42 +407,29 @@ private fun AttachmentPreviewCard(
         when (kind) {
             AttachmentKind.IMAGE -> {
                 Column(modifier = Modifier.clip(RoundedCornerShape(12.dp))) {
-                    when {
-                        localBitmap != null -> {
-                            Image(
-                                bitmap = localBitmap!!,
-                                contentDescription = "Photo $name",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(160.dp)
+                    if (localBitmap != null) {
+                        Image(
+                            bitmap = localBitmap!!,
+                            contentDescription = "Photo $name",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(168.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(104.dp)
+                                .background(accent.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Image,
+                                contentDescription = "Telegram photo",
+                                tint = accent,
+                                modifier = Modifier.size(32.dp)
                             )
-                        }
-                        message.isPreviewData -> {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_hero_network),
-                                contentDescription = "Demo photo preview $name",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(132.dp)
-                            )
-                        }
-                        else -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(100.dp)
-                                    .background(modeAccent.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Image,
-                                    contentDescription = "Remote photo",
-                                    tint = modeAccent,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
                         }
                     }
                     if (sizeLabel.isNotBlank()) {
@@ -385,18 +455,14 @@ private fun AttachmentPreviewCard(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(modeAccent.copy(alpha = 0.16f)),
+                            .background(accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = modeAccent, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = accent, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            text = if (message.isPreviewData) "Video Preview · $sizeLabel" else "Video · $sizeLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.subtleText
-                        )
+                        Text("Video · $sizeLabel", style = MaterialTheme.typography.labelSmall, color = ext.subtleText)
                     }
                 }
             }
@@ -412,15 +478,15 @@ private fun AttachmentPreviewCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(modeAccent),
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(accent),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlayingAudio) "Pause audio" else "Play audio",
-                            tint = if (ext.isDark) Color(0xFF05070A) else Color.White
+                            tint = if (ext.isDark) Color(0xFF061018) else Color.White
                         )
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -437,7 +503,7 @@ private fun AttachmentPreviewCard(
                                             .height(h.dp)
                                             .clip(RoundedCornerShape(1.5.dp))
                                             .background(
-                                                if (isPlayingAudio && idx < 7) modeAccent else modeAccent.copy(alpha = 0.42f)
+                                                if (isPlayingAudio && idx < 7) accent else accent.copy(alpha = 0.42f)
                                             )
                                     )
                                 }
@@ -449,7 +515,7 @@ private fun AttachmentPreviewCard(
                             )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = modeAccent, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
                                 Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Text("Audio · $sizeLabel", style = MaterialTheme.typography.labelSmall, color = ext.subtleText)
@@ -468,10 +534,10 @@ private fun AttachmentPreviewCard(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(modeAccent.copy(alpha = 0.16f)),
+                            .background(accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Description, contentDescription = "Document", tint = modeAccent, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Description, contentDescription = "Document", tint = accent, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -483,12 +549,12 @@ private fun AttachmentPreviewCard(
             }
         }
 
-        if (!message.isPreviewData && message.mode == SystemMode.TELEGRAM && message.tdFileId != null) {
+        if (message.tdFileId != null) {
             if (isTransferActive) {
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxWidth(),
-                    color = modeAccent,
+                    color = accent,
                     trackColor = ext.divider
                 )
                 Row(
@@ -497,11 +563,11 @@ private fun AttachmentPreviewCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val label = if (message.isUploading) "Uploading" else "Downloading"
-                    val transferredText = message.transferredBytes?.let { formatBytes(it) } ?: "0 KB"
+                    val transferredText = message.transferredBytes?.let { formatByteSize(it) } ?: "0 B"
                     Text(
                         text = "$label · $transferredText / ${sizeLabel.ifBlank { "?" }}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = modeAccent
+                        color = accent
                     )
                     TextButton(onClick = onCancelTransfer) {
                         Icon(Icons.Filled.Cancel, contentDescription = null, modifier = Modifier.size(14.dp), tint = ext.danger)
@@ -513,12 +579,12 @@ private fun AttachmentPreviewCard(
                 OutlinedButton(
                     onClick = onDownloadAttachment,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = modeAccent)
+                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = accent)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Download (${sizeLabel.ifBlank { "File" }})", color = modeAccent)
+                    Text("Download (${sizeLabel.ifBlank { "File" }})", color = accent)
                 }
             } else if (!message.localFilePath.isNullOrBlank()) {
                 Row(
@@ -527,7 +593,7 @@ private fun AttachmentPreviewCard(
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ext.success, modifier = Modifier.size(14.dp))
                     Text(
-                        text = "Saved locally via TDLib",
+                        text = "Downloaded locally via TDLib",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.success
                     )
@@ -547,11 +613,11 @@ internal fun ForwardMessageDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ext.elevatedSurface,
-        title = { Text("Relay Signal To...") },
+        title = { Text("Forward To Telegram Chat") },
         text = {
             if (targets.isEmpty()) {
                 Text(
-                    "No other loaded Telegram chats available to forward to. Refresh your Telegram chat list first.",
+                    "No other loaded Telegram chats available to forward to.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.subtleText
                 )
@@ -585,8 +651,167 @@ internal fun ForwardMessageDialog(
     )
 }
 
-private fun formatBytes(bytes: Long): String {
-    val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
-    else String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GroupInfoBottomSheet(
+    groupInfo: TdLibChatGroupInfo?,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onUpdateInfo: (title: String, description: String) -> Unit,
+    onAdminAction: (userId: Long, action: TdLibAdminAction) -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+    var editingInfo by remember(groupInfo) { mutableStateOf(false) }
+    var titleInput by remember(groupInfo) { mutableStateOf(groupInfo?.title.orEmpty()) }
+    var descInput by remember(groupInfo) { mutableStateOf(groupInfo?.description.orEmpty()) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = ext.elevatedSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isLoading && groupInfo == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(color = ext.cyanAccent)
+                }
+            } else if (groupInfo == null) {
+                Text("Group details unavailable.", color = ext.subtleText)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(groupInfo.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "${if (groupInfo.isChannel) "Channel" else "Group"} · ${groupInfo.memberCount} members",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.cyanAccent
+                        )
+                    }
+                    if (groupInfo.canChangeInfo) {
+                        TextButton(onClick = { editingInfo = !editingInfo }) {
+                            Text(if (editingInfo) "Cancel" else "Edit Info", color = ext.cyanAccent)
+                        }
+                    }
+                }
+
+                if (editingInfo) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = descInput,
+                        onValueChange = { descInput = it },
+                        label = { Text("Description") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            onUpdateInfo(titleInput, descInput)
+                            editingInfo = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save Changes", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    if (groupInfo.description.isNotBlank()) {
+                        Text(groupInfo.description, style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
+                    }
+                    if (!groupInfo.inviteLink.isNullOrBlank()) {
+                        Text("Invite: ${groupInfo.inviteLink}", style = MaterialTheme.typography.labelSmall, color = ext.cyanAccent)
+                    }
+                }
+
+                if (groupInfo.members.isNotEmpty()) {
+                    HorizontalDivider(color = ext.divider)
+                    Text("Members (${groupInfo.members.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(groupInfo.members, key = { it.userId }) { member ->
+                            var memberMenu by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.cardSurface,
+                                border = BorderStroke(1.dp, ext.cardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(member.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = buildString {
+                                                append(member.roleLabel)
+                                                member.username?.let { append(" · @$it") }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (member.isAdmin || member.isCreator) ext.cyanAccent else ext.subtleText
+                                        )
+                                    }
+                                    if (!member.isCreator && (groupInfo.canPromoteMembers || groupInfo.canRestrictMembers)) {
+                                        Box {
+                                            IconButton(onClick = { memberMenu = true }) {
+                                                Icon(Icons.Filled.MoreVert, contentDescription = "Member actions", tint = ext.subtleText)
+                                            }
+                                            DropdownMenu(expanded = memberMenu, onDismissRequest = { memberMenu = false }) {
+                                                if (groupInfo.canPromoteMembers) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(if (member.isAdmin) "Demote to Member" else "Promote to Admin") },
+                                                        onClick = {
+                                                            memberMenu = false
+                                                            onAdminAction(
+                                                                member.userId,
+                                                                if (member.isAdmin) TdLibAdminAction.DEMOTE_MEMBER else TdLibAdminAction.PROMOTE_ADMIN
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                                if (groupInfo.canRestrictMembers) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Restrict Media") },
+                                                        onClick = {
+                                                            memberMenu = false
+                                                            onAdminAction(member.userId, TdLibAdminAction.RESTRICT_MEDIA)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Ban Member", color = ext.danger) },
+                                                        onClick = {
+                                                            memberMenu = false
+                                                            onAdminAction(member.userId, TdLibAdminAction.BAN_USER)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

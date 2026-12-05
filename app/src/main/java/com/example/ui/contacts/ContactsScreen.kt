@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,14 +26,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -42,6 +45,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,24 +78,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.example.R
-import com.example.call.model.BlackPeerUserDto
-import com.example.call.model.CallType
-import com.example.core.data.local.BlockedUserEntity
-import com.example.core.data.local.ModerationDao
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
+import com.example.core.designsystem.ChatTypeBadge
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
-import com.example.core.designsystem.SystemModeBadge
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ContactProfile
-import com.example.core.model.SystemMode
 import com.example.core.model.ThemePreference
-import com.example.data.black.BlackRepository
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibContact
 import com.example.tdlib.TelegramRepository
 import com.example.ui.theme.BlackMessengerTheme
@@ -108,107 +107,97 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+enum class ContactFilter(val label: String) {
+    ALL("All"),
+    TELEGRAM("Telegram Contacts"),
+    BOTS("Bots"),
+    DEVICE("Device"),
+    BLOCKED("Blocked")
+}
+
 data class ContactsUiState(
     val searchQuery: String = "",
-    val selectedModeFilter: SystemMode? = null,
-    val showDemoContacts: Boolean = true,
+    val selectedFilter: ContactFilter = ContactFilter.ALL,
     val hasDevicePermission: Boolean = false,
     val isTelegramSignedIn: Boolean = false,
     val contacts: List<ContactProfile> = emptyList(),
-    val blockedUsers: List<BlockedUserEntity> = emptyList(),
+    val publicDiscoveryChats: List<ChatSummary> = emptyList(),
+    val blockedContacts: List<ContactProfile> = emptyList(),
     val statusBanner: String? = null
 )
 
 @HiltViewModel
 class ContactsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val moderationDao: ModerationDao,
-    private val telegramRepository: TelegramRepository,
-    private val blackRepository: BlackRepository
+    private val telegramRepository: TelegramRepository
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
-    private val selectedMode = MutableStateFlow<SystemMode?>(null)
-    private val showDemo = MutableStateFlow(true)
+    private val selectedFilter = MutableStateFlow(ContactFilter.ALL)
     private val deviceContacts = MutableStateFlow<List<ContactProfile>>(emptyList())
     private val remoteTelegramMatches = MutableStateFlow<List<TdLibContact>>(emptyList())
-    private val remoteBlackPeers = MutableStateFlow<List<BlackPeerUserDto>>(emptyList())
+    private val publicDiscoveryMatches = MutableStateFlow<List<TdLibChat>>(emptyList())
     private val statusBanner = MutableStateFlow<String?>(null)
     private val hasPermission = MutableStateFlow(checkContactsPermission())
 
     val uiState: StateFlow<ContactsUiState> = combine<Any?, ContactsUiState>(
         searchQuery,
-        selectedMode,
-        showDemo,
+        selectedFilter,
         hasPermission,
         deviceContacts,
         telegramRepository.contacts,
         remoteTelegramMatches,
-        remoteBlackPeers,
+        publicDiscoveryMatches,
+        telegramRepository.blockedContacts,
         telegramRepository.authState,
-        moderationDao.observeBlockedUsers(),
         statusBanner
     ) { values ->
         val query = values[0] as String
-        val modeFilter = values[1] as SystemMode?
-        val includeDemo = values[2] as Boolean
-        val permitted = values[3] as Boolean
+        val filter = values[1] as ContactFilter
+        val permitted = values[2] as Boolean
         @Suppress("UNCHECKED_CAST")
-        val localDevice = values[4] as List<ContactProfile>
+        val localDevice = values[3] as List<ContactProfile>
         @Suppress("UNCHECKED_CAST")
-        val tdContacts = values[5] as List<TdLibContact>
+        val tdContacts = values[4] as List<TdLibContact>
         @Suppress("UNCHECKED_CAST")
-        val tdSearchMatches = values[6] as List<TdLibContact>
+        val tdSearchMatches = values[5] as List<TdLibContact>
         @Suppress("UNCHECKED_CAST")
-        val blackPeers = values[7] as List<BlackPeerUserDto>
+        val publicChats = values[6] as List<TdLibChat>
+        @Suppress("UNCHECKED_CAST")
+        val tdBlocked = values[7] as List<TdLibContact>
         val tdAuth = values[8] as TdLibAuthState
-        @Suppress("UNCHECKED_CAST")
-        val blocked = values[9] as List<BlockedUserEntity>
-        val banner = values[10] as String?
+        val banner = values[9] as String?
 
-        val blockedIds = blocked.map { it.compositeUserId }.toSet()
+        val blockedUi = tdBlocked.map { it.toContactProfile().copy(isBlocked = true) }
+        val blockedIds = tdBlocked.map { it.userId.toString() }.toSet()
+
         val liveTelegram = (if (query.isBlank()) tdContacts else (tdContacts + tdSearchMatches).distinctBy { it.userId })
-            .map { it.toContactProfile() }
-        val liveBlack = blackPeers.map { peer ->
-            ContactProfile(
-                id = peer.id,
-                mode = SystemMode.BLACK,
-                displayName = peer.displayName,
-                usernameOrPhone = "@${peer.username}",
-                statusNote = "BLACK Server peer · WebRTC Voice & Video ready",
-                isBlocked = false,
-                isPreviewData = false,
-                isDeviceContact = false
-            )
-        }
-
-        val allContacts = buildList {
-            addAll(liveBlack)
-            addAll(liveTelegram)
-            addAll(localDevice)
-            if (includeDemo) {
-                addAll(sampleDemoContacts())
+            .map { contact ->
+                val ui = contact.toContactProfile()
+                ui.copy(isBlocked = ui.isBlocked || ui.id in blockedIds)
             }
-        }.map { contact ->
-            val composite = "${contact.mode.name}:${contact.id}"
-            contact.copy(isBlocked = composite in blockedIds)
+
+        val combined = when (filter) {
+            ContactFilter.ALL -> (liveTelegram + localDevice).distinctBy { "${it.isDeviceContact}:${it.id}" }
+            ContactFilter.TELEGRAM -> liveTelegram.filter { !it.isBot }
+            ContactFilter.BOTS -> liveTelegram.filter { it.isBot }
+            ContactFilter.DEVICE -> localDevice
+            ContactFilter.BLOCKED -> blockedUi
         }.filter { contact ->
-            val matchesMode = modeFilter == null || contact.mode == modeFilter
-            val matchesQuery = query.isBlank() ||
+            query.isBlank() ||
                 contact.displayName.contains(query, ignoreCase = true) ||
                 contact.usernameOrPhone.contains(query, ignoreCase = true) ||
                 contact.statusNote.contains(query, ignoreCase = true)
-            matchesMode && matchesQuery
         }
 
         ContactsUiState(
             searchQuery = query,
-            selectedModeFilter = modeFilter,
-            showDemoContacts = includeDemo,
+            selectedFilter = filter,
             hasDevicePermission = permitted,
             isTelegramSignedIn = tdAuth is TdLibAuthState.Ready,
-            contacts = allContacts,
-            blockedUsers = blocked,
+            contacts = combined,
+            publicDiscoveryChats = if (query.trim().length >= 3) publicChats.map { it.toChatSummary() } else emptyList(),
+            blockedContacts = blockedUi,
             statusBanner = banner
         )
     }.stateIn(
@@ -221,72 +210,104 @@ class ContactsViewModel @Inject constructor(
         if (hasPermission.value) {
             loadDeviceContacts()
         }
+        refreshTelegramDirectory()
+    }
+
+    fun refreshTelegramDirectory() {
         viewModelScope.launch {
             if (telegramRepository.authState.value is TdLibAuthState.Ready) {
                 telegramRepository.loadContacts()
-            }
-        }
-        loadBlackPeers("")
-    }
-
-    private fun loadBlackPeers(query: String) {
-        viewModelScope.launch {
-            if (blackRepository.getCurrentSession() != null) {
-                blackRepository.searchPeers(query).onSuccess { peers ->
-                    remoteBlackPeers.value = peers
-                }
+                telegramRepository.loadBlockedUsers()
             }
         }
     }
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
-        loadBlackPeers(query)
-        if (query.trim().length >= 2 && telegramRepository.authState.value is TdLibAuthState.Ready) {
+        val trimmed = query.trim()
+        if (trimmed.length >= 2 && telegramRepository.authState.value is TdLibAuthState.Ready) {
             viewModelScope.launch {
-                remoteTelegramMatches.value = telegramRepository.searchContacts(query)
+                remoteTelegramMatches.value = telegramRepository.searchContacts(trimmed)
+                if (trimmed.length >= 3) {
+                    telegramRepository.searchPublicChats(trimmed).onSuccess {
+                        publicDiscoveryMatches.value = it
+                    }
+                } else {
+                    publicDiscoveryMatches.value = emptyList()
+                }
             }
-        } else if (query.isBlank()) {
+        } else {
             remoteTelegramMatches.value = emptyList()
+            publicDiscoveryMatches.value = emptyList()
         }
+    }
+
+    fun selectFilter(filter: ContactFilter) {
+        selectedFilter.value = filter
     }
 
     fun openContactChat(contact: ContactProfile, onChatReady: (ChatSummary) -> Unit) {
-        if (!contact.isPreviewData && !contact.isDeviceContact && contact.mode == SystemMode.TELEGRAM) {
-            val userId = contact.id.toLongOrNull()
-            if (userId != null) {
-                viewModelScope.launch {
-                    statusBanner.value = null
-                    val res = telegramRepository.openOrCreatePrivateChat(userId)
-                    res.onSuccess { tdChat ->
-                        onChatReady(tdChat.toChatSummary())
-                    }.onFailure { err ->
-                        statusBanner.value = err.message ?: "Unable to open Telegram private chat."
+        if (contact.isDeviceContact) {
+            // Try matching against loaded Telegram contacts by normalized phone digits
+            val targetDigits = contact.usernameOrPhone.filter { it.isDigit() }.takeLast(9)
+            val matched = if (targetDigits.length >= 7) {
+                telegramRepository.contacts.value.firstOrNull {
+                    it.phoneNumber.filter { c -> c.isDigit() }.endsWith(targetDigits)
+                }
+            } else null
+            if (matched != null) {
+                openPrivateTelegramUser(matched.userId, onChatReady)
+            } else {
+                statusBanner.value = "${contact.displayName} is only stored on your device. Search their @username or sync contacts in Telegram."
+            }
+            return
+        }
+        val userId = contact.id.toLongOrNull()
+        if (userId != null) {
+            openPrivateTelegramUser(userId, onChatReady)
+        }
+    }
+
+    fun startSecretChat(contact: ContactProfile, onChatReady: (ChatSummary) -> Unit) {
+        val userId = contact.id.toLongOrNull()
+        if (userId == null || contact.isDeviceContact) {
+            statusBanner.value = "Secret Chats can only be started with verified Telegram contacts."
+            return
+        }
+        viewModelScope.launch {
+            statusBanner.value = null
+            telegramRepository.createSecretChat(userId)
+                .onSuccess { chat -> onChatReady(chat.toChatSummary()) }
+                .onFailure { err -> statusBanner.value = err.message ?: "Unable to start Secret Chat." }
+        }
+    }
+
+    private fun openPrivateTelegramUser(userId: Long, onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            statusBanner.value = null
+            telegramRepository.openOrCreatePrivateChat(userId)
+                .onSuccess { tdChat -> onChatReady(tdChat.toChatSummary()) }
+                .onFailure { err -> statusBanner.value = err.message ?: "Unable to open Telegram private chat." }
+        }
+    }
+
+    fun toggleBlockContact(contact: ContactProfile) {
+        val userId = contact.id.toLongOrNull() ?: return
+        if (contact.isDeviceContact) return
+        viewModelScope.launch {
+            val nextBlocked = !contact.isBlocked
+            telegramRepository.setUserBlocked(userId, nextBlocked)
+                .onSuccess {
+                    statusBanner.value = if (nextBlocked) {
+                        "Blocked ${contact.displayName} via Telegram."
+                    } else {
+                        "Unblocked ${contact.displayName}."
                     }
                 }
-                return
-            }
+                .onFailure { err ->
+                    statusBanner.value = err.message ?: "Failed to update Telegram block status."
+                }
         }
-        onChatReady(
-            ChatSummary(
-                id = contact.id,
-                mode = contact.mode,
-                title = contact.displayName,
-                handleOrSubtitle = contact.usernameOrPhone,
-                chatType = ChatType.PRIVATE,
-                lastMessagePreview = contact.statusNote,
-                timestampLabel = if (contact.isPreviewData) "DEMO" else "CONTACT",
-                isPreviewData = contact.isPreviewData || contact.isDeviceContact
-            )
-        )
-    }
-
-    fun selectModeFilter(mode: SystemMode?) {
-        selectedMode.value = mode
-    }
-
-    fun toggleDemoContacts(enabled: Boolean) {
-        showDemo.value = enabled
     }
 
     fun onPermissionResult(granted: Boolean) {
@@ -303,27 +324,6 @@ class ContactsViewModel @Inject constructor(
                 readLocalPhoneContacts()
             }
             deviceContacts.value = loaded
-        }
-    }
-
-    fun blockContact(contact: ContactProfile) {
-        viewModelScope.launch {
-            moderationDao.blockUser(
-                BlockedUserEntity(
-                    compositeUserId = "${contact.mode.name}:${contact.id}",
-                    mode = contact.mode.name,
-                    userId = contact.id,
-                    displayName = contact.displayName,
-                    reason = "Blocked from BLACK Connect directory",
-                    blockedAtEpochMs = System.currentTimeMillis()
-                )
-            )
-        }
-    }
-
-    fun unblock(compositeUserId: String) {
-        viewModelScope.launch {
-            moderationDao.unblockUser(compositeUserId)
         }
     }
 
@@ -353,7 +353,7 @@ class ContactsViewModel @Inject constructor(
                 val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                while (cursor.moveToNext() && list.size < 40) {
+                while (cursor.moveToNext() && list.size < 60) {
                     val id = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "Device Contact" else "Device Contact"
                     val phone = if (numIdx >= 0) cursor.getString(numIdx)?.trim() ?: "" else ""
@@ -361,11 +361,11 @@ class ContactsViewModel @Inject constructor(
                         list.add(
                             ContactProfile(
                                 id = "dev_$id",
-                                mode = SystemMode.TELEGRAM,
                                 displayName = name,
                                 usernameOrPhone = phone,
-                                statusNote = "Local device contact (read on-device only; never uploaded automatically)",
+                                statusNote = "On-device contact (read locally; tap to match Telegram)",
                                 isBlocked = false,
+                                isBot = false,
                                 isPreviewData = false,
                                 isDeviceContact = true
                             )
@@ -376,49 +376,18 @@ class ContactsViewModel @Inject constructor(
         }
         return list
     }
-
-    companion object {
-        fun sampleDemoContacts(): List<ContactProfile> = listOf(
-            ContactProfile(
-                id = "demo_yeasin",
-                mode = SystemMode.BLACK,
-                displayName = "Yeasin Ali [DEMO]",
-                usernameOrPhone = "@yeasin_ali",
-                statusNote = "BLACK Core Architect · Powered by Yeasin XYZ",
-                isPreviewData = true
-            ),
-            ContactProfile(
-                id = "demo_sara",
-                mode = SystemMode.BLACK,
-                displayName = "Sara Ahmed [DEMO]",
-                usernameOrPhone = "@sara_sec",
-                statusNote = "Keystore & backend security reviewer",
-                isPreviewData = true
-            ),
-            ContactProfile(
-                id = "demo_rafi",
-                mode = SystemMode.TELEGRAM,
-                displayName = "Rafi Hasan [DEMO]",
-                usernameOrPhone = "@rafi_tdlib",
-                statusNote = "Telegram MTProto tester",
-                isPreviewData = true
-            )
-        )
-    }
 }
 
 @Composable
 fun ContactsScreen(
+    onBack: () -> Unit = {},
     onOpenTelegramAuth: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
     onStartChat: (ChatSummary) -> Unit,
-    onStartBlackCall: (peerUserId: String?, peerUsername: String?, displayName: String, CallType) -> Unit = { _, _, _, _ -> },
+    onOpenPrivacySecurity: () -> Unit,
     viewModel: ContactsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var pendingCallLaunch by remember { mutableStateOf<Pair<ContactProfile, CallType>?>(null) }
-    var callPermissionNotice by remember { mutableStateOf<String?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -426,60 +395,12 @@ fun ContactsScreen(
         viewModel.onPermissionResult(granted)
     }
 
-    val callPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val pending = pendingCallLaunch
-        pendingCallLaunch = null
-        val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val camOk = results[Manifest.permission.CAMERA] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (pending != null) {
-            val (contact, callType) = pending
-            when {
-                !micOk -> callPermissionNotice = "Microphone permission is required to call ${contact.displayName}."
-                callType == CallType.VIDEO && !camOk -> callPermissionNotice = "Camera permission is required for video calls."
-                else -> {
-                    callPermissionNotice = null
-                    onStartBlackCall(
-                        contact.id,
-                        contact.usernameOrPhone.removePrefix("@"),
-                        contact.displayName,
-                        callType
-                    )
-                }
-            }
-        }
-    }
-
-    fun requestAndCallContact(contact: ContactProfile, callType: CallType) {
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (micOk && (callType != CallType.VIDEO || camOk)) {
-            callPermissionNotice = null
-            onStartBlackCall(
-                contact.id,
-                contact.usernameOrPhone.removePrefix("@"),
-                contact.displayName,
-                callType
-            )
-        } else {
-            pendingCallLaunch = contact to callType
-            val perms = if (callType == CallType.VIDEO) {
-                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-            } else {
-                arrayOf(Manifest.permission.RECORD_AUDIO)
-            }
-            callPermissionLauncher.launch(perms)
-        }
-    }
-
     ContactsContent(
-        state = state.copy(statusBanner = callPermissionNotice ?: state.statusBanner),
+        state = state,
+        onBack = onBack,
         onSearchQueryChange = viewModel::updateSearchQuery,
-        onSelectModeFilter = viewModel::selectModeFilter,
-        onToggleDemoContacts = viewModel::toggleDemoContacts,
+        onSelectFilter = viewModel::selectFilter,
+        onRefreshDirectory = viewModel::refreshTelegramDirectory,
         onRequestContactsPermission = {
             val alreadyGranted = ContextCompat.checkSelfPermission(
                 context,
@@ -492,11 +413,11 @@ fun ContactsScreen(
             }
         },
         onOpenTelegramAuth = onOpenTelegramAuth,
-        onOpenBlackAuth = onOpenBlackAuth,
+        onOpenPrivacySecurity = onOpenPrivacySecurity,
         onStartContactChat = { contact -> viewModel.openContactChat(contact, onStartChat) },
-        onCallContact = { contact, callType -> requestAndCallContact(contact, callType) },
-        onBlockContact = viewModel::blockContact,
-        onUnblockUser = viewModel::unblock
+        onStartSecretChat = { contact -> viewModel.startSecretChat(contact, onStartChat) },
+        onOpenPublicChat = onStartChat,
+        onToggleBlock = viewModel::toggleBlockContact
     )
 }
 
@@ -504,16 +425,17 @@ fun ContactsScreen(
 @Composable
 fun ContactsContent(
     state: ContactsUiState,
+    onBack: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
-    onSelectModeFilter: (SystemMode?) -> Unit,
-    onToggleDemoContacts: (Boolean) -> Unit,
+    onSelectFilter: (ContactFilter) -> Unit,
+    onRefreshDirectory: () -> Unit,
     onRequestContactsPermission: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
+    onOpenPrivacySecurity: () -> Unit,
     onStartContactChat: (ContactProfile) -> Unit,
-    onCallContact: (ContactProfile, CallType) -> Unit = { _, _ -> },
-    onBlockContact: (ContactProfile) -> Unit,
-    onUnblockUser: (String) -> Unit
+    onStartSecretChat: (ContactProfile) -> Unit,
+    onOpenPublicChat: (ChatSummary) -> Unit,
+    onToggleBlock: (ContactProfile) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
     var selectedContact by remember { mutableStateOf<ContactProfile?>(null) }
@@ -521,73 +443,126 @@ fun ContactsContent(
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val filterTabs: List<Triple<String, SystemMode?, String>> = listOf(
-        Triple("All Entities", null, "contacts_filter_all"),
-        Triple("Telegram", SystemMode.TELEGRAM, "contacts_filter_telegram"),
-        Triple("BLACK", SystemMode.BLACK, "contacts_filter_black")
-    )
-
     Scaffold(
         containerColor = ext.voidBackground,
         topBar = {
-            BlackMastheadBar(
-                title = "BLACK CONNECT",
-                subtitle = "${state.contacts.size} ENTITIES · ${state.blockedUsers.size} BLOCKED",
-                isSearchActive = isSearchActive,
-                searchQuery = state.searchQuery,
-                searchPlaceholder = "Discover @username, phone or identity...",
-                searchTestTag = "contacts_search_input",
-                onSearchQueryChange = onSearchQueryChange,
-                onCloseSearch = {
-                    isSearchActive = false
-                    onSearchQueryChange("")
-                },
-                actions = {
-                    IconButton(
-                        onClick = { isSearchActive = true },
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search directory", tint = ext.cyanAccent)
-                    }
-                    Box {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                BlackMastheadBar(
+                    title = "Contacts",
+                    subtitle = if (state.contacts.isNotEmpty() || state.blockedContacts.isNotEmpty()) {
+                        "${state.contacts.size} people · ${state.blockedContacts.size} blocked"
+                    } else null,
+                    showBack = true,
+                    onBack = onBack,
+                    backTestTag = "contacts_back_btn",
+                    isSearchActive = isSearchActive,
+                    searchQuery = state.searchQuery,
+                    searchPlaceholder = "Search contacts, phone or @username...",
+                    searchTestTag = "contacts_search_input",
+                    onSearchQueryChange = onSearchQueryChange,
+                    onCloseSearch = {
+                        isSearchActive = false
+                        onSearchQueryChange("")
+                    },
+                    actions = {
                         IconButton(
-                            onClick = { menuExpanded = true },
+                            onClick = { isSearchActive = true },
                             modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = ext.subtleText)
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = "Search contacts",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
+                        IconButton(
+                            onClick = onRefreshDirectory,
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (state.showDemoContacts) "Hide Demo Entities" else "Show Demo Entities")
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onToggleDemoContacts(!state.showDemoContacts)
-                                },
-                                modifier = Modifier.testTag("contacts_demo_switch")
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "Refresh Telegram contacts",
+                                tint = ext.cyanAccent
                             )
-                            DropdownMenuItem(
-                                text = { Text("Telegram TDLib Auth") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenTelegramAuth()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("BLACK Account") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenBlackAuth()
-                                }
-                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Telegram Account & Login") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenTelegramAuth()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Privacy, Blocked & Sessions") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenPrivacySecurity()
+                                    }
+                                )
+                            }
                         }
                     }
+                )
+
+                // Classic Telegram underlined filter tab strip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ext.topBarSurface)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ContactFilter.entries.forEach { filter ->
+                            val selected = state.selectedFilter == filter
+                            val accent = if (filter == ContactFilter.BLOCKED) ext.danger else ext.cyanAccent
+                            Column(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("contacts_filter_${filter.name.lowercase()}")
+                                    .clickable { onSelectFilter(filter) }
+                                    .padding(horizontal = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) accent else ext.subtleText,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(vertical = 10.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(28.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                        .background(if (selected) accent else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                 }
-            )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -601,62 +576,38 @@ fun ContactsContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        filterTabs.forEach { (label, mode, tag) ->
-                            val selected = state.selectedModeFilter == mode
-                            val accent = if (mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .minimumInteractiveComponentSize()
-                                    .testTag(tag)
-                                    .clickable { onSelectModeFilter(mode) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) accent.copy(alpha = 0.16f) else ext.cardSurface,
-                                border = BorderStroke(1.dp, if (selected) accent else ext.cardBorder)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) accent else ext.subtleText,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
+                if (state.statusBanner != null) {
+                    item {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Telegram Contacts",
+                                body = state.statusBanner,
+                                tone = BannerTone.INFO
+                            )
                         }
                     }
                 }
 
-                if (state.statusBanner != null) {
+                if (!state.isTelegramSignedIn) {
                     item {
-                        IntegrationBanner(
-                            title = "Telegram Contacts",
-                            body = state.statusBanner,
-                            tone = BannerTone.INFO
-                        )
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Sign In Required",
+                                body = "Sign in with your Telegram phone number to load your synchronized Telegram contacts, blocked users, and Secret Chats.",
+                                tone = BannerTone.WARNING
+                            )
+                        }
                     }
                 }
 
-                // Opt-in Discovery Action Cards
+                // Classic Telegram flat action rows
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.large)
                                 .minimumInteractiveComponentSize()
                                 .testTag("contacts_request_permission_btn")
                                 .clickable {
@@ -665,127 +616,225 @@ fun ContactsContent(
                                     } else {
                                         onRequestContactsPermission()
                                     }
-                                },
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.36f))
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (state.hasDevicePermission) Icons.Outlined.Contacts else Icons.Outlined.PersonAdd,
+                                    contentDescription = "Device Contacts",
+                                    tint = ext.cyanAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (state.hasDevicePermission) "Refresh Device Contacts" else "Match Local Device Contacts",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ext.cyanAccent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.contacts_permission_rationale),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 70.dp),
+                            thickness = 0.6.dp,
+                            color = ext.divider
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clickable { onOpenTelegramAuth() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.telegramAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = ext.telegramAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = if (state.isTelegramSignedIn) "Telegram Account & Sync" else "Sign In to Telegram",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 70.dp),
+                            thickness = 0.6.dp,
+                            color = ext.divider
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clickable { onOpenPrivacySecurity() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.success.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Security,
+                                    contentDescription = null,
+                                    tint = ext.success,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = "Privacy, Sessions & Blocked Users",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                        )
+                    }
+                }
+
+                if (state.publicDiscoveryChats.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = "Global Telegram Search",
+                            subtitle = "${state.publicDiscoveryChats.size} public results",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
+                    items(state.publicDiscoveryChats, key = { "pub_${it.id}" }) { chat ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPublicChat(chat) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(ext.cyanAccent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.hasDevicePermission) Icons.Outlined.Contacts else Icons.Outlined.PersonAdd,
-                                        contentDescription = "Device Contacts",
-                                        tint = ext.cyanAccent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
+                                BlackMonogramTile(name = chat.title, accentOverride = ext.telegramAccent, sizeDp = 48)
+                                Spacer(modifier = Modifier.width(13.dp))
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = chat.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        ChatTypeBadge(chatType = chat.chatType)
+                                    }
                                     Text(
-                                        text = if (state.hasDevicePermission) "Refresh Device Contacts" else "Bridge Local Device Contacts",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = ext.cyanAccent,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.contacts_permission_rationale),
+                                        text = chat.handleOrSubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.subtleText,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Open chat", tint = ext.cyanAccent)
                             }
-                        }
-
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.large)
-                                .minimumInteractiveComponentSize()
-                                .clickable {
-                                    if (state.selectedModeFilter == SystemMode.TELEGRAM) onOpenTelegramAuth() else onOpenBlackAuth()
-                                },
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Outlined.Key, contentDescription = "Account setup", tint = ext.subtleText, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = if (state.selectedModeFilter == SystemMode.TELEGRAM) {
-                                        "Manage Telegram TDLib Credentials"
-                                    } else {
-                                        "Manage BLACK / Telegram Accounts"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 77.dp),
+                                thickness = 0.6.dp,
+                                color = ext.divider
+                            )
                         }
                     }
                 }
 
                 item {
                     SectionHeader(
-                        title = "Identity Directory",
-                        subtitle = "${state.contacts.size} discovered"
+                        title = "Directory",
+                        subtitle = "${state.contacts.size} shown",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }
 
                 if (state.contacts.isEmpty()) {
                     item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder)
-                        ) {
-                            Text(
-                                text = "No matching identities. Adjust search, enable device contacts, or sign in.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.subtleText,
-                                modifier = Modifier.padding(20.dp)
-                            )
-                        }
+                        Text(
+                            text = if (state.isTelegramSignedIn) {
+                                "No matching contacts. Try searching a global @username (3+ chars) or enable device contacts."
+                            } else {
+                                "Sign in to Telegram to populate your contacts list."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.subtleText,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)
+                        )
                     }
                 } else {
-                    items(state.contacts, key = { "${it.mode.name}_${it.id}" }) { contact ->
-                        val accent = if (contact.mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
-                        Surface(
+                    items(state.contacts, key = { "${it.isDeviceContact}_${it.id}" }) { contact ->
+                        val accent = when {
+                            contact.isBlocked -> ext.danger
+                            contact.isBot -> ext.telegramAccent
+                            else -> ext.cyanAccent
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.large)
                                 .testTag("contact_card_${contact.id}")
-                                .clickable { selectedContact = contact },
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder)
+                                .clickable { selectedContact = contact }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                BlackMonogramTile(name = contact.displayName, mode = contact.mode, sizeDp = 48)
-                                Spacer(modifier = Modifier.width(12.dp))
+                                BlackMonogramTile(
+                                    name = contact.displayName,
+                                    accentOverride = if (contact.isBlocked) ext.danger else null,
+                                    sizeDp = 48
+                                )
+                                Spacer(modifier = Modifier.width(13.dp))
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -793,14 +842,18 @@ fun ContactsContent(
                                     ) {
                                         Text(
                                             text = contact.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = MaterialTheme.typography.titleMedium,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        SystemModeBadge(mode = contact.mode)
+                                        if (contact.isBot) {
+                                            ChatTypeBadge(chatType = ChatType.BOT)
+                                        } else if (contact.isDeviceContact) {
+                                            HonestStatusChip(label = "DEVICE", accentColor = ext.subtleText)
+                                        }
                                         if (contact.isBlocked) {
                                             HonestStatusChip(label = "BLOCKED", accentColor = ext.danger)
                                         }
@@ -821,72 +874,16 @@ fun ContactsContent(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Chat,
-                                        contentDescription = "New signal with ${contact.displayName}",
+                                        contentDescription = "Message ${contact.displayName}",
                                         tint = accent
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-
-                item {
-                    SectionHeader(
-                        title = "Blocked Entities Vault",
-                        subtitle = "${state.blockedUsers.size} restricted"
-                    )
-                }
-
-                if (state.blockedUsers.isEmpty()) {
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder)
-                        ) {
-                            Text(
-                                text = "Vault clear. Blocked accounts from conversations or this directory appear here.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.subtleText,
-                                modifier = Modifier.padding(16.dp)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 77.dp),
+                                thickness = 0.6.dp,
+                                color = ext.divider
                             )
-                        }
-                    }
-                } else {
-                    items(state.blockedUsers, key = { it.compositeUserId }) { user ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger)
-                                    Column {
-                                        Text(user.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = "${user.mode} · ${user.reason}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ext.subtleText
-                                        )
-                                    }
-                                }
-                                TextButton(onClick = { onUnblockUser(user.compositeUserId) }) {
-                                    Text("Unblock", color = ext.cyanAccent)
-                                }
-                            }
                         }
                     }
                 }
@@ -900,10 +897,7 @@ fun ContactsContent(
             containerColor = ext.elevatedSurface,
             title = { Text("Device Contacts Permission") },
             text = {
-                Text(
-                    "BLACK MESSENGER requests READ_CONTACTS solely to display contacts stored on your device locally inside BLACK Connect. " +
-                        "No address book data is uploaded automatically."
-                )
+                Text(stringResource(R.string.contacts_permission_rationale))
             },
             confirmButton = {
                 Button(
@@ -944,7 +938,7 @@ fun ContactsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    BlackMonogramTile(name = contact.displayName, mode = contact.mode, sizeDp = 58)
+                    BlackMonogramTile(name = contact.displayName, sizeDp = 58)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = contact.displayName,
@@ -956,7 +950,9 @@ fun ContactsContent(
                             style = MaterialTheme.typography.labelLarge,
                             color = ext.cyanAccent
                         )
-                        SystemModeBadge(mode = contact.mode)
+                        if (contact.isBlocked) {
+                            HonestStatusChip(label = "BLOCKED USER", accentColor = ext.danger)
+                        }
                     }
                 }
 
@@ -965,56 +961,6 @@ fun ContactsContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = ext.subtleText
                 )
-
-                if (contact.mode == SystemMode.BLACK && !contact.isPreviewData) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val target = contact
-                                selectedContact = null
-                                onCallContact(target, CallType.VOICE)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("contact_sheet_voice_call_btn"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ext.cyanAccent,
-                                contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                            )
-                        ) {
-                            Icon(Icons.Filled.Call, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Voice Call")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val target = contact
-                                selectedContact = null
-                                onCallContact(target, CallType.VIDEO)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, ext.cyanAccent),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("contact_sheet_video_call_btn")
-                        ) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, tint = ext.cyanAccent)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Video Call", color = ext.cyanAccent)
-                        }
-                    }
-                } else if (contact.mode == SystemMode.TELEGRAM && !contact.isPreviewData && !contact.isDeviceContact) {
-                    HonestStatusChip(
-                        label = "Telegram Calling Pending · libtgcalls missing",
-                        accentColor = ext.warning
-                    )
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1037,28 +983,45 @@ fun ContactsContent(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open Signal")
+                        Text("Open Chat")
                     }
 
+                    if (!contact.isDeviceContact && !contact.isBot) {
+                        OutlinedButton(
+                            onClick = {
+                                selectedContact = null
+                                onStartSecretChat(contact)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ext.success),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("contact_sheet_secret_chat_btn")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.success)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Secret Chat", color = ext.success)
+                        }
+                    }
+                }
+
+                if (!contact.isDeviceContact) {
                     OutlinedButton(
                         onClick = {
-                            if (contact.isBlocked) {
-                                onUnblockUser("${contact.mode.name}:${contact.id}")
-                            } else {
-                                onBlockContact(contact)
-                            }
+                            onToggleBlock(contact)
                             selectedContact = null
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.5f)),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .minimumInteractiveComponentSize()
                     ) {
                         Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (contact.isBlocked) "Unblock" else "Block",
+                            text = if (contact.isBlocked) "Unblock Telegram User" else "Block Telegram User",
                             color = ext.danger
                         )
                     }
@@ -1074,17 +1037,18 @@ private fun ContactsDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         ContactsContent(
             state = ContactsUiState(
-                contacts = ContactsViewModel.sampleDemoContacts()
+                isTelegramSignedIn = true
             ),
             onSearchQueryChange = {},
-            onSelectModeFilter = {},
-            onToggleDemoContacts = {},
+            onSelectFilter = {},
+            onRefreshDirectory = {},
             onRequestContactsPermission = {},
             onOpenTelegramAuth = {},
-            onOpenBlackAuth = {},
+            onOpenPrivacySecurity = {},
             onStartContactChat = {},
-            onBlockContact = {},
-            onUnblockUser = {}
+            onStartSecretChat = {},
+            onOpenPublicChat = {},
+            onToggleBlock = {}
         )
     }
 }

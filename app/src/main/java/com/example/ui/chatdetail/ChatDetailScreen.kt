@@ -7,6 +7,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,17 +32,21 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -79,79 +86,44 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.call.model.CallType
 import com.example.core.designsystem.BannerTone
+import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
+import com.example.core.designsystem.ChatTypeBadge
 import com.example.core.designsystem.IntegrationBanner
-import com.example.core.designsystem.SystemModeBadge
 import com.example.core.model.ChatMessage
-import com.example.core.model.SystemMode
+import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
+import com.example.tdlib.TdLibAdminAction
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
+import java.util.Locale
 
 @Composable
 fun ChatDetailScreen(
-    mode: SystemMode,
     chatId: String,
     title: String,
-    isPreview: Boolean,
     onBack: () -> Unit,
     onOpenUploadManager: () -> Unit,
-    onStartBlackCall: (chatId: String, title: String, callType: CallType) -> Unit = { _, _, _ -> },
+    onOpenTelegramAuth: () -> Unit,
     viewModel: ChatDetailViewModel = hiltViewModel()
 ) {
-    LaunchedEffect(mode, chatId, title, isPreview) {
-        viewModel.loadChat(mode, chatId, title, isPreview)
+    LaunchedEffect(chatId, title) {
+        viewModel.loadChat(chatId, title)
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var pendingCallType by remember { mutableStateOf<CallType?>(null) }
-    var callNoticeBanner by remember { mutableStateOf<String?>(null) }
+    var micDeniedBanner by remember { mutableStateOf<String?>(null) }
 
-    val callPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val callType = pendingCallType
-        pendingCallType = null
-        val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val camOk = results[Manifest.permission.CAMERA] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        when {
-            callType == null -> Unit
-            !micOk -> callNoticeBanner = "Microphone permission is required for BLACK Mode calling."
-            callType == CallType.VIDEO && !camOk -> callNoticeBanner = "Camera permission is required for BLACK Video calls."
-            else -> {
-                callNoticeBanner = null
-                onStartBlackCall(state.chatId, state.title, callType)
-            }
-        }
-    }
-
-    fun requestAndStartCall(callType: CallType) {
-        if (state.mode == SystemMode.TELEGRAM) {
-            callNoticeBanner = "Telegram calling is pending: official TDLib 1.8.70 (libtdjsonjava.so) requires libtgcalls native VoIP."
-            return
-        }
-        if (state.isPreview) {
-            callNoticeBanner = "Demo chats cannot place calls. Open a real BLACK Mode conversation or use BLACK Calling Console."
-            return
-        }
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (micOk && (callType != CallType.VIDEO || camOk)) {
-            callNoticeBanner = null
-            onStartBlackCall(state.chatId, state.title, callType)
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            micDeniedBanner = null
+            viewModel.startVoiceRecording()
         } else {
-            pendingCallType = callType
-            val perms = if (callType == CallType.VIDEO) {
-                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-            } else {
-                arrayOf(Manifest.permission.RECORD_AUDIO)
-            }
-            callPermissionLauncher.launch(perms)
+            micDeniedBanner = "Microphone permission is required to record Telegram voice messages."
         }
     }
 
@@ -168,11 +140,10 @@ fun ChatDetailScreen(
     }
 
     ChatDetailContent(
-        state = state.copy(feedbackBanner = callNoticeBanner ?: state.feedbackBanner),
+        state = state.copy(feedbackBanner = micDeniedBanner ?: state.feedbackBanner),
         onBack = onBack,
         onOpenUploadManager = onOpenUploadManager,
-        onStartVoiceCall = { requestAndStartCall(CallType.VOICE) },
-        onStartVideoCall = { requestAndStartCall(CallType.VIDEO) },
+        onOpenTelegramAuth = onOpenTelegramAuth,
         onComposerChange = viewModel::updateComposer,
         onSendMessage = viewModel::sendMessage,
         onPickMedia = {
@@ -182,18 +153,42 @@ fun ChatDetailScreen(
         },
         onPickDocument = { documentPicker.launch(arrayOf("*/*")) },
         onSelectReply = viewModel::selectReplyTarget,
+        onStartEdit = viewModel::startEditMessage,
+        onCancelEdit = viewModel::cancelEditMessage,
+        onDeleteMessage = { msg -> viewModel.deleteMessage(msg, true) },
+        onTogglePinMessage = viewModel::togglePinMessage,
+        onToggleReaction = viewModel::toggleReaction,
         onRequestForward = viewModel::requestForward,
         onConfirmForward = viewModel::forwardMessageToChat,
         onDismissForward = { viewModel.requestForward(null) },
+        onToggleSearch = viewModel::toggleInChatSearch,
+        onSearchQueryChange = viewModel::updateInChatSearchQuery,
         onDownloadAttachment = viewModel::downloadAttachment,
         onCancelTransfer = viewModel::cancelAttachmentTransfer,
         onLoadOlderMessages = viewModel::loadOlderMessages,
-        onToggleVoiceDraft = viewModel::toggleVoiceDraft,
-        onToggleAudioPlayback = viewModel::toggleAudioPlaybackPreview,
-        onBlockAndReport = { viewModel.blockAndReport("Reported from BLACK chat screen") },
-        onLoadDemoSamples = viewModel::loadDemoPreviewSamples,
-        onRetryLoad = viewModel::retryLoad,
-        onSimulateError = viewModel::simulateErrorState
+        onMicToggle = {
+            if (state.isRecordingVoice) {
+                viewModel.stopAndSendVoiceRecording()
+            } else {
+                val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (ok) {
+                    micDeniedBanner = null
+                    viewModel.startVoiceRecording()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        },
+        onCancelVoiceRecording = viewModel::cancelVoiceRecording,
+        onToggleAudioPlayback = viewModel::toggleAudioPlayback,
+        onToggleMuteChat = viewModel::toggleMuteChat,
+        onCloseSecretChat = viewModel::closeSecretChat,
+        onBlockPeer = viewModel::blockPeerUser,
+        onOpenGroupInfo = viewModel::openGroupInfoSheet,
+        onDismissGroupInfo = viewModel::dismissGroupInfoSheet,
+        onUpdateGroupInfo = viewModel::updateGroupInfo,
+        onApplyAdminAction = viewModel::applyMemberAdminAction,
+        onRetryLoad = viewModel::retryLoad
     )
 }
 
@@ -202,29 +197,47 @@ fun ChatDetailContent(
     state: ChatDetailUiState,
     onBack: () -> Unit,
     onOpenUploadManager: () -> Unit,
-    onStartVoiceCall: () -> Unit = {},
-    onStartVideoCall: () -> Unit = {},
+    onOpenTelegramAuth: () -> Unit = {},
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onPickMedia: () -> Unit,
     onPickDocument: () -> Unit,
     onSelectReply: (ChatMessage?) -> Unit,
+    onStartEdit: (ChatMessage) -> Unit = {},
+    onCancelEdit: () -> Unit = {},
+    onDeleteMessage: (ChatMessage) -> Unit = {},
+    onTogglePinMessage: (ChatMessage) -> Unit = {},
+    onToggleReaction: (ChatMessage, String) -> Unit = { _, _ -> },
     onRequestForward: (ChatMessage) -> Unit = {},
     onConfirmForward: (Long) -> Unit = {},
     onDismissForward: () -> Unit = {},
+    onToggleSearch: (Boolean) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
     onDownloadAttachment: (ChatMessage) -> Unit = {},
     onCancelTransfer: (ChatMessage) -> Unit = {},
     onLoadOlderMessages: () -> Unit = {},
-    onToggleVoiceDraft: () -> Unit,
-    onToggleAudioPlayback: (String) -> Unit,
-    onBlockAndReport: () -> Unit,
-    onLoadDemoSamples: () -> Unit,
-    onRetryLoad: () -> Unit,
-    onSimulateError: () -> Unit
+    onMicToggle: () -> Unit = {},
+    onCancelVoiceRecording: () -> Unit = {},
+    onToggleAudioPlayback: (ChatMessage) -> Unit = {},
+    onToggleMuteChat: () -> Unit = {},
+    onCloseSecretChat: () -> Unit = {},
+    onBlockPeer: () -> Unit = {},
+    onOpenGroupInfo: () -> Unit = {},
+    onDismissGroupInfo: () -> Unit = {},
+    onUpdateGroupInfo: (String, String) -> Unit = { _, _ -> },
+    onApplyAdminAction: (Long, TdLibAdminAction) -> Unit = { _, _ -> },
+    onRetryLoad: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
-    val modeAccent = if (state.mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
+    val chatMeta = state.chatMeta
+    val accent = if (chatMeta?.isSecret == true) ext.success else ext.cyanAccent
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val displayedMessages = if (state.isInChatSearchActive && state.inChatSearchQuery.trim().length >= 2) {
+        state.inChatSearchResults
+    } else {
+        state.messages
+    }
 
     Scaffold(
         modifier = Modifier
@@ -232,178 +245,219 @@ fun ChatDetailContent(
             .imePadding(),
         containerColor = ext.chatCanvas,
         topBar = {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = ext.voidBackground
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onBack,
+            if (state.isInChatSearchActive) {
+                BlackMastheadBar(
+                    title = state.title,
+                    showBack = true,
+                    onBack = { onToggleSearch(false) },
+                    isSearchActive = true,
+                    searchQuery = state.inChatSearchQuery,
+                    searchPlaceholder = "Search inside ${state.title}...",
+                    searchTestTag = "in_chat_search_input",
+                    onSearchQueryChange = onSearchQueryChange,
+                    onCloseSearch = { onToggleSearch(false) }
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = ext.topBarSurface
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("chat_detail_back_btn")
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = modeAccent
-                            )
-                        }
-                        BlackMonogramTile(
-                            name = state.title,
-                            mode = state.mode,
-                            sizeDp = 42
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_detail_back_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = state.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                SystemModeBadge(mode = state.mode)
-                            }
-                            val subtitle = when {
-                                state.isPreview -> "${state.mode.displayName} · Local Preview"
-                                state.mode == SystemMode.TELEGRAM -> state.tdLibConnectionState.label
-                                else -> "BLACK WSS CHANNEL"
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = modeAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (state.mode == SystemMode.BLACK && !state.isPreview) {
-                            IconButton(
-                                onClick = onStartVoiceCall,
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chat_detail_voice_call_btn")
+                                    .weight(1f)
+                                    .clickable(enabled = chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
+                                        onOpenGroupInfo()
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Call,
-                                    contentDescription = "Start BLACK voice call",
-                                    tint = modeAccent
+                                BlackMonogramTile(
+                                    name = state.title,
+                                    sizeDp = 40,
+                                    isSecret = chatMeta?.isSecret == true
                                 )
-                            }
-                            IconButton(
-                                onClick = onStartVideoCall,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chat_detail_video_call_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Videocam,
-                                    contentDescription = "Start BLACK video call",
-                                    tint = modeAccent
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onOpenUploadManager,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("chat_detail_uploads_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudUpload,
-                                contentDescription = "BLACK Transfer",
-                                tint = modeAccent
-                            )
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chat_moderation_menu_btn")
-                            ) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "Thread options", tint = ext.subtleText)
-                            }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                if (state.mode == SystemMode.TELEGRAM && !state.isPreview) {
-                                    DropdownMenuItem(
-                                        text = { Text("Telegram Calling (Pending libtgcalls)") },
-                                        leadingIcon = { Icon(Icons.Filled.Call, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onStartVoiceCall()
-                                        }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = state.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Load Demo Media Thread") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onLoadDemoSamples()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Inspect Error State") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onSimulateError()
-                                    }
-                                )
-                                if (state.mode == SystemMode.BLACK) {
-                                    DropdownMenuItem(
-                                        text = { Text("Block & Report User") },
-                                        leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onBlockAndReport()
-                                        }
+                                    Text(
+                                        text = when {
+                                            chatMeta?.isSecret == true -> "End-to-End Encrypted"
+                                            chatMeta?.subtitle?.isNotBlank() == true -> chatMeta.subtitle
+                                            else -> state.tdLibConnectionState.label
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (chatMeta?.isSecret == true) ext.success else ext.subtleText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            IconButton(
+                                onClick = { onToggleSearch(true) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_detail_search_btn")
+                            ) {
+                                Icon(Icons.Filled.Search, contentDescription = "Search messages", tint = accent)
+                            }
+                            IconButton(
+                                onClick = onOpenUploadManager,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_detail_uploads_btn")
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = "Transfer queue", tint = accent)
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chat_moderation_menu_btn")
+                                ) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Chat options", tint = ext.subtleText)
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false }
+                                ) {
+                                    if (chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
+                                        DropdownMenuItem(
+                                            text = { Text("Group / Channel Info & Admins") },
+                                            leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onOpenGroupInfo()
+                                            }
+                                        )
+                                    }
+                                    if (chatMeta != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (chatMeta.isMuted) "Unmute Notifications" else "Mute Notifications") },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onToggleMuteChat()
+                                            }
+                                        )
+                                    }
+                                    if (chatMeta?.isSecret == true) {
+                                        DropdownMenuItem(
+                                            text = { Text("Close Secret Chat", color = ext.danger) },
+                                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.danger) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onCloseSecretChat()
+                                            }
+                                        )
+                                    }
+                                    if (chatMeta?.privateUserId != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Block User on Telegram", color = ext.danger) },
+                                            leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onBlockPeer()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
+                        HorizontalDivider(thickness = 1.dp, color = ext.divider)
                     }
-                    HorizontalDivider(thickness = 1.dp, color = ext.divider)
                 }
             }
         }
     ) { innerPadding ->
+        val patternColor = if (ext.isDark) Color.White.copy(alpha = 0.03f) else Color(0xFF517DA2).copy(alpha = 0.07f)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(ext.chatCanvas),
+                .background(ext.chatCanvas)
+                .drawBehind {
+                    val step = 36.dp.toPx()
+                    var y = step / 2f
+                    var row = 0
+                    while (y < size.height) {
+                        var x = if (row % 2 == 0) step / 2f else step
+                        while (x < size.width) {
+                            drawCircle(color = patternColor, radius = 2.dp.toPx(), center = Offset(x, y))
+                            x += step
+                        }
+                        y += step
+                        row++
+                    }
+                },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (state.isPreview) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    IntegrationBanner(
-                        title = "Demo Conversation",
-                        body = "Local showcase for BLACK CONVERSATIONS transmission blocks, voice waveforms & media.",
-                        tone = BannerTone.INFO
-                    )
+            if (state.pinnedMessage != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = ext.topBarSurface
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accent)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pinned Message", style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = state.pinnedMessage.text.ifBlank { state.pinnedMessage.attachmentName ?: "Pinned media" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = accent, modifier = Modifier.size(16.dp))
+                        }
+                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                    }
                 }
             }
 
             if (state.feedbackBanner != null) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                     IntegrationBanner(
-                        title = "Transmission Notice",
+                        title = "Telegram Notice",
                         body = state.feedbackBanner,
                         tone = BannerTone.INFO
                     )
@@ -424,12 +478,8 @@ fun ChatDetailContent(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("chat_loading_state")
                         ) {
-                            CircularProgressIndicator(color = modeAccent)
-                            Text(
-                                text = "Syncing transmission log...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.subtleText
-                            )
+                            CircularProgressIndicator(color = accent)
+                            Text("Syncing Telegram history...", style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
                         }
                     }
 
@@ -443,36 +493,31 @@ fun ChatDetailContent(
                             border = BorderStroke(1.dp, ext.cardBorder)
                         ) {
                             Column(
-                                modifier = Modifier
-                                    .widthIn(max = 320.dp)
-                                    .padding(24.dp),
+                                modifier = Modifier.widthIn(max = 320.dp).padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Forum,
-                                    contentDescription = "Empty thread",
-                                    tint = modeAccent,
-                                    modifier = Modifier.size(40.dp)
-                                )
+                                Icon(Icons.Filled.Forum, contentDescription = "Empty thread", tint = accent, modifier = Modifier.size(40.dp))
+                                Text("No messages yet", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "No transmissions yet",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = "Compose a signal below or preview local media & voice blocks.",
+                                    text = if (!state.isTelegramReady) {
+                                        "Sign in with your Telegram account to read and send messages."
+                                    } else {
+                                        "Send a message, photo, file, or voice note below."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ext.subtleText
                                 )
-                                Button(
-                                    onClick = onLoadDemoSamples,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = modeAccent,
-                                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                                    )
-                                ) {
-                                    Text("Preview Demo Blocks")
+                                if (!state.isTelegramReady) {
+                                    Button(
+                                        onClick = onOpenTelegramAuth,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = accent,
+                                            contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
+                                        )
+                                    ) {
+                                        Text("Sign In to Telegram")
+                                    }
                                 }
                             }
                         }
@@ -480,32 +525,20 @@ fun ChatDetailContent(
 
                     is ChatDetailLoadState.Error -> {
                         Surface(
-                            modifier = Modifier
-                                .padding(24.dp)
-                                .testTag("chat_error_state"),
+                            modifier = Modifier.padding(24.dp).testTag("chat_error_state"),
                             shape = MaterialTheme.shapes.large,
                             color = ext.cardSurface,
                             border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.45f))
                         ) {
                             Column(
-                                modifier = Modifier
-                                    .widthIn(max = 320.dp)
-                                    .padding(24.dp),
+                                modifier = Modifier.widthIn(max = 320.dp).padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ErrorOutline,
-                                    contentDescription = "Thread error",
-                                    tint = ext.danger,
-                                    modifier = Modifier.size(40.dp)
-                                )
-                                Text("Unable to Load Thread", style = MaterialTheme.typography.titleMedium)
+                                Icon(Icons.Filled.ErrorOutline, contentDescription = "Error", tint = ext.danger, modifier = Modifier.size(40.dp))
+                                Text("Unable to Load Chat", style = MaterialTheme.typography.titleMedium)
                                 Text(loadState.message, style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = onRetryLoad) { Text("Retry") }
-                                    Button(onClick = onLoadDemoSamples) { Text("Load Demo") }
-                                }
+                                OutlinedButton(onClick = onRetryLoad) { Text("Retry") }
                             }
                         }
                     }
@@ -516,40 +549,42 @@ fun ChatDetailContent(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (state.canLoadOlder && !state.isPreview) {
+                            if (state.canLoadOlder && !state.isInChatSearchActive) {
                                 item(key = "load_older_header") {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         TextButton(
                                             onClick = onLoadOlderMessages,
                                             enabled = !state.isLoadingOlder,
                                             modifier = Modifier.testTag("load_older_messages_btn")
                                         ) {
                                             if (state.isLoadingOlder) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp
-                                                )
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                                 Spacer(modifier = Modifier.width(8.dp))
                                             }
-                                            Text("Load Older Messages", color = modeAccent)
+                                            Text("Load Older Messages", color = accent)
                                         }
                                     }
                                 }
                             }
 
-                            items(state.messages, key = { it.id }) { message ->
+                            items(displayedMessages, key = { it.id }) { message ->
+                                val isPlaying = !message.localFilePath.isNullOrBlank() &&
+                                    state.playbackState.isPlaying &&
+                                    state.playbackState.activePath == message.localFilePath
+
                                 MessageBubble(
                                     message = message,
-                                    modeAccent = modeAccent,
-                                    isPlayingAudio = state.playingAudioId == message.id,
-                                    onToggleAudio = { onToggleAudioPlayback(message.id) },
+                                    accent = accent,
+                                    isPlayingAudio = isPlaying,
+                                    onToggleAudio = { onToggleAudioPlayback(message) },
                                     onReply = { onSelectReply(message) },
-                                    onForward = if (!message.isPreviewData && message.mode == SystemMode.TELEGRAM) {
-                                        { onRequestForward(message) }
+                                    onForward = { onRequestForward(message) },
+                                    onEdit = if (message.isOutgoing && message.text.isNotBlank()) {
+                                        { onStartEdit(message) }
                                     } else null,
+                                    onDelete = { onDeleteMessage(message) },
+                                    onTogglePin = { onTogglePinMessage(message) },
+                                    onToggleReaction = { emoji -> onToggleReaction(message, emoji) },
                                     onDownloadAttachment = { onDownloadAttachment(message) },
                                     onCancelTransfer = { onCancelTransfer(message) }
                                 )
@@ -559,190 +594,199 @@ fun ChatDetailContent(
                 }
             }
 
-            // Original Floating Graphite Composer Dock
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 800.dp)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (state.replyTarget != null) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = ext.cardSurface,
-                        border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.40f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(28.dp)
-                                    .background(modeAccent)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Reply to ${state.replyTarget.senderName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = modeAccent,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = state.replyTarget.text,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ext.subtleText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onSelectReply(null) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = ext.subtleText)
-                            }
-                        }
-                    }
-                }
-
-                if (state.isVoiceDraftActive) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = ext.cardSurface,
-                        border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.45f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.danger)
-                            )
-                            Text(
-                                text = "Voice note preview · 0:0${state.voiceDraftSeconds} (local draft)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = onToggleVoiceDraft) {
-                                Icon(Icons.Filled.Close, contentDescription = "Discard voice draft", tint = ext.subtleText)
-                            }
-                        }
-                    }
-                }
-
+            val canCompose = chatMeta == null || !chatMeta.isChannel || chatMeta.canPostMessages
+            if (!canCompose) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    color = ext.elevatedSurface,
+                    modifier = Modifier
+                        .widthIn(max = 800.dp)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = ext.cardSurface,
                     border = BorderStroke(1.dp, ext.cardBorder)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onPickMedia,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("pick_media_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Image,
-                                contentDescription = "Pick image or video",
-                                tint = ext.subtleText
-                            )
+                        Text(
+                            text = "Broadcast Channel · Read Only",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ext.subtleText
+                        )
+                        TextButton(onClick = onToggleMuteChat) {
+                            Text(if (chatMeta?.isMuted == true) "Unmute" else "Mute", color = accent)
                         }
-                        IconButton(
-                            onClick = onPickDocument,
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = ext.topBarSurface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                        Column(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("pick_document_btn")
+                                .widthIn(max = 800.dp)
+                                .fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.AttachFile,
-                                contentDescription = "Attach file",
-                                tint = ext.subtleText
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            BasicTextField(
-                                value = state.composerText,
-                                onValueChange = onComposerChange,
-                                maxLines = 4,
-                                textStyle = TextStyle(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 15.sp
-                                ),
-                                cursorBrush = SolidColor(modeAccent),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("chat_composer_input"),
-                                decorationBox = { innerTextField ->
-                                    if (state.composerText.isEmpty()) {
+                            if (state.replyTarget != null || state.editingTarget != null) {
+                                val isEditing = state.editingTarget != null
+                                val targetMsg = state.editingTarget ?: state.replyTarget!!
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(modifier = Modifier.width(2.5.dp).height(28.dp).background(accent))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (state.isPreview) "Transmit (local draft)..." else "Transmit signal...",
+                                            text = if (isEditing) "Edit Message" else "Reply to ${targetMsg.senderName}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = targetMsg.text,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = ext.subtleText,
-                                            fontSize = 15.sp
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    innerTextField()
+                                    IconButton(
+                                        onClick = { if (isEditing) onCancelEdit() else onSelectReply(null) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = ext.subtleText)
+                                    }
                                 }
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleVoiceDraft,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("voice_message_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Mic,
-                                contentDescription = "Voice message preview",
-                                tint = if (state.isVoiceDraftActive) ext.danger else ext.subtleText
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(modeAccent)
-                                .minimumInteractiveComponentSize()
-                                .testTag("send_message_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            IconButton(onClick = onSendMessage) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send message",
-                                    tint = if (ext.isDark) Color(0xFF05070A) else Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
+                            }
+
+                            if (state.isRecordingVoice) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(ext.danger))
+                                    val mins = state.recordingSeconds / 60
+                                    val secs = state.recordingSeconds % 60
+                                    Text(
+                                        text = "Recording voice · ${String.format(Locale.US, "%d:%02d", mins, secs)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onCancelVoiceRecording) {
+                                        Text("Discard", color = ext.danger)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                            .clickable { onMicToggle() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send voice",
+                                            tint = if (ext.isDark) Color(0xFF061018) else Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onPickMedia,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("pick_media_btn")
+                                ) {
+                                    Icon(Icons.Filled.Image, contentDescription = "Pick image or video", tint = ext.subtleText)
+                                }
+                                IconButton(
+                                    onClick = onPickDocument,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("pick_document_btn")
+                                ) {
+                                    Icon(Icons.Filled.AttachFile, contentDescription = "Attach file", tint = ext.subtleText)
+                                }
+                                Box(
+                                    modifier = Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    BasicTextField(
+                                        value = state.composerText,
+                                        onValueChange = onComposerChange,
+                                        maxLines = 4,
+                                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+                                        cursorBrush = SolidColor(accent),
+                                        modifier = Modifier.fillMaxWidth().testTag("chat_composer_input"),
+                                        decorationBox = { innerTextField ->
+                                            if (state.composerText.isEmpty()) {
+                                                Text(
+                                                    text = if (state.editingTarget != null) "Edit message..." else "Message",
+                                                    color = ext.subtleText,
+                                                    fontSize = 16.sp
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onMicToggle,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("voice_message_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isRecordingVoice) Icons.Filled.Stop else Icons.Filled.Mic,
+                                        contentDescription = if (state.isRecordingVoice) "Stop & send voice note" else "Record voice note",
+                                        tint = if (state.isRecordingVoice) ext.danger else ext.subtleText
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(if (state.composerText.isNotBlank()) accent else accent.copy(alpha = 0.85f))
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("send_message_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    IconButton(onClick = onSendMessage) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send message",
+                                            tint = if (ext.isDark) Color(0xFF061018) else Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -758,6 +802,16 @@ fun ChatDetailContent(
             onDismiss = onDismissForward
         )
     }
+
+    if (state.showGroupInfoSheet) {
+        GroupInfoBottomSheet(
+            groupInfo = state.groupInfo,
+            isLoading = state.isLoadingGroupInfo,
+            onDismiss = onDismissGroupInfo,
+            onUpdateInfo = onUpdateGroupInfo,
+            onAdminAction = onApplyAdminAction
+        )
+    }
 }
 
 @Preview(showBackground = true)
@@ -766,12 +820,9 @@ private fun ChatDetailDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         ChatDetailContent(
             state = ChatDetailUiState(
-                mode = SystemMode.BLACK,
-                chatId = "demo_blk_1",
-                title = "Yeasin Ali [DEMO]",
-                isPreview = true,
-                loadState = ChatDetailLoadState.Content,
-                messages = ChatDetailViewModel.buildDemoMessages(SystemMode.BLACK, "demo_blk_1")
+                chatId = "1001",
+                title = "Yeasin XYZ Engineering",
+                loadState = ChatDetailLoadState.Empty
             ),
             onBack = {},
             onOpenUploadManager = {},
@@ -779,13 +830,7 @@ private fun ChatDetailDarkPreview() {
             onSendMessage = {},
             onPickMedia = {},
             onPickDocument = {},
-            onSelectReply = {},
-            onToggleVoiceDraft = {},
-            onToggleAudioPlayback = {},
-            onBlockAndReport = {},
-            onLoadDemoSamples = {},
-            onRetryLoad = {},
-            onSimulateError = {}
+            onSelectReply = {}
         )
     }
 }

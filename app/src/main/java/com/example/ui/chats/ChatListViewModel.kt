@@ -4,18 +4,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
-import com.example.core.model.SystemMode
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
-import com.example.data.black.BlackRepository
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TelegramRepository
+import com.example.ui.home.ChatFeedFilter
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,15 +26,14 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ChatListUiState(
-    val mode: SystemMode = SystemMode.BLACK,
     val searchQuery: String = "",
-    val selectedFilter: ChatType? = null,
-    val showDemoChats: Boolean = true,
+    val selectedFilter: ChatFeedFilter = ChatFeedFilter.ALL,
     val chats: List<ChatSummary> = emptyList(),
+    val publicResults: List<ChatSummary> = emptyList(),
+    val isSearchingPublic: Boolean = false,
     val isConnected: Boolean = false,
     val connectionSummary: String = "",
     val accountTitle: String = "",
-    val accountSubtitle: String = "",
     val activeUploadCount: Int = 0,
     val isRefreshing: Boolean = false,
     val statusError: String? = null,
@@ -42,67 +42,64 @@ data class ChatListUiState(
 
 @HiltViewModel
 class ChatListViewModel @Inject constructor(
-    private val blackRepository: BlackRepository,
     private val telegramRepository: TelegramRepository,
     private val uploadEngine: UploadEngine,
     private val tokenStore: SecureTokenStore
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
-    private val selectedFilter = MutableStateFlow<ChatType?>(null)
-    private val demoToggle = MutableStateFlow(true)
+    private val selectedFilter = MutableStateFlow(ChatFeedFilter.ALL)
+    private val publicResults = MutableStateFlow<List<ChatSummary>>(emptyList())
+    private val isSearchingPublic = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
     private val statusError = MutableStateFlow<String?>(null)
+    private var publicSearchJob: Job? = null
 
-    fun uiStateFor(mode: SystemMode): StateFlow<ChatListUiState> = combine<Any?, ChatListUiState>(
+    val uiState: StateFlow<ChatListUiState> = combine<Any?, ChatListUiState>(
         searchQuery,
         selectedFilter,
-        demoToggle,
-        blackRepository.cachedChatsFlow,
-        blackRepository.activeUsernameFlow,
-        blackRepository.wsConnectedFlow,
-        blackRepository.baseUrlFlow,
         telegramRepository.authState,
         telegramRepository.connectionState,
         telegramRepository.chats,
         uploadEngine.uploadsFlow,
         isRefreshing,
         statusError,
-        tokenStore.userProfilePrefsFlow
+        tokenStore.userProfilePrefsFlow,
+        publicResults,
+        isSearchingPublic
     ) { values ->
         val query = values[0] as String
-        val filter = values[1] as ChatType?
-        val demoOn = values[2] as Boolean
+        val filter = values[1] as ChatFeedFilter
+        val tdState = values[2] as TdLibAuthState
+        val tdConn = values[3] as TdLibConnectionState
         @Suppress("UNCHECKED_CAST")
-        val blackCached = values[3] as List<ChatSummary>
-        val blackUser = values[4] as String?
-        val blackWs = values[5] as Boolean
-        val blackBaseUrl = values[6] as String
-        val tdState = values[7] as TdLibAuthState
-        val tdConn = values[8] as TdLibConnectionState
+        val tdChats = values[4] as List<TdLibChat>
         @Suppress("UNCHECKED_CAST")
-        val tdChats = values[9] as List<TdLibChat>
+        val uploads = values[5] as List<UploadTaskUi>
+        val refreshing = values[6] as Boolean
+        val error = values[7] as String?
+        val profile = values[8] as UserProfilePrefs
         @Suppress("UNCHECKED_CAST")
-        val uploads = values[10] as List<UploadTaskUi>
-        val refreshing = values[11] as Boolean
-        val error = values[12] as String?
-        val profile = values[13] as UserProfilePrefs
+        val pubResults = values[9] as List<ChatSummary>
+        val searchingPub = values[10] as Boolean
 
-        val baseList = when (mode) {
-            SystemMode.BLACK -> {
-                if (blackCached.isNotEmpty()) blackCached
-                else if (demoOn) sampleDemoChats(SystemMode.BLACK)
-                else emptyList()
-            }
-            SystemMode.TELEGRAM -> {
-                if (tdState is TdLibAuthState.Ready) tdChats.map { it.toChatSummary() }
-                else if (demoOn) sampleDemoChats(SystemMode.TELEGRAM)
-                else emptyList()
-            }
+        val baseList = if (tdState is TdLibAuthState.Ready) {
+            tdChats.map { it.toChatSummary() }
+        } else {
+            emptyList()
         }
 
         val filtered = baseList.filter { chat ->
-            val matchesFilter = filter == null || chat.chatType == filter
+            val matchesFilter = when (filter) {
+                ChatFeedFilter.ALL -> !chat.isArchived
+                ChatFeedFilter.PRIVATE -> !chat.isArchived && chat.chatType == ChatType.PRIVATE
+                ChatFeedFilter.GROUP -> !chat.isArchived && chat.chatType == ChatType.GROUP
+                ChatFeedFilter.CHANNEL -> !chat.isArchived && chat.chatType == ChatType.CHANNEL
+                ChatFeedFilter.BOT -> !chat.isArchived && (chat.chatType == ChatType.BOT || chat.isBot)
+                ChatFeedFilter.SECRET -> !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret)
+                ChatFeedFilter.ARCHIVED -> chat.isArchived
+                ChatFeedFilter.UNREAD -> !chat.isArchived && chat.unreadCount > 0
+            }
             val matchesQuery = query.isBlank() ||
                 chat.title.contains(query, ignoreCase = true) ||
                 chat.lastMessagePreview.contains(query, ignoreCase = true) ||
@@ -110,59 +107,37 @@ class ChatListViewModel @Inject constructor(
             matchesFilter && matchesQuery
         }
 
-        val (connected, summary, accTitle, accSub) = when (mode) {
-            SystemMode.BLACK -> {
-                val ok = blackUser != null
-                val desc = if (ok) {
-                    "Authenticated as @$blackUser · WebSocket ${if (blackWs) "Connected" else "Standby"}"
-                } else {
-                    "BLACK Mode signed out. Sign in or register an independent BLACK account on $blackBaseUrl."
-                }
-                val title = blackUser?.let { "${profile.displayName} (@$it)" } ?: "${profile.displayName} (Signed Out)"
-                val sub = if (ok) "$blackBaseUrl · WSS ${if (blackWs) "Live" else "Standby"}" else "Configure BLACK server account"
-                Tuple4(ok, desc, title, sub)
-            }
-            SystemMode.TELEGRAM -> {
-                val ok = tdState is TdLibAuthState.Ready && tdConn == TdLibConnectionState.READY
-                val desc = when (tdState) {
-                    is TdLibAuthState.EnvironmentIncomplete -> tdState.detail
-                    is TdLibAuthState.Ready -> "${tdConn.label} · Signed in as ${tdState.userDisplayName} (${tdState.phoneMasked})"
-                    is TdLibAuthState.WaitCode -> "Awaiting OTP code sent to ${tdState.phoneNumberMasked} via ${tdState.deliveryMethod}."
-                    is TdLibAuthState.WaitPassword -> "Awaiting Telegram two-step verification password."
-                    is TdLibAuthState.WaitRegistration -> "Complete Telegram registration (first & last name)."
-                    is TdLibAuthState.Error -> tdState.message
-                    else -> "${tdConn.label} · Sign in with your phone number via official TDLib MTProto."
-                }
-                val title = when (tdState) {
-                    is TdLibAuthState.Ready -> tdState.username?.let { "${tdState.userDisplayName} (@$it)" } ?: tdState.userDisplayName
-                    is TdLibAuthState.WaitCode -> "Awaiting OTP (${tdState.phoneNumberMasked})"
-                    is TdLibAuthState.WaitPassword -> "Awaiting 2FA Password"
-                    is TdLibAuthState.WaitRegistration -> "Complete Registration"
-                    is TdLibAuthState.EnvironmentIncomplete -> "Telegram Account · API Keys Needed"
-                    else -> "Telegram Account · Signed Out"
-                }
-                val sub = if (tdState is TdLibAuthState.Ready) {
-                    "Official TDLib MTProto · ${tdConn.label}"
-                } else {
-                    "Never uses Bot API or fake logins"
-                }
-                Tuple4(ok, desc, title, sub)
-            }
+        val ok = tdState is TdLibAuthState.Ready && tdConn == TdLibConnectionState.READY
+        val desc = when (tdState) {
+            is TdLibAuthState.EnvironmentIncomplete -> tdState.detail
+            is TdLibAuthState.Ready -> "${tdConn.label} · Signed in as ${tdState.userDisplayName} (${tdState.phoneMasked})"
+            is TdLibAuthState.WaitCode -> "Awaiting OTP code sent to ${tdState.phoneNumberMasked} via ${tdState.deliveryMethod}."
+            is TdLibAuthState.WaitPassword -> "Awaiting Telegram two-step verification password."
+            is TdLibAuthState.WaitRegistration -> "Complete Telegram registration (first & last name)."
+            is TdLibAuthState.Error -> tdState.message
+            else -> "${tdConn.label} · Sign in with your phone number via official TDLib MTProto."
+        }
+        val title = when (tdState) {
+            is TdLibAuthState.Ready -> tdState.username?.let { "${tdState.userDisplayName} (@$it)" } ?: tdState.userDisplayName
+            is TdLibAuthState.WaitCode -> "Awaiting OTP (${tdState.phoneNumberMasked})"
+            is TdLibAuthState.WaitPassword -> "Awaiting 2FA Password"
+            is TdLibAuthState.WaitRegistration -> "Complete Registration"
+            is TdLibAuthState.EnvironmentIncomplete -> "Telegram API Keys Required"
+            else -> "Telegram Account · Signed Out"
         }
 
         val liveTdUploadCount = telegramRepository.fileTransfers.value.count { it.isActive }
         val roomUploadCount = uploads.count { it.state == UploadState.UPLOADING || it.state == UploadState.QUEUED }
 
         ChatListUiState(
-            mode = mode,
             searchQuery = query,
             selectedFilter = filter,
-            showDemoChats = demoOn,
             chats = filtered,
-            isConnected = connected,
-            connectionSummary = summary,
-            accountTitle = accTitle,
-            accountSubtitle = accSub,
+            publicResults = pubResults.filterNot { pub -> baseList.any { it.id == pub.id } },
+            isSearchingPublic = searchingPub,
+            isConnected = ok,
+            connectionSummary = desc,
+            accountTitle = title,
             activeUploadCount = roomUploadCount + liveTdUploadCount,
             isRefreshing = refreshing,
             statusError = error,
@@ -171,110 +146,67 @@ class ChatListViewModel @Inject constructor(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ChatListUiState(mode = mode)
+        initialValue = ChatListUiState()
     )
 
     fun updateSearchQuery(q: String) {
         searchQuery.value = q
+        publicSearchJob?.cancel()
+        val cleaned = q.trim().removePrefix("@")
+        if (cleaned.length < 3 || telegramRepository.authState.value !is TdLibAuthState.Ready) {
+            publicResults.value = emptyList()
+            isSearchingPublic.value = false
+            return
+        }
+        publicSearchJob = viewModelScope.launch {
+            isSearchingPublic.value = true
+            delay(320L)
+            telegramRepository.searchPublicChats(q)
+                .onSuccess { results -> publicResults.value = results.map { it.toChatSummary() } }
+                .onFailure { publicResults.value = emptyList() }
+            isSearchingPublic.value = false
+        }
     }
 
-    fun selectFilter(type: ChatType?) {
-        selectedFilter.value = type
+    fun selectFilter(filter: ChatFeedFilter) {
+        selectedFilter.value = filter
     }
 
-    fun toggleDemoChats(enabled: Boolean) {
-        demoToggle.value = enabled
-    }
-
-    fun refreshChats(mode: SystemMode) {
+    fun refreshChats() {
         viewModelScope.launch {
             isRefreshing.value = true
             statusError.value = null
-            val res = when (mode) {
-                SystemMode.BLACK -> blackRepository.refreshConversations()
-                SystemMode.TELEGRAM -> telegramRepository.refreshChats()
+            telegramRepository.refreshChats().onFailure {
+                statusError.value = it.message
             }
-            res.onFailure { statusError.value = it.message }
             isRefreshing.value = false
         }
     }
 
-    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    fun toggleChatPinned(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.toggleChatPinned(id, chat.isPinned).onFailure {
+                statusError.value = it.message
+            }
+        }
+    }
 
-    companion object {
-        fun sampleDemoChats(mode: SystemMode): List<ChatSummary> = when (mode) {
-            SystemMode.TELEGRAM -> listOf(
-                ChatSummary(
-                    id = "demo_tg_1",
-                    mode = SystemMode.TELEGRAM,
-                    title = "Yeasin XYZ Engineering [DEMO]",
-                    handleOrSubtitle = "@yeasin_ali_demo · Group",
-                    chatType = ChatType.GROUP,
-                    lastMessagePreview = "Demo UI preview — configure api_id/api_hash and authenticate via TDLib MTProto for real chats.",
-                    timestampLabel = "DEMO · 11:20",
-                    unreadCount = 3,
-                    isPinned = true,
-                    isPreviewData = true
-                ),
-                ChatSummary(
-                    id = "demo_tg_2",
-                    mode = SystemMode.TELEGRAM,
-                    title = "TDLib Release Notes [DEMO]",
-                    handleOrSubtitle = "Channel · Sample",
-                    chatType = ChatType.CHANNEL,
-                    lastMessagePreview = "Demo placeholder item for inspecting Telegram Mode channel UI.",
-                    timestampLabel = "DEMO · 09:05",
-                    unreadCount = 1,
-                    isPreviewData = true
-                ),
-                ChatSummary(
-                    id = "demo_tg_3",
-                    mode = SystemMode.TELEGRAM,
-                    title = "Amina Rahman [DEMO]",
-                    handleOrSubtitle = "+880 1XXX-XXXXXX · Private",
-                    chatType = ChatType.PRIVATE,
-                    lastMessagePreview = "Demo private thread with voice & media card examples.",
-                    timestampLabel = "DEMO · Yesterday",
-                    unreadCount = 0,
-                    isPreviewData = true
-                )
-            )
-            SystemMode.BLACK -> listOf(
-                ChatSummary(
-                    id = "demo_blk_1",
-                    mode = SystemMode.BLACK,
-                    title = "Yeasin Ali [DEMO]",
-                    handleOrSubtitle = "@yeasin_ali · Direct",
-                    chatType = ChatType.PRIVATE,
-                    lastMessagePreview = "Demo UI preview — sign in to BLACK Node.js backend for live WebSocket messages.",
-                    timestampLabel = "DEMO · 10:42",
-                    unreadCount = 2,
-                    isPinned = true,
-                    isPreviewData = true
-                ),
-                ChatSummary(
-                    id = "demo_blk_2",
-                    mode = SystemMode.BLACK,
-                    title = "BLACK Core Architecture [DEMO]",
-                    handleOrSubtitle = "BLACK Group · 12 members",
-                    chatType = ChatType.GROUP,
-                    lastMessagePreview = "Demo group chat: PostgreSQL + WSS chunked media sync.",
-                    timestampLabel = "DEMO · 08:30",
-                    unreadCount = 5,
-                    isPreviewData = true
-                ),
-                ChatSummary(
-                    id = "demo_blk_3",
-                    mode = SystemMode.BLACK,
-                    title = "BLACK Security Bulletins [DEMO]",
-                    handleOrSubtitle = "BLACK Channel · Public",
-                    chatType = ChatType.CHANNEL,
-                    lastMessagePreview = "Resumable multipart upload pipeline verified locally.",
-                    timestampLabel = "DEMO · Yesterday",
-                    unreadCount = 0,
-                    isPreviewData = true
-                )
-            )
+    fun toggleChatArchived(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.setChatArchived(id, !chat.isArchived).onFailure {
+                statusError.value = it.message
+            }
+        }
+    }
+
+    fun toggleChatMuted(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.setChatMuted(id, !chat.isMuted).onFailure {
+                statusError.value = it.message
+            }
         }
     }
 }

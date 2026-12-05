@@ -2,6 +2,7 @@ package com.example.tdlib
 
 import com.example.core.model.AttachmentKind
 import com.example.core.model.ChatType
+import com.example.core.model.MessageReactionUi
 import dev.g000sha256.tdl.dto.AuthenticationCodeType
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeCall
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFirebaseAndroid
@@ -14,9 +15,16 @@ import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsPhrase
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsWord
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeTelegramMessage
 import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatListArchive
 import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.ChatMember
+import dev.g000sha256.tdl.dto.ChatMemberStatusAdministrator
+import dev.g000sha256.tdl.dto.ChatMemberStatusBanned
+import dev.g000sha256.tdl.dto.ChatMemberStatusCreator
+import dev.g000sha256.tdl.dto.ChatMemberStatusRestricted
 import dev.g000sha256.tdl.dto.ChatTypeBasicGroup
 import dev.g000sha256.tdl.dto.ChatTypePrivate
+import dev.g000sha256.tdl.dto.ChatTypeSecret
 import dev.g000sha256.tdl.dto.ChatTypeSupergroup
 import dev.g000sha256.tdl.dto.ConnectionState
 import dev.g000sha256.tdl.dto.ConnectionStateConnecting
@@ -43,13 +51,20 @@ import dev.g000sha256.tdl.dto.MessageSendingStatePending
 import dev.g000sha256.tdl.dto.MessageText
 import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.MessageVoiceNote
+import dev.g000sha256.tdl.dto.ReactionTypeEmoji
+import dev.g000sha256.tdl.dto.ScopeNotificationSettings
+import dev.g000sha256.tdl.dto.Session
 import dev.g000sha256.tdl.dto.User
+import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowAll
+import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowContacts
+import dev.g000sha256.tdl.dto.UserPrivacySettingRules
 import dev.g000sha256.tdl.dto.UserStatusEmpty
 import dev.g000sha256.tdl.dto.UserStatusLastMonth
 import dev.g000sha256.tdl.dto.UserStatusLastWeek
 import dev.g000sha256.tdl.dto.UserStatusOffline
 import dev.g000sha256.tdl.dto.UserStatusOnline
 import dev.g000sha256.tdl.dto.UserStatusRecently
+import dev.g000sha256.tdl.dto.UserTypeBot
 
 internal object TdLibDtoMappers {
 
@@ -76,33 +91,54 @@ internal object TdLibDtoMappers {
 
     fun mapChat(
         chat: Chat,
-        usersById: Map<Long, User>
+        usersById: Map<Long, User>,
+        archivedChatIds: Set<Long> = emptySet(),
+        canPostChannelOverride: Boolean? = null
     ): TdLibChat {
+        val rawPrivateUserId = when (val t = chat.type) {
+            is ChatTypePrivate -> t.userId
+            is ChatTypeSecret -> t.userId
+            else -> null
+        }
+        val peerUser = rawPrivateUserId?.let { usersById[it] }
+        val isBot = peerUser?.type is UserTypeBot
+        val isSecret = chat.type is ChatTypeSecret
+
         val chatType = when (val t = chat.type) {
-            is ChatTypePrivate -> ChatType.PRIVATE
+            is ChatTypeSecret -> ChatType.SECRET
+            is ChatTypePrivate -> if (isBot) ChatType.BOT else ChatType.PRIVATE
             is ChatTypeBasicGroup -> ChatType.GROUP
             is ChatTypeSupergroup -> if (t.isChannel) ChatType.CHANNEL else ChatType.GROUP
-            else -> ChatType.PRIVATE
         }
-        val privateUserId = (chat.type as? ChatTypePrivate)?.userId
+
         val subtitle = when (val t = chat.type) {
+            is ChatTypeSecret -> "End-to-End Encrypted Secret Chat"
             is ChatTypePrivate -> {
-                val u = usersById[t.userId]
-                val username = u?.usernames?.activeUsernames?.firstOrNull()
+                val username = peerUser?.usernames?.activeUsernames?.firstOrNull()
                 when {
+                    isBot && !username.isNullOrBlank() -> "@$username · Bot"
+                    isBot -> "Telegram Bot"
                     !username.isNullOrBlank() -> "@$username · Private"
-                    u != null && u.phoneNumber.isNotBlank() -> "+${u.phoneNumber} · Private"
+                    peerUser != null && peerUser.phoneNumber.isNotBlank() -> "+${peerUser.phoneNumber} · Private"
                     else -> "Telegram Private Chat"
                 }
             }
             is ChatTypeBasicGroup -> "Telegram Group"
             is ChatTypeSupergroup -> if (t.isChannel) "Telegram Channel" else "Telegram Supergroup"
-            else -> "Telegram Chat"
         }
 
-        val mainPos = chat.positions.firstOrNull { it.list is ChatListMain } ?: chat.positions.firstOrNull()
+        val hasArchiveList = chat.positions.any { it.list is ChatListArchive } ||
+            chat.chatLists.any { it is ChatListArchive } ||
+            archivedChatIds.contains(chat.id)
+
+        val mainPos = chat.positions.firstOrNull { it.list is ChatListMain }
+            ?: chat.positions.firstOrNull { it.list is ChatListArchive }
+            ?: chat.positions.firstOrNull()
+
         val lastMsg = chat.lastMessage
         val previewText = lastMsg?.let { describeMessageContent(it.content) }.orEmpty()
+        val isMuted = chat.notificationSettings.muteFor > 0
+        val isChannel = (chat.type as? ChatTypeSupergroup)?.isChannel == true
 
         return TdLibChat(
             id = chat.id,
@@ -115,8 +151,17 @@ internal object TdLibDtoMappers {
             lastReadInboxMessageId = chat.lastReadInboxMessageId,
             lastReadOutboxMessageId = chat.lastReadOutboxMessageId,
             isPinned = mainPos?.isPinned == true,
+            isArchived = hasArchiveList,
+            isMuted = isMuted,
+            isSecret = isSecret,
+            isBot = isBot,
+            secretChatId = (chat.type as? ChatTypeSecret)?.secretChatId,
+            basicGroupId = (chat.type as? ChatTypeBasicGroup)?.basicGroupId,
+            supergroupId = (chat.type as? ChatTypeSupergroup)?.supergroupId,
+            isChannel = isChannel,
+            canPostMessages = canPostChannelOverride ?: (!isChannel || chat.permissions.canSendBasicMessages),
             order = mainPos?.order ?: 0L,
-            privateUserId = privateUserId
+            privateUserId = rawPrivateUserId
         )
     }
 
@@ -158,6 +203,13 @@ internal object TdLibDtoMappers {
             }
         }
 
+        val reactions = message.interactionInfo?.reactions?.reactions
+            ?.mapNotNull { r ->
+                val emoji = (r.type as? ReactionTypeEmoji)?.emoji ?: return@mapNotNull null
+                MessageReactionUi(emoji = emoji, count = r.totalCount, isChosen = r.isChosen)
+            }
+            .orEmpty()
+
         val extracted = extractTextAndMedia(message.content)
         val isReadByPeer = message.isOutgoing &&
             sendState == TdLibMessageSendState.SENT &&
@@ -171,6 +223,9 @@ internal object TdLibDtoMappers {
             isOutgoing = message.isOutgoing,
             text = extracted.first,
             dateSec = message.date,
+            editDateSec = message.editDate,
+            isPinned = message.isPinned,
+            reactions = reactions,
             sendState = sendState,
             sendError = sendError,
             isReadByPeer = isReadByPeer,
@@ -182,27 +237,107 @@ internal object TdLibDtoMappers {
         )
     }
 
-    fun mapContact(user: User): TdLibContact {
+    fun mapContact(user: User, blockedUserIds: Set<Long> = emptySet()): TdLibContact {
         val fullName = listOf(user.firstName, user.lastName)
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .ifBlank { "Telegram User #${user.id}" }
-        val statusLabel = when (val st = user.status) {
-            is UserStatusOnline -> "Online"
-            is UserStatusRecently -> "Last seen recently"
-            is UserStatusLastWeek -> "Last seen within a week"
-            is UserStatusLastMonth -> "Last seen within a month"
-            is UserStatusOffline -> "Offline"
-            is UserStatusEmpty -> "Telegram Contact"
+        val statusLabel = when {
+            user.type is UserTypeBot -> "Bot"
+            user.status is UserStatusOnline -> "Online"
+            user.status is UserStatusRecently -> "Last seen recently"
+            user.status is UserStatusLastWeek -> "Last seen within a week"
+            user.status is UserStatusLastMonth -> "Last seen within a month"
+            user.status is UserStatusOffline -> "Offline"
+            else -> "Telegram Contact"
         }
         return TdLibContact(
             userId = user.id,
             displayName = fullName,
             username = user.usernames?.activeUsernames?.firstOrNull(),
             phoneNumber = user.phoneNumber,
-            statusLabel = statusLabel
+            statusLabel = statusLabel,
+            isBot = user.type is UserTypeBot,
+            isBlocked = blockedUserIds.contains(user.id)
         )
     }
+
+    fun mapChatMember(member: ChatMember, usersById: Map<Long, User>): TdLibChatMemberUi {
+        val uid = (member.memberId as? MessageSenderUser)?.userId ?: 0L
+        val user = usersById[uid]
+        val displayName = resolveUserName(user) ?: "Member #$uid"
+        val username = user?.usernames?.activeUsernames?.firstOrNull()
+        return when (member.status) {
+            is ChatMemberStatusCreator -> TdLibChatMemberUi(
+                userId = uid,
+                displayName = displayName,
+                username = username,
+                roleLabel = "Owner",
+                isCreator = true,
+                isAdmin = true
+            )
+            is ChatMemberStatusAdministrator -> TdLibChatMemberUi(
+                userId = uid,
+                displayName = displayName,
+                username = username,
+                roleLabel = "Admin",
+                isAdmin = true
+            )
+            is ChatMemberStatusRestricted -> TdLibChatMemberUi(
+                userId = uid,
+                displayName = displayName,
+                username = username,
+                roleLabel = "Restricted",
+                isRestricted = true
+            )
+            is ChatMemberStatusBanned -> TdLibChatMemberUi(
+                userId = uid,
+                displayName = displayName,
+                username = username,
+                roleLabel = "Banned",
+                isBanned = true
+            )
+            else -> TdLibChatMemberUi(
+                userId = uid,
+                displayName = displayName,
+                username = username,
+                roleLabel = "Member"
+            )
+        }
+    }
+
+    fun mapSession(session: Session): TdLibActiveSessionUi = TdLibActiveSessionUi(
+        id = session.id,
+        deviceModel = session.deviceModel.ifBlank { "Telegram Device" },
+        platform = session.platform,
+        systemVersion = session.systemVersion,
+        applicationName = session.applicationName,
+        applicationVersion = session.applicationVersion,
+        ipAddress = session.ipAddress,
+        location = session.location.ifBlank { "Unknown location" },
+        isCurrent = session.isCurrent,
+        lastActiveLabel = if (session.isCurrent) "Active now" else formatUnixTimestamp(session.lastActiveDate).ifBlank { "Recent" }
+    )
+
+    fun mapPrivacyRules(rules: UserPrivacySettingRules): TdLibPrivacyRuleLevel {
+        val list = rules.rules
+        return when {
+            list.any { it is UserPrivacySettingRuleAllowAll } -> TdLibPrivacyRuleLevel.EVERYBODY
+            list.any { it is UserPrivacySettingRuleAllowContacts } -> TdLibPrivacyRuleLevel.MY_CONTACTS
+            else -> TdLibPrivacyRuleLevel.NOBODY
+        }
+    }
+
+    fun mapScopeNotification(
+        scope: TdLibNotificationScope,
+        settings: ScopeNotificationSettings
+    ): TdLibScopeNotificationConfig = TdLibScopeNotificationConfig(
+        scope = scope,
+        isMuted = settings.muteFor > 0,
+        showPreview = settings.showPreview,
+        disablePinned = settings.disablePinnedMessageNotifications,
+        disableMentions = settings.disableMentionNotifications
+    )
 
     fun mapFileToMedia(file: File, previous: TdLibMediaAttachment): TdLibMediaAttachment {
         val total = maxOf(file.expectedSize, file.size, previous.expectedSizeBytes)

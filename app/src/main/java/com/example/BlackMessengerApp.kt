@@ -19,17 +19,17 @@ class BlackMessengerApp : Application() {
             val manager = getSystemService(NotificationManager::class.java) ?: return
             val uploadChannel = NotificationChannel(
                 UPLOAD_CHANNEL_ID,
-                "Upload Engine",
+                "Media Transfers",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Background resumable upload progress for Telegram and BLACK pipelines"
+                description = "Background Telegram TDLib media upload progress"
             }
-            val callChannel = NotificationChannel(
-                CALL_CHANNEL_ID,
-                "BLACK Voice & Video Calls",
+            val messagesChannel = NotificationChannel(
+                MESSAGES_CHANNEL_ID,
+                "Messages & Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Active and incoming WebRTC voice and video call controls for BLACK Mode"
+                description = "Telegram private, group, and channel message alerts"
             }
             val updateChannel = NotificationChannel(
                 UPDATE_CHANNEL_ID,
@@ -39,14 +39,14 @@ class BlackMessengerApp : Application() {
                 description = "GitHub release availability notifications for BLACK MESSENGER APKs"
             }
             manager.createNotificationChannel(uploadChannel)
-            manager.createNotificationChannel(callChannel)
+            manager.createNotificationChannel(messagesChannel)
             manager.createNotificationChannel(updateChannel)
         }
     }
 
     companion object {
         const val UPLOAD_CHANNEL_ID = "black_messenger_uploads"
-        const val CALL_CHANNEL_ID = "black_messenger_calls"
+        const val MESSAGES_CHANNEL_ID = "black_messenger_messages"
         const val UPDATE_CHANNEL_ID = "black_app_updates"
     }
 }

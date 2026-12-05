@@ -10,7 +10,6 @@ import com.example.upload.UploadPipeline
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -19,10 +18,9 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class UploadManagerUiState(
-    val selectedPipeline: UploadPipeline = UploadPipeline.BLACK_MULTIPART,
+    val pipeline: UploadPipeline = UploadPipeline.TELEGRAM_TDLIB,
     val isNetworkOnline: Boolean = true,
-    val telegramTasks: List<UploadTaskUi> = emptyList(),
-    val blackTasks: List<UploadTaskUi> = emptyList(),
+    val tasks: List<UploadTaskUi> = emptyList(),
     val activeCount: Int = 0,
     val queuedCount: Int = 0,
     val completedCount: Int = 0
@@ -34,25 +32,18 @@ class UploadManagerViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository
 ) : ViewModel() {
 
-    private val selectedPipeline = MutableStateFlow(UploadPipeline.BLACK_MULTIPART)
-
     val uiState: StateFlow<UploadManagerUiState> = combine(
-        selectedPipeline,
         uploadEngine.isNetworkAvailable,
         uploadEngine.uploadsFlow,
         telegramRepository.fileTransfers
-    ) { pipeline, online, roomTasks, tdTransfers ->
+    ) { online, roomTasks, tdTransfers ->
         val mappedTdTransfers = tdTransfers.map { it.toUploadTaskUi() }
-        val roomTelegram = roomTasks.filter { it.pipeline == UploadPipeline.TELEGRAM_TDLIB }
-        val telegramMerged = mappedTdTransfers + roomTelegram
-        val blackList = roomTasks.filter { it.pipeline == UploadPipeline.BLACK_MULTIPART }
-        val all = telegramMerged + blackList
+        val all = mappedTdTransfers + roomTasks
 
         UploadManagerUiState(
-            selectedPipeline = pipeline,
+            pipeline = UploadPipeline.TELEGRAM_TDLIB,
             isNetworkOnline = online,
-            telegramTasks = telegramMerged,
-            blackTasks = blackList,
+            tasks = all,
             activeCount = all.count { it.state == UploadState.UPLOADING },
             queuedCount = all.count { it.state == UploadState.QUEUED || it.state == UploadState.PAUSED },
             completedCount = all.count { it.state == UploadState.COMPLETED }
@@ -63,21 +54,16 @@ class UploadManagerViewModel @Inject constructor(
         initialValue = UploadManagerUiState()
     )
 
-    fun selectPipeline(pipeline: UploadPipeline) {
-        selectedPipeline.value = pipeline
-    }
-
     fun enqueueRealFile(uri: Uri) {
         uploadEngine.enqueueUriUpload(
             uri = uri,
-            pipeline = selectedPipeline.value,
             targetChatId = "upload_manager_direct",
             isDryRun = false
         )
     }
 
     fun runLocalDryRunTest() {
-        uploadEngine.enqueueSimulatedDryRun(selectedPipeline.value)
+        uploadEngine.enqueueSimulatedDryRun()
     }
 
     fun pause(id: String) {

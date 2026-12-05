@@ -1,18 +1,18 @@
 package com.example.ui.settings
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.data.local.ChatDao
 import com.example.core.data.local.UploadDao
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.KeystoreCryptoManager
 import com.example.core.security.SecureTokenStore
-import com.example.data.black.BlackRepository
 import com.example.tdlib.TdLibAuthState
-import com.example.tdlib.TdLibClientGateway
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TelegramRepository
+import com.example.tdlib.formatByteSize
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -24,18 +24,21 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import javax.inject.Inject
 
 data class SettingsUiState(
     val themePreference: ThemePreference = ThemePreference.DARK,
     val profile: UserProfilePrefs = UserProfilePrefs(),
-    val blackUsername: String? = null,
-    val blackBaseUrl: String = "",
+    val telegramDisplayName: String = "Yeasin Ali",
+    val telegramUsername: String? = null,
+    val telegramPhoneMasked: String? = null,
+    val telegramBio: String = "",
+    val telegramPhotoPath: String? = null,
     val tdLibConnected: Boolean = false,
-    val tdLibSummary: String = "Configure my.telegram.org api_id/api_hash & phone OTP state",
+    val tdLibSummary: String = "Sign in with your Telegram phone number to connect",
     val isKeystoreReady: Boolean = false,
     val storageUsageLabel: String = "Calculating...",
+    val isUpdatingProfile: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -43,52 +46,54 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val tokenStore: SecureTokenStore,
-    private val blackRepository: BlackRepository,
-    private val tdLibGateway: TdLibClientGateway,
+    private val telegramRepository: TelegramRepository,
     private val keystoreCryptoManager: KeystoreCryptoManager,
-    private val chatDao: ChatDao,
     private val uploadDao: UploadDao
 ) : ViewModel() {
 
-    private val storageLabel = MutableStateFlow("0.0 MB local cache")
+    private val storageLabel = MutableStateFlow("Calculating...")
+    private val isUpdatingProfile = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine<Any?, SettingsUiState>(
         tokenStore.themePreferenceFlow,
         tokenStore.userProfilePrefsFlow,
-        blackRepository.activeUsernameFlow,
-        blackRepository.baseUrlFlow,
-        tdLibGateway.authState,
-        tdLibGateway.connectionState,
+        telegramRepository.authState,
+        telegramRepository.connectionState,
         storageLabel,
+        isUpdatingProfile,
         statusMessage
     ) { values ->
         val theme = values[0] as ThemePreference
-        val profile = values[1] as UserProfilePrefs
-        val username = values[2] as String?
-        val baseUrl = values[3] as String
-        val tdState = values[4] as TdLibAuthState
-        val tdConn = values[5] as TdLibConnectionState
-        val storage = values[6] as String
-        val feedback = values[7] as String?
+        val localProfile = values[1] as UserProfilePrefs
+        val tdState = values[2] as TdLibAuthState
+        val tdConn = values[3] as TdLibConnectionState
+        val storage = values[4] as String
+        val updating = values[5] as Boolean
+        val feedback = values[6] as String?
 
+        val ready = tdState as? TdLibAuthState.Ready
         val tdSummary = when (tdState) {
             is TdLibAuthState.Ready -> "${tdState.userDisplayName} (${tdState.phoneMasked}) · ${tdConn.label}"
             is TdLibAuthState.WaitCode -> "Awaiting Telegram OTP (${tdState.phoneNumberMasked})"
             is TdLibAuthState.WaitPassword -> "Awaiting Telegram 2FA Password"
-            is TdLibAuthState.EnvironmentIncomplete -> "API keys required (my.telegram.org)"
+            is TdLibAuthState.EnvironmentIncomplete -> "Telegram API credentials required"
             else -> "TDLib MTProto (${tdConn.label}) · Tap to sign in"
         }
 
         SettingsUiState(
             themePreference = theme,
-            profile = profile,
-            blackUsername = username,
-            blackBaseUrl = baseUrl,
-            tdLibConnected = tdState is TdLibAuthState.Ready,
+            profile = localProfile,
+            telegramDisplayName = ready?.userDisplayName ?: localProfile.displayName,
+            telegramUsername = ready?.username,
+            telegramPhoneMasked = ready?.phoneMasked,
+            telegramBio = ready?.bio?.takeIf { it.isNotBlank() } ?: localProfile.bio,
+            telegramPhotoPath = ready?.profilePhotoPath,
+            tdLibConnected = ready != null,
             tdLibSummary = tdSummary,
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
             storageUsageLabel = storage,
+            isUpdatingProfile = updating,
             statusMessage = feedback
         )
     }.stateIn(
@@ -107,22 +112,42 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun updateProfile(displayName: String, bio: String) {
+    fun updateProfile(firstName: String, lastName: String, bio: String) {
+        val cleanFirst = firstName.trim()
+        val cleanLast = lastName.trim()
+        val cleanBio = bio.trim()
+        val fullName = listOf(cleanFirst, cleanLast).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Yeasin Ali" }
         viewModelScope.launch {
-            tokenStore.updateProfile(displayName, bio)
-            statusMessage.value = "Profile updated locally."
+            isUpdatingProfile.value = true
+            tokenStore.updateProfile(fullName, cleanBio)
+            if (telegramRepository.authState.value is TdLibAuthState.Ready) {
+                telegramRepository.updateProfileNameAndBio(
+                    firstName = cleanFirst.ifBlank { fullName },
+                    lastName = cleanLast,
+                    bio = cleanBio
+                ).onSuccess {
+                    statusMessage.value = "Telegram profile updated."
+                }.onFailure { err ->
+                    statusMessage.value = err.message ?: "Saved locally, but Telegram profile update failed."
+                }
+            } else {
+                statusMessage.value = "Local profile updated."
+            }
+            isUpdatingProfile.value = false
         }
     }
 
-    fun updatePrivacy(readReceipts: Boolean, privacyShield: Boolean) {
+    fun uploadProfilePhoto(uri: Uri) {
         viewModelScope.launch {
-            tokenStore.updatePrivacySettings(readReceipts, privacyShield)
-        }
-    }
-
-    fun updateNotifications(messageAlerts: Boolean, uploadAlerts: Boolean, inAppSounds: Boolean) {
-        viewModelScope.launch {
-            tokenStore.updateNotificationSettings(messageAlerts, uploadAlerts, inAppSounds)
+            if (telegramRepository.authState.value !is TdLibAuthState.Ready) {
+                statusMessage.value = "Sign in to Telegram first to update your cloud profile photo."
+                return@launch
+            }
+            isUpdatingProfile.value = true
+            telegramRepository.uploadProfilePhotoFromUri(uri)
+                .onSuccess { statusMessage.value = "Telegram profile photo updated." }
+                .onFailure { err -> statusMessage.value = err.message ?: "Failed to upload profile photo." }
+            isUpdatingProfile.value = false
         }
     }
 
@@ -130,9 +155,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val formatted = withContext(Dispatchers.IO) {
                 val bytes = dirSize(context.cacheDir) + dirSize(context.filesDir)
-                val mb = bytes / (1024.0 * 1024.0)
-                if (mb >= 1.0) String.format(Locale.US, "%.2f MB in app storage", mb)
-                else String.format(Locale.US, "%.1f KB in app storage", bytes / 1024.0)
+                "${formatByteSize(bytes)} in local app storage"
             }
             storageLabel.value = formatted
         }
@@ -142,18 +165,16 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 context.cacheDir?.listFiles()?.forEach { it.deleteRecursively() }
-                chatDao.clearAllChats()
-                chatDao.clearAllMessages()
             }
             refreshStorageStats()
-            statusMessage.value = "Cleared local Room message cache and app temp cache."
+            statusMessage.value = "Cleared temporary app cache."
         }
     }
 
     fun clearFinishedUploads() {
         viewModelScope.launch {
             uploadDao.clearFinishedUploads()
-            statusMessage.value = "Cleared completed and cancelled upload history."
+            statusMessage.value = "Cleared finished transfer history."
         }
     }
 
@@ -164,11 +185,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun logoutAllSessions() {
+    fun logoutTelegram() {
         viewModelScope.launch {
-            blackRepository.logout()
-            tdLibGateway.resetSession()
-            statusMessage.value = "Signed out of BLACK & Telegram local sessions. Encrypted credentials cleared."
+            telegramRepository.logOut()
+                .onSuccess {
+                    statusMessage.value = "Signed out of Telegram session on this device."
+                }
+                .onFailure { err ->
+                    statusMessage.value = err.message ?: "Unable to log out right now."
+                }
         }
     }
 

@@ -4,11 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
-import com.example.core.model.SystemMode
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.KeystoreCryptoManager
 import com.example.core.security.SecureTokenStore
-import com.example.data.black.BlackRepository
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
@@ -19,6 +17,8 @@ import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,112 +27,132 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+enum class ChatFeedFilter(val label: String) {
+    ALL("All"),
+    PRIVATE("Private"),
+    GROUP("Groups"),
+    CHANNEL("Channels"),
+    BOT("Bots"),
+    SECRET("Secret"),
+    ARCHIVED("Archived"),
+    UNREAD("Unread")
+}
+
 data class HomeUiState(
-    val activeMode: SystemMode = SystemMode.BLACK,
     val searchQuery: String = "",
-    val showDemoChats: Boolean = true,
+    val selectedFilter: ChatFeedFilter = ChatFeedFilter.ALL,
     val recentChats: List<ChatSummary> = emptyList(),
+    val publicSearchResults: List<ChatSummary> = emptyList(),
+    val isSearchingPublic: Boolean = false,
     val totalUnreadCount: Int = 0,
     val tdLibAuthState: TdLibAuthState = TdLibAuthState.Uninitialized,
     val tdLibConnectionState: TdLibConnectionState = TdLibConnectionState.UNKNOWN,
     val tdLibReport: TdLibEnvironmentReport? = null,
-    val blackUsername: String? = null,
-    val blackWsConnected: Boolean = false,
-    val blackBaseUrl: String = "",
     val activeUploadCount: Int = 0,
     val queuedUploadCount: Int = 0,
     val isNetworkOnline: Boolean = true,
     val isKeystoreReady: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val actionBanner: String? = null,
     val userProfile: UserProfilePrefs = UserProfilePrefs()
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository,
-    private val blackRepository: BlackRepository,
     private val tokenStore: SecureTokenStore,
     private val uploadEngine: UploadEngine,
     private val keystoreCryptoManager: KeystoreCryptoManager
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
-    private val showDemoChats = MutableStateFlow(true)
+    private val selectedFilter = MutableStateFlow(ChatFeedFilter.ALL)
+    private val publicResults = MutableStateFlow<List<ChatSummary>>(emptyList())
+    private val isSearchingPublic = MutableStateFlow(false)
+    private val isRefreshing = MutableStateFlow(false)
+    private val actionBanner = MutableStateFlow<String?>(null)
+    private var publicSearchJob: Job? = null
 
     val uiState: StateFlow<HomeUiState> = combine<Any?, HomeUiState>(
-        tokenStore.activeModeFlow,
         searchQuery,
-        showDemoChats,
-        blackRepository.cachedChatsFlow,
+        selectedFilter,
         telegramRepository.chats,
         telegramRepository.authState,
         telegramRepository.connectionState,
         telegramRepository.environmentReport,
         telegramRepository.fileTransfers,
-        blackRepository.activeUsernameFlow,
-        blackRepository.wsConnectedFlow,
-        blackRepository.baseUrlFlow,
         uploadEngine.uploadsFlow,
         uploadEngine.isNetworkAvailable,
-        tokenStore.userProfilePrefsFlow
+        tokenStore.userProfilePrefsFlow,
+        publicResults,
+        isSearchingPublic,
+        isRefreshing,
+        actionBanner
     ) { values ->
-        val activeMode = values[0] as SystemMode
-        val query = values[1] as String
-        val includeDemo = values[2] as Boolean
+        val query = values[0] as String
+        val filter = values[1] as ChatFeedFilter
         @Suppress("UNCHECKED_CAST")
-        val blackCached = values[3] as List<ChatSummary>
+        val tdChats = values[2] as List<TdLibChat>
+        val tdState = values[3] as TdLibAuthState
+        val tdConn = values[4] as TdLibConnectionState
+        val tdReport = values[5] as TdLibEnvironmentReport
         @Suppress("UNCHECKED_CAST")
-        val tdChats = values[4] as List<TdLibChat>
-        val tdState = values[5] as TdLibAuthState
-        val tdConn = values[6] as TdLibConnectionState
-        val tdReport = values[7] as TdLibEnvironmentReport
+        val tdTransfers = values[6] as List<TdLibFileTransfer>
         @Suppress("UNCHECKED_CAST")
-        val tdTransfers = values[8] as List<TdLibFileTransfer>
-        val username = values[9] as String?
-        val wsConnected = values[10] as Boolean
-        val baseUrl = values[11] as String
+        val uploads = values[7] as List<UploadTaskUi>
+        val networkOnline = values[8] as Boolean
+        val profile = values[9] as UserProfilePrefs
         @Suppress("UNCHECKED_CAST")
-        val uploads = values[12] as List<UploadTaskUi>
-        val networkOnline = values[13] as Boolean
-        val profile = values[14] as UserProfilePrefs
+        val publicChats = values[10] as List<ChatSummary>
+        val searchingPub = values[11] as Boolean
+        val refreshing = values[12] as Boolean
+        val banner = values[13] as String?
 
-        val liveTelegramChats = if (tdState is TdLibAuthState.Ready) {
-            tdChats.take(15).map { it.toChatSummary() }
-        } else emptyList()
-
-        val combinedChats = buildList {
-            addAll(liveTelegramChats)
-            addAll(blackCached)
-            if (includeDemo) {
-                addAll(demoRecentChats())
-            }
+        val allChats = if (tdState is TdLibAuthState.Ready) {
+            tdChats.map { it.toChatSummary() }
+        } else {
+            emptyList()
         }
 
-        val filteredChats = combinedChats.filter { chat ->
+        val filteredChats = allChats.filter { chat ->
+            val matchesFilter = when (filter) {
+                ChatFeedFilter.ALL -> !chat.isArchived
+                ChatFeedFilter.PRIVATE -> !chat.isArchived && chat.chatType == ChatType.PRIVATE
+                ChatFeedFilter.GROUP -> !chat.isArchived && chat.chatType == ChatType.GROUP
+                ChatFeedFilter.CHANNEL -> !chat.isArchived && chat.chatType == ChatType.CHANNEL
+                ChatFeedFilter.BOT -> !chat.isArchived && (chat.chatType == ChatType.BOT || chat.isBot)
+                ChatFeedFilter.SECRET -> !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret)
+                ChatFeedFilter.ARCHIVED -> chat.isArchived
+                ChatFeedFilter.UNREAD -> !chat.isArchived && chat.unreadCount > 0
+            }
             val matchesQuery = query.isBlank() ||
                 chat.title.contains(query, ignoreCase = true) ||
                 chat.lastMessagePreview.contains(query, ignoreCase = true) ||
                 chat.handleOrSubtitle.contains(query, ignoreCase = true)
-            matchesQuery
-        }.sortedByDescending { it.mode == activeMode }
+            matchesFilter && matchesQuery
+        }
+
+        val existingIds = allChats.map { it.id }.toSet()
+        val dedupedPublic = publicChats.filterNot { it.id in existingIds }
 
         val activeTdCount = tdTransfers.count { it.isActive }
 
         HomeUiState(
-            activeMode = activeMode,
             searchQuery = query,
-            showDemoChats = includeDemo,
+            selectedFilter = filter,
             recentChats = filteredChats,
-            totalUnreadCount = combinedChats.sumOf { it.unreadCount },
+            publicSearchResults = dedupedPublic,
+            isSearchingPublic = searchingPub,
+            totalUnreadCount = allChats.filterNot { it.isArchived }.sumOf { it.unreadCount },
             tdLibAuthState = tdState,
             tdLibConnectionState = tdConn,
             tdLibReport = tdReport,
-            blackUsername = username,
-            blackWsConnected = wsConnected,
-            blackBaseUrl = baseUrl,
             activeUploadCount = uploads.count { it.state == UploadState.UPLOADING } + activeTdCount,
             queuedUploadCount = uploads.count { it.state == UploadState.QUEUED || it.state == UploadState.PAUSED },
             isNetworkOnline = networkOnline,
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
+            isRefreshing = refreshing,
+            actionBanner = banner,
             userProfile = profile
         )
     }.stateIn(
@@ -147,68 +167,68 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun selectActiveMode(mode: SystemMode) {
-        viewModelScope.launch {
-            tokenStore.setActiveMode(mode)
+    fun updateSearchQuery(query: String) {
+        searchQuery.value = query
+        publicSearchJob?.cancel()
+        val cleaned = query.trim().removePrefix("@")
+        if (cleaned.length < 3 || telegramRepository.authState.value !is TdLibAuthState.Ready) {
+            publicResults.value = emptyList()
+            isSearchingPublic.value = false
+            return
+        }
+        publicSearchJob = viewModelScope.launch {
+            isSearchingPublic.value = true
+            delay(320L)
+            telegramRepository.searchPublicChats(query)
+                .onSuccess { list -> publicResults.value = list.map { it.toChatSummary() } }
+                .onFailure { publicResults.value = emptyList() }
+            isSearchingPublic.value = false
         }
     }
 
-    fun updateSearchQuery(query: String) {
-        searchQuery.value = query
+    fun selectFilter(filter: ChatFeedFilter) {
+        selectedFilter.value = filter
     }
 
-    fun toggleDemoChats(enabled: Boolean) {
-        showDemoChats.value = enabled
+    fun refreshChats() {
+        viewModelScope.launch {
+            isRefreshing.value = true
+            actionBanner.value = null
+            telegramRepository.refreshChats().onFailure {
+                actionBanner.value = it.message ?: "Unable to sync Telegram chats."
+            }
+            isRefreshing.value = false
+        }
     }
 
-    companion object {
-        fun demoRecentChats(): List<ChatSummary> = listOf(
-            ChatSummary(
-                id = "demo_blk_yeasin",
-                mode = SystemMode.BLACK,
-                title = "Yeasin Ali [DEMO]",
-                handleOrSubtitle = "@yeasin_ali · BLACK Direct",
-                chatType = ChatType.PRIVATE,
-                lastMessagePreview = "Demo preview: WebSocket & chunked media layout ready for Stage 2 inspection.",
-                timestampLabel = "DEMO · 10:42",
-                unreadCount = 2,
-                isPinned = true,
-                isPreviewData = true
-            ),
-            ChatSummary(
-                id = "demo_tg_eng",
-                mode = SystemMode.TELEGRAM,
-                title = "Yeasin XYZ Engineering [DEMO]",
-                handleOrSubtitle = "@yeasin_ali_tg · Telegram Group",
-                chatType = ChatType.GROUP,
-                lastMessagePreview = "Demo preview: TDLib MTProto requires libtdjni.so + API credentials.",
-                timestampLabel = "DEMO · 09:18",
-                unreadCount = 4,
-                isPinned = true,
-                isPreviewData = true
-            ),
-            ChatSummary(
-                id = "demo_blk_core",
-                mode = SystemMode.BLACK,
-                title = "BLACK Core Updates [DEMO]",
-                handleOrSubtitle = "BLACK Channel · Announcements",
-                chatType = ChatType.CHANNEL,
-                lastMessagePreview = "Demo preview: Keystore AES-256-GCM token vault initialized.",
-                timestampLabel = "DEMO · Yesterday",
-                unreadCount = 1,
-                isPreviewData = true
-            ),
-            ChatSummary(
-                id = "demo_tg_tdlib",
-                mode = SystemMode.TELEGRAM,
-                title = "TDLib Protocol Feed [DEMO]",
-                handleOrSubtitle = "Telegram Channel · MTProto",
-                chatType = ChatType.CHANNEL,
-                lastMessagePreview = "Demo preview: Official user-client architecture without Bot API shortcuts.",
-                timestampLabel = "DEMO · Yesterday",
-                unreadCount = 0,
-                isPreviewData = true
-            )
-        )
+    fun toggleChatPinned(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.toggleChatPinned(id, chat.isPinned).onFailure {
+                actionBanner.value = it.message ?: "Could not update pin state."
+            }
+        }
+    }
+
+    fun toggleChatArchived(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.setChatArchived(id, !chat.isArchived).onFailure {
+                actionBanner.value = it.message ?: "Could not update archive state."
+            }
+        }
+    }
+
+    fun toggleChatMuted(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.setChatMuted(id, !chat.isMuted).onFailure {
+                actionBanner.value = it.message ?: "Could not update mute state."
+            }
+        }
+    }
+
+    fun dismissBanner() {
+        actionBanner.value = null
     }
 }

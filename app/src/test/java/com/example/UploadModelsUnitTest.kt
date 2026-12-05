@@ -12,7 +12,7 @@ class UploadModelsUnitTest {
     fun `formats KB and MB speed and ETA accurately`() {
         val kbTask = UploadTaskUi(
             id = "1",
-            pipeline = UploadPipeline.BLACK_MULTIPART,
+            pipeline = UploadPipeline.TELEGRAM_TDLIB,
             targetChatId = "c1",
             fileUri = "content://test/1",
             fileName = "doc.pdf",

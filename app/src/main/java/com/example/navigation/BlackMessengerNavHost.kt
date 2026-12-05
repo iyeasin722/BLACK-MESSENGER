@@ -1,10 +1,8 @@
 package com.example.navigation
 
-import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,33 +20,46 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,9 +68,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -69,17 +82,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import com.example.call.model.CallState
-import com.example.call.model.formatCallDurationMmSs
-import com.example.core.designsystem.BlackMonolithMark
-import com.example.core.designsystem.SignalPulseDot
+import com.example.BuildConfig
+import com.example.R
+import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.model.ChatSummary
-import com.example.core.model.SystemMode
-import com.example.ui.auth.BlackAuthScreen
 import com.example.ui.auth.TelegramAuthScreen
-import com.example.ui.callactive.ActiveCallScreen
-import com.example.ui.callactive.CallViewModel
-import com.example.ui.callincoming.IncomingCallScreen
 import com.example.ui.calls.CallsScreen
 import com.example.ui.chatdetail.ChatDetailScreen
 import com.example.ui.chats.ChatListScreen
@@ -89,24 +96,26 @@ import com.example.ui.home.HomeScreen
 import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.onboarding.SplashScreen
 import com.example.ui.profile.BlackProfileScreen
+import com.example.ui.settings.NotificationSettingsScreen
+import com.example.ui.settings.PrivacySecurityScreen
 import com.example.ui.settings.SettingsScreen
-import com.example.ui.space.BlackSpaceScreen
+import com.example.ui.settings.StorageScreen
 import com.example.ui.theme.LocalBlackExtendedColors
 import com.example.ui.update.AppUpdateViewModel
 import com.example.ui.update.MandatoryUpdateGuardBanner
 import com.example.ui.update.UpdateAvailableDialog
 import com.example.ui.uploads.UploadManagerScreen
+import kotlinx.coroutines.launch
 import kotlin.reflect.KClass
 
-private val DOCK_ROUTE_CLASSES: List<KClass<*>> = listOf(
+private val TOP_LEVEL_DRAWER_ROUTES: List<KClass<*>> = listOf(
     HomeRoute::class,
-    SpaceRoute::class,
+    ChatsRoute::class,
     ContactsRoute::class,
-    UploadManagerRoute::class,
     ProfileRoute::class
 )
 
-private data class CommandDockItem(
+private data class RailItem(
     val route: Any,
     val routeClass: KClass<*>,
     val label: String,
@@ -120,22 +129,18 @@ private data class CommandDockItem(
 fun BlackMessengerNavHost(
     openUpdatesOnLaunch: Boolean = false,
     drawerViewModel: DrawerViewModel = hiltViewModel(),
-    callViewModel: CallViewModel = hiltViewModel(),
     appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
-    val previousDestination = navController.previousBackStackEntry?.destination
-    val dockTelemetry by drawerViewModel.uiState.collectAsStateWithLifecycle()
-    val callState by callViewModel.callState.collectAsStateWithLifecycle()
-    val callControlState by callViewModel.controlState.collectAsStateWithLifecycle()
-    val localVideoTrack by callViewModel.localVideoTrack.collectAsStateWithLifecycle()
-    val remoteVideoTrack by callViewModel.remoteVideoTrack.collectAsStateWithLifecycle()
-    val callFeedback by callViewModel.callFeedback.collectAsStateWithLifecycle()
+    val drawerTelemetry by drawerViewModel.uiState.collectAsStateWithLifecycle()
     val updateUiState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
     val ext = LocalBlackExtendedColors.current
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
 
     var sessionSnoozedUpdateDialog by remember { mutableStateOf(false) }
     var handledNotificationDeepLink by remember { mutableStateOf(false) }
@@ -157,14 +162,9 @@ fun BlackMessengerNavHost(
     fun isSelected(routeClass: KClass<*>): Boolean =
         currentDestination?.hierarchy?.any { it.hasRoute(routeClass) } == true
 
-    val isUploadOverlayFromSecondary = isSelected(UploadManagerRoute::class) &&
-        previousDestination != null &&
-        DOCK_ROUTE_CLASSES.none { cls -> previousDestination.hierarchy.any { it.hasRoute(cls) } }
-
-    val isOnActiveCallScreen = isSelected(ActiveCallRoute::class)
     val isOnSettingsScreen = isSelected(SettingsRoute::class)
     val isPastIntroScreens = !isSelected(SplashRoute::class) && !isSelected(OnboardingRoute::class)
-    val showCommandDock = DOCK_ROUTE_CLASSES.any { isSelected(it) } && !isUploadOverlayFromSecondary && !isOnActiveCallScreen
+    val allowDrawerGestures = TOP_LEVEL_DRAWER_ROUTES.any { isSelected(it) }
 
     LaunchedEffect(isPastIntroScreens, openUpdatesOnLaunch) {
         if (isPastIntroScreens) {
@@ -173,33 +173,6 @@ fun BlackMessengerNavHost(
                 handledNotificationDeepLink = true
                 navController.navigate(SettingsRoute) { launchSingleTop = true }
             }
-        }
-    }
-
-    var lastNavigatedPhaseKey by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(callState) {
-        when (val st = callState) {
-            is CallState.OutgoingRinging -> {
-                val key = "OUT:${st.startedAtMs}"
-                if (lastNavigatedPhaseKey != key) {
-                    lastNavigatedPhaseKey = key
-                    navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                }
-            }
-            is CallState.Connecting -> {
-                val key = "CONN:${st.callId}"
-                if (lastNavigatedPhaseKey != key && !isOnActiveCallScreen) {
-                    lastNavigatedPhaseKey = key
-                    navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                }
-            }
-            CallState.Idle -> {
-                lastNavigatedPhaseKey = null
-                if (isOnActiveCallScreen) {
-                    navController.popBackStack()
-                }
-            }
-            else -> Unit
         }
     }
 
@@ -213,11 +186,20 @@ fun BlackMessengerNavHost(
         }
     }
 
+    fun navigateFromDrawer(route: Any) {
+        drawerScope.launch { drawerState.close() }
+        if (route is HomeRoute) {
+            navigateTopLevel(route)
+        } else {
+            navController.navigate(route) { launchSingleTop = true }
+        }
+    }
+
     fun openChatDetail(chat: ChatSummary) {
-        if (updateUiState.isMandatoryFeatureGuardActive && chat.mode == SystemMode.BLACK) {
+        if (updateUiState.isMandatoryFeatureGuardActive) {
             Toast.makeText(
                 context,
-                "Update required before using live BLACK Mode sessions below v${updateUiState.activeUpdate?.manifest?.minSupportedVersion ?: 1}.",
+                "Update required before opening chats below v${updateUiState.activeUpdate?.manifest?.minSupportedVersion ?: 1}.",
                 Toast.LENGTH_SHORT
             ).show()
             navController.navigate(SettingsRoute) { launchSingleTop = true }
@@ -225,363 +207,242 @@ fun BlackMessengerNavHost(
         }
         navController.navigate(
             ChatDetailRoute(
-                modeName = chat.mode.name,
                 chatId = chat.id,
-                title = chat.title,
-                isPreview = chat.isPreviewData
+                title = chat.title
             )
         )
     }
 
-    val dockItems = listOf(
-        CommandDockItem(
+    val railItems = listOf(
+        RailItem(
             route = HomeRoute,
             routeClass = HomeRoute::class,
-            label = "HOME",
+            label = "Chats",
             selectedIcon = Icons.Filled.Forum,
             unselectedIcon = Icons.Outlined.Forum,
             testTag = "nav_home"
         ),
-        CommandDockItem(
-            route = SpaceRoute,
-            routeClass = SpaceRoute::class,
-            label = "SPACE",
-            selectedIcon = Icons.Filled.Hub,
-            unselectedIcon = Icons.Outlined.Hub,
-            testTag = "nav_space"
-        ),
-        CommandDockItem(
+        RailItem(
             route = ContactsRoute,
             routeClass = ContactsRoute::class,
-            label = "CONNECT",
+            label = "Contacts",
             selectedIcon = Icons.Filled.People,
             unselectedIcon = Icons.Outlined.People,
             testTag = "nav_contacts"
         ),
-        CommandDockItem(
+        RailItem(
             route = UploadManagerRoute,
             routeClass = UploadManagerRoute::class,
-            label = "TRANSFER",
+            label = "Transfers",
             selectedIcon = Icons.Filled.CloudUpload,
             unselectedIcon = Icons.Outlined.CloudUpload,
             testTag = "nav_uploads",
-            badgeCount = dockTelemetry.activeUploads
+            badgeCount = drawerTelemetry.activeUploads
         ),
-        CommandDockItem(
+        RailItem(
             route = ProfileRoute,
             routeClass = ProfileRoute::class,
-            label = "PROFILE",
+            label = "Profile",
             selectedIcon = Icons.Filled.AccountCircle,
             unselectedIcon = Icons.Outlined.AccountCircle,
             testTag = "nav_profile"
+        ),
+        RailItem(
+            route = SettingsRoute,
+            routeClass = SettingsRoute::class,
+            label = "Settings",
+            selectedIcon = Icons.Filled.Settings,
+            unselectedIcon = Icons.Outlined.Settings,
+            testTag = "nav_settings"
         )
     )
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ext.voidBackground)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = allowDrawerGestures,
+        drawerContent = {
+            TelegramNavigationDrawerSheet(
+                drawerTelemetry = drawerTelemetry,
+                hasUpdateAvailable = updateUiState.activeUpdate != null,
+                onToggleTheme = { drawerViewModel.toggleLightDark(ext.isDark) },
+                onHeaderClick = {
+                    navigateFromDrawer(
+                        if (drawerTelemetry.isTelegramReady) ProfileRoute else TelegramAuthRoute
+                    )
+                },
+                onNavigate = ::navigateFromDrawer
+            )
+        }
     ) {
-        val isWideScreen = maxWidth >= 600.dp
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ext.voidBackground)
+        ) {
+            val isWideScreen = maxWidth >= 600.dp
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (isWideScreen && showCommandDock) {
-                MonolithCommandRail(
-                    items = dockItems,
-                    isSelected = ::isSelected,
-                    isDark = ext.isDark,
-                    onToggleTheme = { drawerViewModel.toggleLightDark(ext.isDark) },
-                    onNavigate = ::navigateTopLevel
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                NavHost(
-                    navController = navController,
-                    startDestination = SplashRoute
-                ) {
-                    composable<SplashRoute> {
-                        SplashScreen(
-                            onNavigateToOnboarding = {
-                                navController.navigate(OnboardingRoute) {
-                                    popUpTo<SplashRoute> { inclusive = true }
-                                }
-                            },
-                            onNavigateToHome = {
-                                navController.navigate(HomeRoute) {
-                                    popUpTo<SplashRoute> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-                    composable<OnboardingRoute> {
-                        OnboardingScreen(
-                            onFinished = {
-                                navController.navigate(HomeRoute) {
-                                    popUpTo<OnboardingRoute> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-                    composable<HomeRoute> {
-                        HomeScreen(
-                            onOpenTelegramChats = { navController.navigate(TelegramRoute) },
-                            onOpenBlackChats = { navController.navigate(BlackRoute) },
-                            onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
-                            onOpenBlackAuth = { navController.navigate(BlackAuthRoute) },
-                            onOpenUploadManager = { navigateTopLevel(UploadManagerRoute) },
-                            onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                            onOpenContacts = { navigateTopLevel(ContactsRoute) },
-                            onOpenSettings = { navController.navigate(SettingsRoute) },
-                            onOpenProfile = { navigateTopLevel(ProfileRoute) },
-                            onOpenCalls = { navController.navigate(CallsRoute) },
-                            onOpenChat = { chat -> openChatDetail(chat) }
-                        )
-                    }
-                    composable<SpaceRoute> {
-                        BlackSpaceScreen(
-                            onOpenChat = { chat -> openChatDetail(chat) },
-                            onOpenTelegramConsole = { navController.navigate(TelegramRoute) },
-                            onOpenBlackConsole = { navController.navigate(BlackRoute) }
-                        )
-                    }
-                    composable<TelegramRoute> {
-                        ChatListScreen(
-                            mode = SystemMode.TELEGRAM,
-                            onBack = { navController.popBackStack() },
-                            onOpenChat = { chat -> openChatDetail(chat) },
-                            onOpenAuth = { navController.navigate(TelegramAuthRoute) },
-                            onOpenUploads = { navController.navigate(UploadManagerRoute) },
-                            onOpenContacts = { navigateTopLevel(ContactsRoute) }
-                        )
-                    }
-                    composable<BlackRoute> {
-                        ChatListScreen(
-                            mode = SystemMode.BLACK,
-                            onBack = { navController.popBackStack() },
-                            onOpenChat = { chat -> openChatDetail(chat) },
-                            onOpenAuth = { navController.navigate(BlackAuthRoute) },
-                            onOpenUploads = { navController.navigate(UploadManagerRoute) },
-                            onOpenContacts = { navigateTopLevel(ContactsRoute) }
-                        )
-                    }
-                    composable<ContactsRoute> {
-                        ContactsScreen(
-                            onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
-                            onOpenBlackAuth = { navController.navigate(BlackAuthRoute) },
-                            onStartChat = { chat -> openChatDetail(chat) },
-                            onStartBlackCall = { peerUserId, peerUsername, displayName, callType ->
-                                callViewModel.startDirectCall(
-                                    calleeId = peerUserId,
-                                    calleeUsername = peerUsername,
-                                    peerDisplayName = displayName,
-                                    conversationId = null,
-                                    callType = callType,
-                                    onStarted = {
-                                        navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                                    }
-                                )
-                            }
-                        )
-                    }
-                    composable<CallsRoute> {
-                        if (updateUiState.isMandatoryFeatureGuardActive) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(ext.voidBackground)
-                                    .statusBarsPadding()
-                                    .padding(20.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                updateUiState.activeUpdate?.manifest?.let { manifest ->
-                                    MandatoryUpdateGuardBanner(
-                                        manifest = manifest,
-                                        onOpenUpdateSettings = {
-                                            navController.navigate(SettingsRoute) { launchSingleTop = true }
-                                        }
-                                    )
-                                }
-                            }
-                        } else {
-                            CallsScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenBlackAuth = { navController.navigate(BlackAuthRoute) },
-                                onCallStarted = {
-                                    navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                                }
-                            )
-                        }
-                    }
-                    composable<ProfileRoute> {
-                        BlackProfileScreen(
-                            onOpenSettings = { navController.navigate(SettingsRoute) },
-                            onOpenBlackAuth = { navController.navigate(BlackAuthRoute) },
-                            onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
-                            onOpenUploadManager = { navigateTopLevel(UploadManagerRoute) },
-                            onOpenCalls = { navController.navigate(CallsRoute) },
-                            onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                            onReplayOnboarding = {
-                                navController.navigate(OnboardingRoute) {
-                                    popUpTo<HomeRoute> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-                    composable<SettingsRoute> {
-                        SettingsScreen(
-                            onBack = { navController.popBackStack() },
-                            onOpenBlackAuth = { navController.navigate(BlackAuthRoute) },
-                            onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
-                            onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                            onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                            onReplayOnboarding = {
-                                navController.navigate(OnboardingRoute) {
-                                    popUpTo<HomeRoute> { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-                    composable<ChatDetailRoute> { entry ->
-                        val args = entry.toRoute<ChatDetailRoute>()
-                        val mode = runCatching { SystemMode.valueOf(args.modeName) }
-                            .getOrDefault(SystemMode.BLACK)
-                        ChatDetailScreen(
-                            mode = mode,
-                            chatId = args.chatId,
-                            title = args.title,
-                            isPreview = args.isPreview,
-                            onBack = { navController.popBackStack() },
-                            onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                            onStartBlackCall = { chatId, title, callType ->
-                                callViewModel.startDirectCall(
-                                    calleeId = null,
-                                    calleeUsername = null,
-                                    peerDisplayName = title,
-                                    conversationId = chatId,
-                                    callType = callType,
-                                    onStarted = {
-                                        navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                                    }
-                                )
-                            }
-                        )
-                    }
-                    composable<UploadManagerRoute> {
-                        UploadManagerScreen(
-                            showBackButton = isUploadOverlayFromSecondary,
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
-                    composable<TelegramAuthRoute> {
-                        TelegramAuthScreen(onBack = { navController.popBackStack() })
-                    }
-                    composable<BlackAuthRoute> {
-                        BlackAuthScreen(onBack = { navController.popBackStack() })
-                    }
-                    composable<ArchitectureRoute> {
-                        ArchitectureScreen(onBack = { navController.popBackStack() })
-                    }
-                    composable<ActiveCallRoute> {
-                        ActiveCallScreen(
-                            callState = callState,
-                            controlState = callControlState,
-                            localVideoTrack = localVideoTrack,
-                            remoteVideoTrack = remoteVideoTrack,
-                            eglContext = callViewModel.eglContext,
-                            feedbackMessage = callFeedback,
-                            onToggleMute = callViewModel::toggleMute,
-                            onToggleSpeaker = callViewModel::toggleSpeaker,
-                            onToggleCamera = callViewModel::toggleCamera,
-                            onSwitchCamera = callViewModel::switchCamera,
-                            onEndCall = callViewModel::endCall,
-                            onMinimize = { navController.popBackStack() },
-                            onDismissEnded = {
-                                callViewModel.dismissEndedState()
-                                navController.popBackStack()
-                            }
-                        )
-                    }
-                }
-
-                // Minimized ongoing call quick-return strip
-                val minimizedCallLabel = when (val st = callState) {
-                    is CallState.OutgoingRinging -> "Ringing ${st.peerDisplayName}..."
-                    is CallState.Connecting -> "Connecting ${st.peerDisplayName}..."
-                    is CallState.Active -> "${st.peerDisplayName} · ${formatCallDurationMmSs(st.durationSeconds)}"
-                    is CallState.Reconnecting -> "${st.peerDisplayName} · Reconnecting..."
-                    else -> null
-                }
-                if (minimizedCallLabel != null && !isOnActiveCallScreen) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .testTag("minimized_call_return_bar")
-                            .clickable {
-                                navController.navigate(ActiveCallRoute) { launchSingleTop = true }
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = ext.cyanAccent,
-                        shadowElevation = 6.dp
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SignalPulseDot(color = Color(0xFF05070A), isActive = true)
-                            Icon(
-                                imageVector = Icons.Filled.Call,
-                                contentDescription = "Active BLACK call",
-                                tint = Color(0xFF05070A),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "BLACK CALL · $minimizedCallLabel · Tap to return",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFF05070A),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (!isWideScreen && showCommandDock) {
-                    FloatingGraphiteCommandDock(
-                        items = dockItems,
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (isWideScreen && allowDrawerGestures) {
+                    TelegramNavigationRail(
+                        items = railItems,
                         isSelected = ::isSelected,
-                        onNavigate = ::navigateTopLevel,
-                        modifier = Modifier.align(Alignment.BottomCenter)
+                        isDark = ext.isDark,
+                        onOpenMenu = { drawerScope.launch { drawerState.open() } },
+                        onToggleTheme = { drawerViewModel.toggleLightDark(ext.isDark) },
+                        onNavigate = ::navigateTopLevel
                     )
                 }
-            }
-        }
 
-        val incoming = callState as? CallState.IncomingRinging
-        if (incoming != null) {
-            IncomingCallScreen(
-                incomingState = incoming,
-                onAccept = { cameraGranted ->
-                    callViewModel.acceptIncomingCall(cameraGranted)
-                },
-                onReject = callViewModel::rejectIncomingCall,
-                onPermissionDenied = callViewModel::onIncomingPermissionDenied
-            )
-        } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = SplashRoute
+                    ) {
+                        composable<SplashRoute> {
+                            SplashScreen(
+                                onNavigateToOnboarding = {
+                                    navController.navigate(OnboardingRoute) {
+                                        popUpTo<SplashRoute> { inclusive = true }
+                                    }
+                                },
+                                onNavigateToHome = {
+                                    navController.navigate(HomeRoute) {
+                                        popUpTo<SplashRoute> { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
+                        composable<OnboardingRoute> {
+                            OnboardingScreen(
+                                onFinished = {
+                                    navController.navigate(HomeRoute) {
+                                        popUpTo<OnboardingRoute> { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
+                        composable<HomeRoute> {
+                            HomeScreen(
+                                onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                onOpenChats = { navigateTopLevel(ChatsRoute) },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                onOpenContacts = { navController.navigate(ContactsRoute) },
+                                onOpenSettings = { navController.navigate(SettingsRoute) },
+                                onOpenProfile = { navController.navigate(ProfileRoute) },
+                                onOpenCalls = { navController.navigate(CallsRoute) },
+                                onOpenChat = { chat -> openChatDetail(chat) }
+                            )
+                        }
+                        composable<ChatsRoute> {
+                            ChatListScreen(
+                                showBackButton = true,
+                                onBack = { navController.popBackStack() },
+                                onOpenChat = { chat -> openChatDetail(chat) },
+                                onOpenAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenUploads = { navController.navigate(UploadManagerRoute) },
+                                onOpenContacts = { navController.navigate(ContactsRoute) }
+                            )
+                        }
+                        composable<ContactsRoute> {
+                            ContactsScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onStartChat = { chat -> openChatDetail(chat) },
+                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) }
+                            )
+                        }
+                        composable<CallsRoute> {
+                            CallsScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) }
+                            )
+                        }
+                        composable<ProfileRoute> {
+                            BlackProfileScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenSettings = { navController.navigate(SettingsRoute) },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
+                                onOpenStorage = { navController.navigate(StorageRoute) },
+                                onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
+                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                onOpenCalls = { navController.navigate(CallsRoute) },
+                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                onReplayOnboarding = {
+                                    navController.navigate(OnboardingRoute) {
+                                        popUpTo<HomeRoute> { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
+                        composable<SettingsRoute> {
+                            SettingsScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
+                                onOpenStorage = { navController.navigate(StorageRoute) },
+                                onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
+                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                onReplayOnboarding = {
+                                    navController.navigate(OnboardingRoute) {
+                                        popUpTo<HomeRoute> { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
+                        composable<PrivacySecurityRoute> {
+                            PrivacySecurityScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) }
+                            )
+                        }
+                        composable<StorageRoute> {
+                            StorageScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) }
+                            )
+                        }
+                        composable<NotificationSettingsRoute> {
+                            NotificationSettingsScreen(
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<ChatDetailRoute> { entry ->
+                            val args = entry.toRoute<ChatDetailRoute>()
+                            ChatDetailScreen(
+                                chatId = args.chatId,
+                                title = args.title,
+                                onBack = { navController.popBackStack() },
+                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) }
+                            )
+                        }
+                        composable<UploadManagerRoute> {
+                            UploadManagerScreen(
+                                showBackButton = true,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<TelegramAuthRoute> {
+                            TelegramAuthScreen(onBack = { navController.popBackStack() })
+                        }
+                        composable<ArchitectureRoute> {
+                            ArchitectureScreen(onBack = { navController.popBackStack() })
+                        }
+                    }
+                }
+            }
+
             val activeUpdate = updateUiState.activeUpdate
-            if (isPastIntroScreens && !isOnSettingsScreen && !isOnActiveCallScreen && activeUpdate != null) {
+            if (isPastIntroScreens && !isOnSettingsScreen && activeUpdate != null) {
                 if (updateUiState.shouldShowStartupPrompt && !sessionSnoozedUpdateDialog) {
                     UpdateAvailableDialog(
                         state = updateUiState,
@@ -595,10 +456,7 @@ fun BlackMessengerNavHost(
                             appUpdateViewModel.dismissUpdateForVersion(activeUpdate.manifest.versionCode)
                         }
                     )
-                } else if (
-                    updateUiState.isMandatoryFeatureGuardActive &&
-                    (callState is CallState.Idle || callState is CallState.Ended)
-                ) {
+                } else if (updateUiState.isMandatoryFeatureGuardActive) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -619,84 +477,221 @@ fun BlackMessengerNavHost(
 }
 
 @Composable
-private fun FloatingGraphiteCommandDock(
-    items: List<CommandDockItem>,
-    isSelected: (KClass<*>) -> Boolean,
-    onNavigate: (Any) -> Unit,
-    modifier: Modifier = Modifier
+private fun TelegramNavigationDrawerSheet(
+    drawerTelemetry: DrawerUiState,
+    hasUpdateAvailable: Boolean,
+    onToggleTheme: () -> Unit,
+    onHeaderClick: () -> Unit,
+    onNavigate: (Any) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = ext.dockSurface,
-        border = BorderStroke(1.dp, ext.cardBorder),
-        shadowElevation = if (ext.isDark) 8.dp else 6.dp
+    ModalDrawerSheet(
+        modifier = Modifier.width(304.dp),
+        drawerContainerColor = ext.cardSurface,
+        drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
         ) {
-            items.forEach { item ->
-                val selected = isSelected(item.routeClass)
-                val accent = ext.cyanAccent
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
-                        .minimumInteractiveComponentSize()
-                        .testTag(item.testTag)
-                        .clickable { onNavigate(item.route) }
-                        .padding(vertical = 7.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center
+            // Classic Telegram Drawer Header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ext.drawerHeaderBackground)
+                    .statusBarsPadding()
+                    .clickable { onHeaderClick() }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    BlackMonogramTile(
+                        name = drawerTelemetry.displayName,
+                        sizeDp = 64,
+                        photoPath = drawerTelemetry.profilePhotoPath
+                    )
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("drawer_theme_toggle_btn")
                     ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
-                                tint = if (selected) accent else ext.subtleText,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            if (item.badgeCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(accent)
-                                )
-                            }
-                        }
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) accent else ext.subtleText,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip
+                        Icon(
+                            imageVector = if (ext.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                            contentDescription = "Toggle night mode",
+                            tint = Color.White
                         )
                     }
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = drawerTelemetry.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = drawerTelemetry.secondaryLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.80f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuRow(
+                icon = Icons.Filled.AccountCircle,
+                label = "My Profile",
+                onClick = { onNavigate(ProfileRoute) },
+                testTag = "drawer_profile_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Forum,
+                label = "Chats",
+                onClick = { onNavigate(HomeRoute) },
+                testTag = "drawer_chats_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.People,
+                label = "Contacts",
+                onClick = { onNavigate(ContactsRoute) },
+                testTag = "drawer_contacts_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Call,
+                label = "Calls",
+                onClick = { onNavigate(CallsRoute) },
+                testTag = "drawer_calls_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.CloudUpload,
+                label = "Transfer Queue",
+                badgeText = drawerTelemetry.activeUploads.takeIf { it > 0 }?.toString(),
+                onClick = { onNavigate(UploadManagerRoute) },
+                testTag = "drawer_uploads_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Settings,
+                label = "Settings",
+                badgeText = if (hasUpdateAvailable) "Update" else null,
+                onClick = { onNavigate(SettingsRoute) },
+                testTag = "drawer_settings_btn"
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                thickness = 0.6.dp,
+                color = ext.divider
+            )
+
+            DrawerMenuRow(
+                icon = Icons.Filled.Lock,
+                label = "Privacy and Security",
+                onClick = { onNavigate(PrivacySecurityRoute) },
+                testTag = "drawer_privacy_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Storage,
+                label = "Data and Storage",
+                onClick = { onNavigate(StorageRoute) },
+                testTag = "drawer_storage_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Notifications,
+                label = "Notifications and Sounds",
+                onClick = { onNavigate(NotificationSettingsRoute) },
+                testTag = "drawer_notifications_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Info,
+                label = "BLACK MESSENGER Info",
+                onClick = { onNavigate(ArchitectureRoute) },
+                testTag = "drawer_info_btn"
+            )
+
+            Spacer(modifier = Modifier.weight(1f, fill = false))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "${stringResource(R.string.app_name)} v${BuildConfig.VERSION_NAME}\n${stringResource(R.string.brand_powered_by)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.subtleText,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerMenuRow(
+    icon: ImageVector,
+    label: String,
+    badgeText: String? = null,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+            .clickable { onClick() }
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = ext.subtleText,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (badgeText != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = ext.cyanAccent
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ext.isDark) Color(0xFF061018) else Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MonolithCommandRail(
-    items: List<CommandDockItem>,
+private fun TelegramNavigationRail(
+    items: List<RailItem>,
     isSelected: (KClass<*>) -> Boolean,
     isDark: Boolean,
+    onOpenMenu: () -> Unit,
     onToggleTheme: () -> Unit,
     onNavigate: (Any) -> Unit
 ) {
@@ -704,19 +699,28 @@ private fun MonolithCommandRail(
     Row(modifier = Modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
-                .width(88.dp)
+                .width(80.dp)
                 .fillMaxHeight()
-                .background(ext.cardSurface)
+                .background(ext.topBarSurface)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(vertical = 14.dp, horizontal = 8.dp),
+                .padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            BlackMonolithMark(size = 38.dp)
+            IconButton(
+                onClick = onOpenMenu,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Forum,
+                    contentDescription = "Menu",
+                    tint = ext.cyanAccent
+                )
+            }
 
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 items.forEach { item ->
@@ -725,21 +729,31 @@ private fun MonolithCommandRail(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
                             .minimumInteractiveComponentSize()
                             .testTag(item.testTag)
                             .clickable { onNavigate(item.route) }
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(
-                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
-                            tint = if (selected) accent else ext.subtleText,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label,
+                                tint = if (selected) accent else ext.subtleText,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (item.badgeCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                            }
+                        }
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelSmall,
@@ -764,6 +778,6 @@ private fun MonolithCommandRail(
                 )
             }
         }
-        VerticalDivider(thickness = 1.dp, color = ext.divider)
+        VerticalDivider(thickness = 0.6.dp, color = ext.divider)
     }
 }

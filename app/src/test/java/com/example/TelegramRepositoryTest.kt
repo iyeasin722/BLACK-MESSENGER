@@ -5,6 +5,8 @@ import com.example.tdlib.StagedTdLibMedia
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibMessageSendState
+import com.example.tdlib.TdLibPrivacyKey
+import com.example.tdlib.TdLibPrivacyRuleLevel
 import com.example.tdlib.TdLibTransferDirection
 import com.example.tdlib.TelegramRepository
 import dev.g000sha256.tdl.dto.AuthenticationCodeInfo
@@ -229,11 +231,9 @@ class TelegramRepositoryTest {
         val firstRes = repo.sendPreparedMedia(chatId = 5001L, sourceKey = "content://docs/spec.pdf", staged = staged)
         assertTrue(firstRes.isSuccess)
 
-        // Prevent duplicate uploads while active!
         val dupRes = repo.sendPreparedMedia(chatId = 5001L, sourceKey = "content://docs/spec.pdf", staged = staged)
         assertTrue(dupRes.isFailure)
 
-        // Emit real TDLib UpdateFile byte progress + completion
         driver.emitFile(TdLibTestFactories.makeFile(id = 55, size = 10_000L, isUploadingActive = true, uploadedSize = 6_000L))
         assertEquals(6_000L, repo.fileTransfers.value.first { it.fileId == 55 }.transferredBytes)
 
@@ -243,7 +243,6 @@ class TelegramRepositoryTest {
         assertFalse(completed.isActive)
         assertTrue(staging.cleanedPaths.contains("/tmp/staged_spec.pdf"))
 
-        // Download + cancel + network drop check
         driver.emitConnectionState(ConnectionStateWaitingForNetwork())
         assertEquals(TdLibConnectionState.WAITING_FOR_NETWORK, repo.connectionState.value)
 
@@ -251,6 +250,68 @@ class TelegramRepositoryTest {
         assertTrue(repo.cancelTransfer(88, TdLibTransferDirection.DOWNLOAD).isSuccess)
         assertEquals(listOf(88), driver.cancelledDownloadIds)
         assertTrue(repo.fileTransfers.value.first { it.fileId == 88 }.isCancelled)
+        scope.cancel()
+    }
+
+    @Test
+    fun `edit, delete, react, archive, secret chat, privacy, sessions, storage, and blocking delegate cleanly`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val peer = TdLibTestFactories.makeUser(3003L, "Sara", "Ahmed", "sara_sec")
+        driver.usersById[peer.id] = peer
+        val chat = TdLibTestFactories.makeChat(6001L, "Sara Ahmed", privateUserId = peer.id)
+        driver.chatsById[chat.id] = chat
+        val msg = TdLibTestFactories.makeMessage(401L, chat.id, driver.meUser.id, isOutgoing = true, text = "Draft")
+        driver.historyByChatAndFromId[chat.id to 0L] = listOf(msg)
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            FakeTelegramMediaStaging(),
+            scope
+        )
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+        repo.openChat(chat.id)
+
+        assertTrue(repo.editMessageText(chat.id, 401L, "Edited draft").isSuccess)
+        assertEquals("Edited draft", repo.messagesByChat.value[chat.id]?.single()?.text)
+
+        assertTrue(repo.toggleReaction(chat.id, 401L, "🔥", alreadyChosen = false).isSuccess)
+        assertEquals(Triple(chat.id, 401L, "🔥"), driver.reactionAdditions.single())
+
+        assertTrue(repo.pinMessage(chat.id, 401L).isSuccess)
+        assertEquals(chat.id to 401L, driver.pinnedCalls.single())
+
+        assertTrue(repo.deleteMessages(chat.id, longArrayOf(401L)).isSuccess)
+        assertTrue(repo.messagesByChat.value[chat.id].isNullOrEmpty())
+
+        assertTrue(repo.setChatArchived(chat.id, archived = true).isSuccess)
+        assertTrue(repo.chats.value.first { it.id == chat.id }.isArchived)
+
+        val secretRes = repo.createSecretChat(peer.id)
+        assertTrue(secretRes.isSuccess)
+        assertTrue(secretRes.getOrThrow().isSecret)
+
+        assertTrue(repo.setPrivacyRule(TdLibPrivacyKey.PHONE_NUMBER, TdLibPrivacyRuleLevel.NOBODY).isSuccess)
+        val privacyMap = repo.loadPrivacySettings().getOrThrow()
+        assertEquals(TdLibPrivacyRuleLevel.NOBODY, privacyMap[TdLibPrivacyKey.PHONE_NUMBER])
+
+        val sessions = repo.loadActiveSessions().getOrThrow()
+        assertEquals(2, sessions.size)
+        assertTrue(repo.terminateSession(7002L).isSuccess)
+        assertEquals(listOf(7002L), driver.terminatedSessionIds)
+
+        val beforeStorage = repo.loadStorageStats().getOrThrow()
+        assertTrue(beforeStorage.totalBytes > 4_000_000L)
+        val optimized = repo.optimizeStorageCache().getOrThrow()
+        assertTrue(optimized.totalBytes < beforeStorage.totalBytes)
+
+        assertTrue(repo.setUserBlocked(peer.id, blocked = true).isSuccess)
+        assertEquals(listOf(peer.id), repo.blockedContacts.value.map { it.userId })
+
         scope.cancel()
     }
 }

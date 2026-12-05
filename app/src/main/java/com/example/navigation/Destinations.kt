@@ -12,13 +12,7 @@ data object OnboardingRoute
 data object HomeRoute
 
 @Serializable
-data object SpaceRoute
-
-@Serializable
-data object TelegramRoute
-
-@Serializable
-data object BlackRoute
+data object ChatsRoute
 
 @Serializable
 data object ContactsRoute
@@ -33,11 +27,18 @@ data object ProfileRoute
 data object SettingsRoute
 
 @Serializable
+data object PrivacySecurityRoute
+
+@Serializable
+data object StorageRoute
+
+@Serializable
+data object NotificationSettingsRoute
+
+@Serializable
 data class ChatDetailRoute(
-    val modeName: String,
     val chatId: String,
-    val title: String,
-    val isPreview: Boolean = false
+    val title: String
 )
 
 @Serializable
@@ -47,10 +48,4 @@ data object UploadManagerRoute
 data object TelegramAuthRoute
 
 @Serializable
-data object BlackAuthRoute
-
-@Serializable
 data object ArchitectureRoute
-
-@Serializable
-data object ActiveCallRoute

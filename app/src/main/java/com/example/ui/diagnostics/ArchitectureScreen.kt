@@ -28,20 +28,18 @@ import com.example.ui.theme.LocalBlackExtendedColors
 fun ArchitectureScreen(onBack: () -> Unit) {
     val ext = LocalBlackExtendedColors.current
     val sections = listOf(
-        "01 // Hybrid Dual-System Architecture" to
-            "Telegram Mode (tdlib/) and BLACK Mode (data/black/) run as strictly isolated engines. Telegram uses official TDLib 1.8.70 MTProto (dev.g000sha256:tdl-coroutines + libtdjsonjava.so) + Keystore-encrypted TDLib DB; BLACK uses Node.js + TypeScript REST + WSS + PostgreSQL + JWT.",
-        "02 // Stage 4 Real-Time WebRTC Calling (BLACK Mode)" to
-            "BLACK Mode uses native Android WebRTC (io.getstream:stream-webrtc-android:1.3.10) with JavaAudioDeviceModule hardware AEC/NS, Camera2Enumerator, WSS call signaling (call.invite, call.accept, call.reject, call.offer, call.answer, call.ice_candidate, call.end, call.busy, call.timeout, call.error), Coturn ephemeral HMAC TURN credentials, and Android 14+ foreground service (microphone|camera). Telegram VoIP remains pending because dev.g000sha256:tdl-coroutines:18.0.0 omits libtgcalls.",
+        "01 // Telegram-Only MTProto Client Architecture" to
+            "BLACK MESSENGER runs exclusively on Telegram's official MTProto infrastructure via TDLib 1.8.70 (dev.g000sha256:tdl-coroutines:18.0.0 + libtdjsonjava.so). All user accounts, authentication, chats, groups, supergroups, channels, bots, Secret Chats, cloud history, media, and contacts live on Telegram servers.",
+        "02 // End-to-End & Local Encryption Vault" to
+            "TDLib's local database is encrypted with a 32-byte key wrapped by Android Keystore AES-256-GCM (KeystoreCryptoManager + SecureTokenStore). Secret Chats use Telegram's device-to-device MTProto E2E encryption.",
         "03 // Native Android Stack" to
-            "Kotlin + Jetpack Compose M3 + Hilt DI + Navigation Compose (@Serializable routes) + Room local database (v2 with call_history) + Android Keystore AES-256-GCM + WorkManager + OkHttp/Retrofit + Moshi.",
-        "04 // Resumable Upload & Transfer Engine" to
-            "Telegram transfers observe live TDLib UpdateFile byte progress, EMA speed, ETA, preliminaryUploadFile, and cancellation; BLACK Mode runs 512 KB chunked URI streaming via ContentResolver + ConnectivityManager + WorkManager.",
-        "05 // BLACK Backend Contract (/backend/black-server)" to
-            "POST /api/v1/auth/register, /login, GET /conversations, POST /messages, POST /uploads/init, PATCH /uploads/:id/chunk, POST /uploads/:id/complete, GET /users/search, GET /calls/ice-servers, GET /calls/history, POST /calls/:callId/end, POST /moderation/block & /report, plus WSS /ws.",
-        "06 // PostgreSQL Schema (/backend/black-server/sql/schema.sql)" to
-            "Tables: users, sessions, conversations, conversation_members, messages, message_receipts, upload_sessions, upload_chunks, user_blocks, abuse_reports, call_sessions.",
-        "07 // Security Controls" to
-            "HTTPS-only (usesCleartextTraffic=false), Keystore AES-256-GCM encrypted JWTs and TDLib database encryption key, redacted HTTP & TDLib logs (verbosity=1), parameterized SQL on backend, WebRTC DTLS-SRTP media encryption, and zero hardcoded TURN secrets."
+            "Kotlin + Jetpack Compose Material 3 + Hilt DI + Navigation Compose (@Serializable type-safe routes) + DataStore Preferences + Room v3 (persistent WorkManager UploadTaskEntity retry queue) + Coil 3 + Android Photo Picker.",
+        "04 // Media Transfers & Voice Notes" to
+            "Uploads and downloads stream through TDLib UpdateFile telemetry (real byte progress, EMA speed, ETA, cancellation) paired with WorkManager background retries. Voice notes capture M4A/AAC audio via MediaRecorder (RECORD_AUDIO) and play back via MediaPlayer.",
+        "05 // GitHub Releases APK Auto-Updater" to
+            "Checks iyeasin722/BLACK-MESSENGER GitHub Releases for version updates (tag v1.0.1, BLACK-MESSENGER-v1.0.1.apk), verifies HTTPS downloads, and launches Android PackageInstaller via FileProvider.",
+        "06 // Honest VoIP Boundary (libtgcalls)" to
+            "TDLib 1.8.70 exposes MTProto call signaling DTOs, while encrypted real-time voice/video transport requires Telegram's native C++ libtgcalls engine. Because tdl-coroutines:18.0.0 ships libtdjsonjava.so without libtgcalls, real-time calling stays honestly disabled instead of mocked."
     )
 
     Scaffold(
@@ -49,7 +47,7 @@ fun ArchitectureScreen(onBack: () -> Unit) {
         topBar = {
             BlackMastheadBar(
                 title = "ARCHITECTURE",
-                subtitle = "SYSTEM SCHEMA & SECURITY VAULT",
+                subtitle = "TELEGRAM TDLIB & SECURITY VAULT",
                 showBack = true,
                 onBack = onBack,
                 backTestTag = "arch_back_btn"

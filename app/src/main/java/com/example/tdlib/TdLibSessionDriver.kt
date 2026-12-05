@@ -6,31 +6,66 @@ import com.example.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.BasicGroup
+import dev.g000sha256.tdl.dto.BasicGroupFullInfo
+import dev.g000sha256.tdl.dto.BlockListMain
 import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatAdministratorRights
+import dev.g000sha256.tdl.dto.ChatList
 import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.ChatMemberStatus
+import dev.g000sha256.tdl.dto.ChatMemberStatusAdministrator
+import dev.g000sha256.tdl.dto.ChatMemberStatusBanned
+import dev.g000sha256.tdl.dto.ChatMemberStatusMember
+import dev.g000sha256.tdl.dto.ChatMemberStatusRestricted
+import dev.g000sha256.tdl.dto.ChatNotificationSettings
+import dev.g000sha256.tdl.dto.ChatPermissions
 import dev.g000sha256.tdl.dto.Chats
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FileType
+import dev.g000sha256.tdl.dto.FormattedText
+import dev.g000sha256.tdl.dto.FoundChatMessages
+import dev.g000sha256.tdl.dto.InputChatPhotoStatic
 import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputMessageContent
 import dev.g000sha256.tdl.dto.InputMessageReplyToMessage
+import dev.g000sha256.tdl.dto.InputMessageText
+import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageSenders
+import dev.g000sha256.tdl.dto.MessageSenderUser
 import dev.g000sha256.tdl.dto.Messages
+import dev.g000sha256.tdl.dto.NotificationSettingsScope
 import dev.g000sha256.tdl.dto.Ok
 import dev.g000sha256.tdl.dto.PhoneNumberAuthenticationSettings
+import dev.g000sha256.tdl.dto.ReactionTypeEmoji
+import dev.g000sha256.tdl.dto.ScopeNotificationSettings
+import dev.g000sha256.tdl.dto.Sessions
+import dev.g000sha256.tdl.dto.StorageStatisticsFast
+import dev.g000sha256.tdl.dto.Supergroup
+import dev.g000sha256.tdl.dto.SupergroupFullInfo
+import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
+import dev.g000sha256.tdl.dto.UpdateChatNotificationSettings
 import dev.g000sha256.tdl.dto.UpdateChatPosition
 import dev.g000sha256.tdl.dto.UpdateChatReadInbox
 import dev.g000sha256.tdl.dto.UpdateChatReadOutbox
 import dev.g000sha256.tdl.dto.UpdateConnectionState
+import dev.g000sha256.tdl.dto.UpdateDeleteMessages
 import dev.g000sha256.tdl.dto.UpdateFile
 import dev.g000sha256.tdl.dto.UpdateMessageContent
+import dev.g000sha256.tdl.dto.UpdateMessageEdited
+import dev.g000sha256.tdl.dto.UpdateMessageInteractionInfo
+import dev.g000sha256.tdl.dto.UpdateMessageIsPinned
 import dev.g000sha256.tdl.dto.UpdateMessageSendFailed
 import dev.g000sha256.tdl.dto.UpdateMessageSendSucceeded
 import dev.g000sha256.tdl.dto.UpdateNewChat
 import dev.g000sha256.tdl.dto.UpdateNewMessage
 import dev.g000sha256.tdl.dto.UpdateUser
 import dev.g000sha256.tdl.dto.User
+import dev.g000sha256.tdl.dto.UserFullInfo
+import dev.g000sha256.tdl.dto.UserPrivacySetting
+import dev.g000sha256.tdl.dto.UserPrivacySettingRules
 import dev.g000sha256.tdl.dto.Users
 import kotlinx.coroutines.flow.Flow
 import java.util.Locale
@@ -38,10 +73,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import java.io.File as JavaFile
 
-/**
- * Isolated environment specification for TDLib so credentials, native binary checks,
- * and filesystem isolation remain deterministic in both production and JVM tests.
- */
 interface TdLibEnvironmentProvider {
     val apiId: Int
     val apiHash: String
@@ -93,10 +124,6 @@ class AndroidTdLibEnvironmentProvider @Inject constructor(
     }
 }
 
-/**
- * Thin driver abstraction over dev.g000sha256.tdl.TdlClient for clean lifecycle
- * management and deterministic JVM unit testing without requiring native .so on host JVMs.
- */
 interface TdLibSessionDriver {
     val authorizationStateUpdates: Flow<UpdateAuthorizationState>
     val connectionStateUpdates: Flow<UpdateConnectionState>
@@ -105,10 +132,15 @@ interface TdLibSessionDriver {
     val chatPositionUpdates: Flow<UpdateChatPosition>
     val chatReadInboxUpdates: Flow<UpdateChatReadInbox>
     val chatReadOutboxUpdates: Flow<UpdateChatReadOutbox>
+    val chatNotificationSettingsUpdates: Flow<UpdateChatNotificationSettings>
     val newMessageUpdates: Flow<UpdateNewMessage>
     val messageSendSucceededUpdates: Flow<UpdateMessageSendSucceeded>
     val messageSendFailedUpdates: Flow<UpdateMessageSendFailed>
     val messageContentUpdates: Flow<UpdateMessageContent>
+    val messageEditedUpdates: Flow<UpdateMessageEdited>
+    val messageIsPinnedUpdates: Flow<UpdateMessageIsPinned>
+    val messageInteractionInfoUpdates: Flow<UpdateMessageInteractionInfo>
+    val deleteMessagesUpdates: Flow<UpdateDeleteMessages>
     val userUpdates: Flow<UpdateUser>
     val fileUpdates: Flow<UpdateFile>
 
@@ -129,19 +161,41 @@ interface TdLibSessionDriver {
     suspend fun checkAuthenticationCode(code: String): TdlResult<Ok>
     suspend fun resendAuthenticationCode(): TdlResult<Ok>
     suspend fun checkAuthenticationPassword(password: String): TdlResult<Ok>
+    suspend fun requestAuthenticationPasswordRecovery(): TdlResult<Ok>
+    suspend fun checkAuthenticationPasswordRecoveryCode(recoveryCode: String): TdlResult<Ok>
+    suspend fun recoverAuthenticationPassword(
+        recoveryCode: String,
+        newPassword: String,
+        newHint: String
+    ): TdlResult<Ok>
     suspend fun registerUser(firstName: String, lastName: String): TdlResult<Ok>
+    suspend fun setProfilePhoto(localPath: String, isPublic: Boolean = true): TdlResult<Ok>
+    suspend fun setName(firstName: String, lastName: String): TdlResult<Ok>
+    suspend fun setBio(bio: String): TdlResult<Ok>
     suspend fun logOut(): TdlResult<Ok>
     suspend fun close(): TdlResult<Ok>
 
-    suspend fun loadChats(limit: Int): TdlResult<Ok>
-    suspend fun getChats(limit: Int): TdlResult<Chats>
+    suspend fun loadChats(chatList: ChatList = ChatListMain(), limit: Int): TdlResult<Ok>
+    suspend fun getChats(chatList: ChatList = ChatListMain(), limit: Int): TdlResult<Chats>
     suspend fun getChat(chatId: Long): TdlResult<Chat>
     suspend fun getChatHistory(chatId: Long, fromMessageId: Long, offset: Int, limit: Int): TdlResult<Messages>
+    suspend fun searchChatMessages(chatId: Long, query: String, limit: Int = 30): TdlResult<FoundChatMessages>
+    suspend fun searchPublicChats(query: String): TdlResult<Chats>
     suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
         content: InputMessageContent
-    ): TdlResult<dev.g000sha256.tdl.dto.Message>
+    ): TdlResult<Message>
+
+    suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TdlResult<Message>
+    suspend fun deleteMessages(chatId: Long, messageIds: LongArray, revoke: Boolean): TdlResult<Ok>
+    suspend fun addMessageReaction(chatId: Long, messageId: Long, emoji: String): TdlResult<Ok>
+    suspend fun removeMessageReaction(chatId: Long, messageId: Long, emoji: String): TdlResult<Ok>
+    suspend fun pinChatMessage(chatId: Long, messageId: Long): TdlResult<Ok>
+    suspend fun unpinChatMessage(chatId: Long, messageId: Long): TdlResult<Ok>
+    suspend fun toggleChatIsPinned(chatList: ChatList, chatId: Long, isPinned: Boolean): TdlResult<Ok>
+    suspend fun addChatToList(chatId: Long, chatList: ChatList): TdlResult<Ok>
+    suspend fun setChatNotificationSettings(chatId: Long, settings: ChatNotificationSettings): TdlResult<Ok>
 
     suspend fun forwardMessages(
         targetChatId: Long,
@@ -156,12 +210,39 @@ interface TdLibSessionDriver {
 
     suspend fun getMe(): TdlResult<User>
     suspend fun getUser(userId: Long): TdlResult<User>
+    suspend fun getUserFullInfo(userId: Long): TdlResult<UserFullInfo>
     suspend fun getContacts(): TdlResult<Users>
     suspend fun searchContacts(query: String, limit: Int): TdlResult<Users>
     suspend fun createPrivateChat(userId: Long): TdlResult<Chat>
+    suspend fun createNewSecretChat(userId: Long): TdlResult<Chat>
+    suspend fun closeSecretChat(secretChatId: Int): TdlResult<Ok>
     suspend fun openChat(chatId: Long): TdlResult<Ok>
     suspend fun closeChat(chatId: Long): TdlResult<Ok>
     suspend fun viewMessages(chatId: Long, messageIds: LongArray): TdlResult<Ok>
+
+    suspend fun getBasicGroup(basicGroupId: Long): TdlResult<BasicGroup>
+    suspend fun getBasicGroupFullInfo(basicGroupId: Long): TdlResult<BasicGroupFullInfo>
+    suspend fun getSupergroup(supergroupId: Long): TdlResult<Supergroup>
+    suspend fun getSupergroupFullInfo(supergroupId: Long): TdlResult<SupergroupFullInfo>
+    suspend fun getSupergroupMembers(supergroupId: Long, offset: Int = 0, limit: Int = 50): TdlResult<dev.g000sha256.tdl.dto.ChatMembers>
+    suspend fun setChatTitle(chatId: Long, title: String): TdlResult<Ok>
+    suspend fun setChatDescription(chatId: Long, description: String): TdlResult<Ok>
+    suspend fun setChatMemberStatus(chatId: Long, userId: Long, status: ChatMemberStatus): TdlResult<Ok>
+
+    suspend fun getBlockedMessageSenders(offset: Int = 0, limit: Int = 50): TdlResult<MessageSenders>
+    suspend fun setUserBlocked(userId: Long, blocked: Boolean): TdlResult<Ok>
+
+    suspend fun getActiveSessions(): TdlResult<Sessions>
+    suspend fun terminateSession(sessionId: Long): TdlResult<Ok>
+
+    suspend fun getUserPrivacySettingRules(setting: UserPrivacySetting): TdlResult<UserPrivacySettingRules>
+    suspend fun setUserPrivacySettingRules(setting: UserPrivacySetting, rules: UserPrivacySettingRules): TdlResult<Ok>
+
+    suspend fun getStorageStatisticsFast(): TdlResult<StorageStatisticsFast>
+    suspend fun optimizeStorage(): TdlResult<dev.g000sha256.tdl.dto.StorageStatistics>
+
+    suspend fun getScopeNotificationSettings(scope: NotificationSettingsScope): TdlResult<ScopeNotificationSettings>
+    suspend fun setScopeNotificationSettings(scope: NotificationSettingsScope, settings: ScopeNotificationSettings): TdlResult<Ok>
 }
 
 interface TdLibSessionDriverFactory {
@@ -198,6 +279,9 @@ class TdlCoroutinesSessionDriver(
     override val chatReadOutboxUpdates: Flow<UpdateChatReadOutbox>
         get() = client.chatReadOutboxUpdates
 
+    override val chatNotificationSettingsUpdates: Flow<UpdateChatNotificationSettings>
+        get() = client.chatNotificationSettingsUpdates
+
     override val newMessageUpdates: Flow<UpdateNewMessage>
         get() = client.newMessageUpdates
 
@@ -209,6 +293,18 @@ class TdlCoroutinesSessionDriver(
 
     override val messageContentUpdates: Flow<UpdateMessageContent>
         get() = client.messageContentUpdates
+
+    override val messageEditedUpdates: Flow<UpdateMessageEdited>
+        get() = client.messageEditedUpdates
+
+    override val messageIsPinnedUpdates: Flow<UpdateMessageIsPinned>
+        get() = client.messageIsPinnedUpdates
+
+    override val messageInteractionInfoUpdates: Flow<UpdateMessageInteractionInfo>
+        get() = client.messageInteractionInfoUpdates
+
+    override val deleteMessagesUpdates: Flow<UpdateDeleteMessages>
+        get() = client.deleteMessagesUpdates
 
     override val userUpdates: Flow<UpdateUser>
         get() = client.userUpdates
@@ -237,7 +333,7 @@ class TdlCoroutinesSessionDriver(
         useFileDatabase = true,
         useChatInfoDatabase = true,
         useMessageDatabase = true,
-        useSecretChats = false,
+        useSecretChats = true,
         apiId = apiId,
         apiHash = apiHash,
         systemLanguageCode = systemLanguageCode,
@@ -269,6 +365,22 @@ class TdlCoroutinesSessionDriver(
     override suspend fun checkAuthenticationPassword(password: String): TdlResult<Ok> =
         client.checkAuthenticationPassword(password = password)
 
+    override suspend fun requestAuthenticationPasswordRecovery(): TdlResult<Ok> =
+        client.requestAuthenticationPasswordRecovery()
+
+    override suspend fun checkAuthenticationPasswordRecoveryCode(recoveryCode: String): TdlResult<Ok> =
+        client.checkAuthenticationPasswordRecoveryCode(recoveryCode = recoveryCode)
+
+    override suspend fun recoverAuthenticationPassword(
+        recoveryCode: String,
+        newPassword: String,
+        newHint: String
+    ): TdlResult<Ok> = client.recoverAuthenticationPassword(
+        recoveryCode = recoveryCode,
+        newPassword = newPassword,
+        newHint = newHint
+    )
+
     override suspend fun registerUser(firstName: String, lastName: String): TdlResult<Ok> =
         client.registerUser(
             firstName = firstName,
@@ -276,15 +388,27 @@ class TdlCoroutinesSessionDriver(
             disableNotification = false
         )
 
+    override suspend fun setProfilePhoto(localPath: String, isPublic: Boolean): TdlResult<Ok> =
+        client.setProfilePhoto(
+            photo = InputChatPhotoStatic(InputFileLocal(localPath)),
+            isPublic = isPublic
+        )
+
+    override suspend fun setName(firstName: String, lastName: String): TdlResult<Ok> =
+        client.setName(firstName = firstName, lastName = lastName)
+
+    override suspend fun setBio(bio: String): TdlResult<Ok> =
+        client.setBio(bio = bio)
+
     override suspend fun logOut(): TdlResult<Ok> = client.logOut()
 
     override suspend fun close(): TdlResult<Ok> = client.close()
 
-    override suspend fun loadChats(limit: Int): TdlResult<Ok> =
-        client.loadChats(chatList = ChatListMain(), limit = limit)
+    override suspend fun loadChats(chatList: ChatList, limit: Int): TdlResult<Ok> =
+        client.loadChats(chatList = chatList, limit = limit)
 
-    override suspend fun getChats(limit: Int): TdlResult<Chats> =
-        client.getChats(chatList = ChatListMain(), limit = limit)
+    override suspend fun getChats(chatList: ChatList, limit: Int): TdlResult<Chats> =
+        client.getChats(chatList = chatList, limit = limit)
 
     override suspend fun getChat(chatId: Long): TdlResult<Chat> =
         client.getChat(chatId = chatId)
@@ -302,11 +426,26 @@ class TdlCoroutinesSessionDriver(
         onlyLocal = false
     )
 
+    override suspend fun searchChatMessages(chatId: Long, query: String, limit: Int): TdlResult<FoundChatMessages> =
+        client.searchChatMessages(
+            chatId = chatId,
+            topicId = null,
+            query = query,
+            senderId = null,
+            fromMessageId = 0L,
+            offset = 0,
+            limit = limit,
+            filter = null
+        )
+
+    override suspend fun searchPublicChats(query: String): TdlResult<Chats> =
+        client.searchPublicChats(query = query)
+
     override suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
         content: InputMessageContent
-    ): TdlResult<dev.g000sha256.tdl.dto.Message> = client.sendMessage(
+    ): TdlResult<Message> = client.sendMessage(
         chatId = chatId,
         topicId = null,
         replyTo = replyToMessageId?.let {
@@ -321,6 +460,57 @@ class TdlCoroutinesSessionDriver(
         replyMarkup = null,
         inputMessageContent = content
     )
+
+    override suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TdlResult<Message> =
+        client.editMessageText(
+            chatId = chatId,
+            messageId = messageId,
+            replyMarkup = null,
+            inputMessageContent = InputMessageText(
+                text = FormattedText(text, emptyArray()),
+                linkPreviewOptions = null,
+                clearDraft = true
+            )
+        )
+
+    override suspend fun deleteMessages(chatId: Long, messageIds: LongArray, revoke: Boolean): TdlResult<Ok> =
+        client.deleteMessages(chatId = chatId, messageIds = messageIds, revoke = revoke)
+
+    override suspend fun addMessageReaction(chatId: Long, messageId: Long, emoji: String): TdlResult<Ok> =
+        client.addMessageReaction(
+            chatId = chatId,
+            messageId = messageId,
+            reactionType = ReactionTypeEmoji(emoji),
+            isBig = false,
+            updateRecentReactions = true
+        )
+
+    override suspend fun removeMessageReaction(chatId: Long, messageId: Long, emoji: String): TdlResult<Ok> =
+        client.removeMessageReaction(
+            chatId = chatId,
+            messageId = messageId,
+            reactionType = ReactionTypeEmoji(emoji)
+        )
+
+    override suspend fun pinChatMessage(chatId: Long, messageId: Long): TdlResult<Ok> =
+        client.pinChatMessage(
+            chatId = chatId,
+            messageId = messageId,
+            disableNotification = false,
+            onlyForSelf = false
+        )
+
+    override suspend fun unpinChatMessage(chatId: Long, messageId: Long): TdlResult<Ok> =
+        client.unpinChatMessage(chatId = chatId, messageId = messageId)
+
+    override suspend fun toggleChatIsPinned(chatList: ChatList, chatId: Long, isPinned: Boolean): TdlResult<Ok> =
+        client.toggleChatIsPinned(chatList = chatList, chatId = chatId, isPinned = isPinned)
+
+    override suspend fun addChatToList(chatId: Long, chatList: ChatList): TdlResult<Ok> =
+        client.addChatToList(chatId = chatId, chatList = chatList)
+
+    override suspend fun setChatNotificationSettings(chatId: Long, settings: ChatNotificationSettings): TdlResult<Ok> =
+        client.setChatNotificationSettings(chatId = chatId, notificationSettings = settings)
 
     override suspend fun forwardMessages(
         targetChatId: Long,
@@ -365,6 +555,9 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun getUser(userId: Long): TdlResult<User> = client.getUser(userId = userId)
 
+    override suspend fun getUserFullInfo(userId: Long): TdlResult<UserFullInfo> =
+        client.getUserFullInfo(userId = userId)
+
     override suspend fun getContacts(): TdlResult<Users> = client.getContacts()
 
     override suspend fun searchContacts(query: String, limit: Int): TdlResult<Users> =
@@ -372,6 +565,12 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun createPrivateChat(userId: Long): TdlResult<Chat> =
         client.createPrivateChat(userId = userId, force = false)
+
+    override suspend fun createNewSecretChat(userId: Long): TdlResult<Chat> =
+        client.createNewSecretChat(userId = userId)
+
+    override suspend fun closeSecretChat(secretChatId: Int): TdlResult<Ok> =
+        client.closeSecretChat(secretChatId = secretChatId)
 
     override suspend fun openChat(chatId: Long): TdlResult<Ok> = client.openChat(chatId = chatId)
 
@@ -384,4 +583,133 @@ class TdlCoroutinesSessionDriver(
             source = null,
             forceRead = true
         )
+
+    override suspend fun getBasicGroup(basicGroupId: Long): TdlResult<BasicGroup> =
+        client.getBasicGroup(basicGroupId = basicGroupId)
+
+    override suspend fun getBasicGroupFullInfo(basicGroupId: Long): TdlResult<BasicGroupFullInfo> =
+        client.getBasicGroupFullInfo(basicGroupId = basicGroupId)
+
+    override suspend fun getSupergroup(supergroupId: Long): TdlResult<Supergroup> =
+        client.getSupergroup(supergroupId = supergroupId)
+
+    override suspend fun getSupergroupFullInfo(supergroupId: Long): TdlResult<SupergroupFullInfo> =
+        client.getSupergroupFullInfo(supergroupId = supergroupId)
+
+    override suspend fun getSupergroupMembers(
+        supergroupId: Long,
+        offset: Int,
+        limit: Int
+    ): TdlResult<dev.g000sha256.tdl.dto.ChatMembers> = client.getSupergroupMembers(
+        supergroupId = supergroupId,
+        filter = SupergroupMembersFilterRecent(),
+        offset = offset,
+        limit = limit
+    )
+
+    override suspend fun setChatTitle(chatId: Long, title: String): TdlResult<Ok> =
+        client.setChatTitle(chatId = chatId, title = title)
+
+    override suspend fun setChatDescription(chatId: Long, description: String): TdlResult<Ok> =
+        client.setChatDescription(chatId = chatId, description = description)
+
+    override suspend fun setChatMemberStatus(chatId: Long, userId: Long, status: ChatMemberStatus): TdlResult<Ok> =
+        client.setChatMemberStatus(chatId = chatId, memberId = MessageSenderUser(userId), status = status)
+
+    override suspend fun getBlockedMessageSenders(offset: Int, limit: Int): TdlResult<MessageSenders> =
+        client.getBlockedMessageSenders(blockList = BlockListMain(), offset = offset, limit = limit)
+
+    override suspend fun setUserBlocked(userId: Long, blocked: Boolean): TdlResult<Ok> =
+        client.setMessageSenderBlockList(
+            senderId = MessageSenderUser(userId),
+            blockList = if (blocked) BlockListMain() else null
+        )
+
+    override suspend fun getActiveSessions(): TdlResult<Sessions> =
+        client.getActiveSessions()
+
+    override suspend fun terminateSession(sessionId: Long): TdlResult<Ok> =
+        client.terminateSession(sessionId = sessionId)
+
+    override suspend fun getUserPrivacySettingRules(setting: UserPrivacySetting): TdlResult<UserPrivacySettingRules> =
+        client.getUserPrivacySettingRules(setting = setting)
+
+    override suspend fun setUserPrivacySettingRules(
+        setting: UserPrivacySetting,
+        rules: UserPrivacySettingRules
+    ): TdlResult<Ok> = client.setUserPrivacySettingRules(setting = setting, rules = rules)
+
+    override suspend fun getStorageStatisticsFast(): TdlResult<StorageStatisticsFast> =
+        client.getStorageStatisticsFast()
+
+    override suspend fun optimizeStorage(): TdlResult<dev.g000sha256.tdl.dto.StorageStatistics> =
+        client.optimizeStorage(
+            size = 0L,
+            ttl = 0,
+            count = 0,
+            immunityDelay = 0,
+            fileTypes = emptyArray(),
+            chatIds = longArrayOf(),
+            excludeChatIds = longArrayOf(),
+            returnDeletedFileStatistics = false,
+            chatLimit = 20
+        )
+
+    override suspend fun getScopeNotificationSettings(scope: NotificationSettingsScope): TdlResult<ScopeNotificationSettings> =
+        client.getScopeNotificationSettings(scope = scope)
+
+    override suspend fun setScopeNotificationSettings(
+        scope: NotificationSettingsScope,
+        settings: ScopeNotificationSettings
+    ): TdlResult<Ok> = client.setScopeNotificationSettings(scope = scope, notificationSettings = settings)
+}
+
+internal fun buildChatMemberStatusForAction(action: TdLibAdminAction): ChatMemberStatus = when (action) {
+    TdLibAdminAction.PROMOTE_ADMIN -> ChatMemberStatusAdministrator(
+        canBeEdited = true,
+        rights = ChatAdministratorRights(
+            canManageChat = true,
+            canChangeInfo = true,
+            canPostMessages = true,
+            canEditMessages = true,
+            canDeleteMessages = true,
+            canInviteUsers = true,
+            canRestrictMembers = true,
+            canPinMessages = true,
+            canManageTopics = true,
+            canPromoteMembers = false,
+            canManageVideoChats = false,
+            canPostStories = false,
+            canEditStories = false,
+            canDeleteStories = false,
+            canManageDirectMessages = false,
+            canManageTags = false,
+            canSendWelcomeMessages = false,
+            isAnonymous = false
+        )
+    )
+    TdLibAdminAction.DEMOTE_MEMBER -> ChatMemberStatusMember(memberUntilDate = 0)
+    TdLibAdminAction.RESTRICT_MEDIA -> ChatMemberStatusRestricted(
+        isMember = true,
+        restrictedUntilDate = 0,
+        permissions = ChatPermissions(
+            canSendBasicMessages = true,
+            canSendAudios = false,
+            canSendDocuments = false,
+            canSendPhotos = false,
+            canSendVideos = false,
+            canSendVideoNotes = false,
+            canSendVoiceNotes = false,
+            canSendPolls = false,
+            canSendOtherMessages = false,
+            canAddLinkPreviews = false,
+            canReactToMessages = true,
+            canEditTag = false,
+            canChangeInfo = false,
+            canInviteUsers = false,
+            canPinMessages = false,
+            canCreateTopics = false
+        )
+    )
+    TdLibAdminAction.BAN_USER -> ChatMemberStatusBanned(bannedUntilDate = 0)
 }

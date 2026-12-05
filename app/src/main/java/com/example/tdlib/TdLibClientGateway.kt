@@ -6,11 +6,6 @@ import javax.inject.Singleton
 
 /**
  * Gateway contract for official Telegram TDLib MTProto integration.
- *
- * STRICT RULES:
- * - Never uses Telegram Bot API as a substitute for a user MTProto client.
- * - Never fakes Telegram login or fabricates Telegram chats/messages.
- * - Keeps Telegram sessions and encrypted local database completely isolated from BLACK Mode.
  */
 interface TdLibClientGateway {
     val authState: StateFlow<TdLibAuthState>
@@ -23,6 +18,10 @@ interface TdLibClientGateway {
     suspend fun resendAuthenticationCode(): Result<Unit>
     suspend fun registerUser(firstName: String, lastName: String): Result<Unit>
     suspend fun submitTwoFactorPassword(password: String): Result<Unit>
+    suspend fun requestPasswordRecovery(): Result<String>
+    suspend fun checkPasswordRecoveryCode(code: String): Result<Unit>
+    suspend fun recoverPassword(code: String, newPassword: String, newHint: String): Result<Unit>
+    suspend fun uploadProfilePhoto(localPath: String): Result<Unit>
     suspend fun resetSession()
 }
 
@@ -51,6 +50,18 @@ class TdLibClientGatewayImpl @Inject constructor(
 
     override suspend fun submitTwoFactorPassword(password: String): Result<Unit> =
         telegramRepository.submitTwoFactorPassword(password)
+
+    override suspend fun requestPasswordRecovery(): Result<String> =
+        telegramRepository.requestPasswordRecovery()
+
+    override suspend fun checkPasswordRecoveryCode(code: String): Result<Unit> =
+        telegramRepository.checkPasswordRecoveryCode(code)
+
+    override suspend fun recoverPassword(code: String, newPassword: String, newHint: String): Result<Unit> =
+        telegramRepository.recoverPassword(code, newPassword, newHint)
+
+    override suspend fun uploadProfilePhoto(localPath: String): Result<Unit> =
+        telegramRepository.uploadProfilePhotoFromPath(localPath)
 
     override suspend fun resetSession() {
         telegramRepository.resetSession()

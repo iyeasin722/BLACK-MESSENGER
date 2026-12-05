@@ -3,8 +3,7 @@ package com.example.upload
 import java.util.Locale
 
 enum class UploadPipeline(val label: String) {
-    TELEGRAM_TDLIB("Telegram TDLib Pipeline"),
-    BLACK_MULTIPART("BLACK Multipart Pipeline")
+    TELEGRAM_TDLIB("Telegram TDLib Pipeline")
 }
 
 enum class UploadState(val label: String) {
@@ -18,7 +17,7 @@ enum class UploadState(val label: String) {
 
 data class UploadTaskUi(
     val id: String,
-    val pipeline: UploadPipeline,
+    val pipeline: UploadPipeline = UploadPipeline.TELEGRAM_TDLIB,
     val targetChatId: String,
     val fileUri: String,
     val fileName: String,

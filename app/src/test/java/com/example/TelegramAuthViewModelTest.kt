@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.tdlib.CountryCodeCatalog
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramRepository
 import com.example.ui.auth.TelegramAuthViewModel
@@ -61,20 +62,18 @@ class TelegramAuthViewModelTest {
             driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
             driver.emitAuthState(AuthorizationStateWaitPhoneNumber())
 
-            vm.updateCountryCode("+880")
-            vm.updatePhone("1711-223344")
+            vm.selectCountry(CountryCodeCatalog.defaultCountry)
+            vm.updatePhone("01711-223344")
             vm.submitPhone()
             assertEquals("+8801711223344", driver.submittedPhone)
 
             driver.emitAuthState(
                 AuthorizationStateWaitCode(
-                    AuthenticationCodeInfo("+8801711223344", AuthenticationCodeTypeTelegramMessage(5), null, 120)
+                    AuthenticationCodeInfo("+8801711223344", AuthenticationCodeTypeTelegramMessage(5), null, 60)
                 )
             )
             assertTrue(vm.uiState.value.authState is TdLibAuthState.WaitCode)
-
-            vm.resendCode()
-            assertEquals(1, driver.resendCodeCount)
+            assertEquals(60, vm.uiState.value.resendCountdownSec)
 
             vm.updateOtp("54321")
             vm.submitOtp()

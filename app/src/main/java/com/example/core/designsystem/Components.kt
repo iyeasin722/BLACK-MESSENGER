@@ -27,12 +27,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,12 +52,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -58,16 +67,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
-import com.example.core.model.SystemMode
-import com.example.ui.theme.BlackMonogramSwatches
 import com.example.ui.theme.LocalBlackExtendedColors
+import com.example.ui.theme.TelegramAvatarGradientPairs
+import java.io.File
 import kotlin.math.abs
 
 /**
  * Custom geometric BLACK MESSENGER brand mark drawn directly via Canvas.
- * Original hexagonal monolith + cyan signal node — distinct from any existing messenger logo.
  */
 @Composable
 fun BlackMonolithMark(
@@ -98,7 +107,6 @@ fun BlackMonolithMark(
                 color = accent,
                 style = Stroke(width = w * 0.06f, join = StrokeJoin.Round)
             )
-            // Inner angular 'B' signal chevron
             val sigilPath = Path().apply {
                 moveTo(w * 0.36f, h * 0.28f)
                 lineTo(w * 0.36f, h * 0.72f)
@@ -130,7 +138,7 @@ fun SignalPulseDot(
 ) {
     val transition = rememberInfiniteTransition(label = "signal_pulse")
     val alpha by transition.animateFloat(
-        initialValue = if (isActive) 0.35f else 0.7f,
+        initialValue = if (isActive) 0.4f else 0.7f,
         targetValue = if (isActive) 1.0f else 0.7f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
@@ -147,13 +155,15 @@ fun SignalPulseDot(
 }
 
 /**
- * Original BLACK MESSENGER squircle monogram tile with corner engine indicator.
+ * Classic Telegram circular gradient avatar with optional local photo override.
  */
 @Composable
 fun BlackMonogramTile(
     name: String,
-    mode: SystemMode? = null,
-    sizeDp: Int = 50,
+    accentOverride: Color? = null,
+    sizeDp: Int = 52,
+    photoPath: String? = null,
+    isSecret: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -165,44 +175,59 @@ fun BlackMonogramTile(
         .joinToString("") { it.first().uppercaseChar().toString() }
         .ifBlank { "BM" }
 
-    val swatch = BlackMonogramSwatches[abs(clean.hashCode()) % BlackMonogramSwatches.size]
-    val engineAccent = when (mode) {
-        SystemMode.TELEGRAM -> ext.telegramAccent
-        SystemMode.BLACK -> ext.cyanAccent
-        null -> swatch
+    val pair = TelegramAvatarGradientPairs[abs(clean.hashCode()) % TelegramAvatarGradientPairs.size]
+    val brush = if (isSecret) {
+        Brush.verticalGradient(listOf(ext.success.copy(alpha = 0.85f), ext.success))
+    } else if (accentOverride != null && accentOverride != ext.cyanAccent) {
+        Brush.verticalGradient(listOf(accentOverride.copy(alpha = 0.85f), accentOverride))
+    } else {
+        Brush.verticalGradient(listOf(pair.first, pair.second))
     }
 
+    val localPhoto = photoPath?.let { File(it) }?.takeIf { it.exists() }
+
     Box(modifier = modifier.size(sizeDp.dp)) {
-        Surface(
-            modifier = Modifier.matchParentSize(),
-            shape = RoundedCornerShape(15.dp),
-            color = swatch.copy(alpha = if (ext.isDark) 0.18f else 0.14f),
-            border = BorderStroke(1.dp, engineAccent.copy(alpha = 0.50f))
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(CircleShape)
+                .background(brush),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            if (localPhoto != null) {
+                AsyncImage(
+                    model = localPhoto,
+                    contentDescription = clean,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+            } else {
                 Text(
                     text = initials,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (ext.isDark) Color.White else swatch,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = (sizeDp * 0.34f).sp
+                    fontSize = (sizeDp * 0.36f).sp
                 )
             }
         }
-        if (mode != null) {
+        if (isSecret) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(12.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(18.dp)
+                    .clip(CircleShape)
                     .background(ext.voidBackground)
                     .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(ext.success),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(engineAccent)
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = "Secret Chat",
+                    tint = Color.White,
+                    modifier = Modifier.size(10.dp)
                 )
             }
         }
@@ -218,44 +243,38 @@ fun InitialsAvatar(
 ) {
     BlackMonogramTile(
         name = name,
-        mode = null,
+        accentOverride = accent,
         sizeDp = sizeDp,
         modifier = modifier
     )
 }
 
 @Composable
-fun SystemModeBadge(
-    mode: SystemMode,
+fun ChatTypeBadge(
+    chatType: ChatType,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
-    val accent = if (mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
+    val accent = when (chatType) {
+        ChatType.SECRET -> ext.success
+        ChatType.BOT -> ext.telegramAccent
+        ChatType.CHANNEL -> ext.warning
+        ChatType.GROUP -> ext.cyanAccent
+        ChatType.PRIVATE -> ext.cyanAccent
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(6.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f))
+        color = accent.copy(alpha = 0.14f)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(accent)
-            )
-            Text(
-                text = if (mode == SystemMode.TELEGRAM) "TDLIB" else "BLACK",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
+        Text(
+            text = chatType.label,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -267,13 +286,12 @@ fun HonestStatusChip(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = accentColor.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(8.dp),
+        color = accentColor.copy(alpha = 0.12f)
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             style = MaterialTheme.typography.labelSmall,
             color = accentColor,
             fontWeight = FontWeight.Medium,
@@ -284,59 +302,44 @@ fun HonestStatusChip(
 }
 
 /**
- * Original BLACK Signal Card — replaces generic flat messenger rows with
- * architectural graphite blocks, left vertical engine strip, squircle monogram,
- * and monospace telemetry.
+ * Classic Telegram Android flat chat list row with circular avatar, two-line layout,
+ * right-aligned timestamp, unread badge, pin/mute indicators, and inset divider.
  */
 @Composable
 fun BlackSignalCard(
     chat: ChatSummary,
-    showEngineTag: Boolean = true,
+    showTypeTag: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
-    val engineAccent = if (chat.mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
+    val accent = if (chat.isSecret) ext.success else ext.cyanAccent
     val typeIcon = when (chat.chatType) {
         ChatType.GROUP -> Icons.Filled.Group
         ChatType.CHANNEL -> Icons.Filled.Campaign
+        ChatType.BOT -> Icons.Filled.SmartToy
+        ChatType.SECRET -> Icons.Filled.Lock
         ChatType.PRIVATE -> null
     }
 
-    Surface(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (chat.unreadCount > 0) engineAccent.copy(alpha = 0.42f) else ext.cardBorder
-        )
+            .background(ext.voidBackground)
+            .clickable { onClick() }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left vertical signal bar
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (chat.unreadCount > 0) engineAccent else engineAccent.copy(alpha = 0.30f))
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-
             BlackMonogramTile(
                 name = chat.title,
-                mode = chat.mode,
-                sizeDp = 50
+                sizeDp = 54,
+                isSecret = chat.isSecret
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(13.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -350,28 +353,44 @@ fun BlackSignalCard(
                         Icon(
                             imageVector = typeIcon,
                             contentDescription = chat.chatType.label,
-                            tint = engineAccent,
-                            modifier = Modifier.size(15.dp)
+                            tint = if (chat.isSecret) ext.success else ext.subtleText,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                     }
                     Text(
                         text = chat.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (showEngineTag) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        SystemModeBadge(mode = chat.mode)
+                    if (chat.isMuted) {
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Muted chat",
+                            tint = ext.subtleText.copy(alpha = 0.7f),
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                     Spacer(modifier = Modifier.weight(1f))
+                    if (chat.unreadCount == 0 && !chat.isSecret && chat.lastMessagePreview.startsWith("You:")) {
+                        Icon(
+                            imageVector = Icons.Filled.DoneAll,
+                            contentDescription = "Sent",
+                            tint = accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     Text(
                         text = chat.timestampLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (chat.unreadCount > 0) engineAccent else ext.subtleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (chat.unreadCount > 0 && !chat.isMuted) accent else ext.subtleText,
+                        fontSize = 12.sp,
                         maxLines = 1
                     )
                 }
@@ -382,45 +401,53 @@ fun BlackSignalCard(
                 ) {
                     Text(
                         text = chat.lastMessagePreview,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = ext.subtleText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (chat.isPreviewData) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        HonestStatusChip(label = "DEMO", accentColor = ext.warning)
-                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     if (chat.unreadCount > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .widthIn(min = 24.dp)
                                 .height(22.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(engineAccent)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (chat.isMuted) ext.subtleText.copy(alpha = 0.45f) else accent)
                                 .padding(horizontal = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = chat.unreadCount.toString(),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (ext.isDark) Color(0xFF05070A) else Color.White,
+                                color = if (ext.isDark && !chat.isMuted) Color(0xFF061018) else Color.White,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                         }
+                    } else if (chat.isPinned) {
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Pinned chat",
+                            tint = ext.subtleText.copy(alpha = 0.7f),
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 81.dp),
+            thickness = 0.6.dp,
+            color = ext.divider
+        )
     }
 }
 
 /**
- * Original BLACK Masthead Bar — replaces standard solid TopAppBars with a clean,
- * edge-inset Graphite header featuring the custom BLACK Monolith glyph or Back sigil.
+ * Clean Telegram-style Top App Bar supporting optional navigation drawer hamburger icon,
+ * back navigation, subtle syncing subtitle, and inline search bar.
  */
 @Composable
 fun BlackMastheadBar(
@@ -428,6 +455,8 @@ fun BlackMastheadBar(
     subtitle: String? = null,
     showBack: Boolean = false,
     onBack: (() -> Unit)? = null,
+    showMenu: Boolean = false,
+    onMenuClick: (() -> Unit)? = null,
     backTestTag: String = "masthead_back_btn",
     isSearchActive: Boolean = false,
     searchQuery: String = "",
@@ -440,16 +469,14 @@ fun BlackMastheadBar(
     val ext = LocalBlackExtendedColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = ext.voidBackground
+        color = ext.topBarSurface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isSearchActive && onCloseSearch != null) {
@@ -462,7 +489,7 @@ fun BlackMastheadBar(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Close search",
-                            tint = ext.cyanAccent
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 } else if (showBack && onBack != null) {
@@ -475,33 +502,42 @@ fun BlackMastheadBar(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = ext.cyanAccent
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                } else if (showMenu && onMenuClick != null) {
+                    IconButton(
+                        onClick = onMenuClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("masthead_drawer_menu_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = "Open navigation menu",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 } else {
-                    BlackMonolithMark(size = 34.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    BlackMonolithMark(size = 30.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
                 }
 
                 if (isSearchActive && onSearchQueryChange != null) {
-                    Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        color = ext.elevatedSurface,
-                        border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.45f))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             BasicTextField(
                                 value = searchQuery,
                                 onValueChange = onSearchQueryChange,
                                 singleLine = true,
                                 textStyle = TextStyle(
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 15.sp
+                                    fontSize = 16.sp
                                 ),
                                 cursorBrush = SolidColor(ext.cyanAccent),
                                 modifier = Modifier
@@ -512,7 +548,7 @@ fun BlackMastheadBar(
                                         Text(
                                             text = searchPlaceholder,
                                             color = ext.subtleText,
-                                            fontSize = 15.sp,
+                                            fontSize = 16.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -521,31 +557,39 @@ fun BlackMastheadBar(
                                 }
                             )
                             if (searchQuery.isNotEmpty()) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
-                                    tint = ext.subtleText,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { onSearchQueryChange("") }
-                                )
+                                IconButton(
+                                    onClick = { onSearchQueryChange("") },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Clear search",
+                                        tint = ext.subtleText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 } else {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp)
+                    ) {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (!subtitle.isNullOrBlank()) {
                             Text(
                                 text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = ext.cyanAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -560,6 +604,7 @@ fun BlackMastheadBar(
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
         }
     }
 }
@@ -582,8 +627,8 @@ fun IntegrationBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = accent.copy(alpha = if (ext.isDark) 0.09f else 0.08f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.34f))
+        color = accent.copy(alpha = if (ext.isDark) 0.10f else 0.08f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.30f))
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -628,8 +673,8 @@ fun SectionHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.titleSmall,
+                color = ext.cyanAccent,
                 fontWeight = FontWeight.Bold
             )
             if (subtitle != null) {

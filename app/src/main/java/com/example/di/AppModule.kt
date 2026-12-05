@@ -7,22 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import androidx.work.WorkManager
 import com.example.BuildConfig
-import com.example.call.repository.BlackCallBackendBridge
-import com.example.call.repository.CallHistoryStore
-import com.example.call.repository.DefaultBlackCallBackendBridge
-import com.example.call.repository.RoomCallHistoryStore
-import com.example.call.service.AndroidCallAudioController
-import com.example.call.service.AndroidCallServiceController
-import com.example.call.service.CallAudioGateway
-import com.example.call.service.CallServiceController
-import com.example.call.signaling.BlackCallSignalingClient
-import com.example.call.signaling.CallSignalingGateway
-import com.example.call.webrtc.AndroidWebRtcPeerManager
-import com.example.call.webrtc.RtcEngine
 import com.example.core.data.local.BlackMessengerDatabase
-import com.example.core.data.local.CallHistoryDao
-import com.example.core.data.local.ChatDao
-import com.example.core.data.local.ModerationDao
 import com.example.core.data.local.UploadDao
 import com.example.core.security.SecureTokenStore
 import com.example.core.security.TdLibEncryptionKeyProvider
@@ -48,8 +33,6 @@ import com.example.update.installer.AndroidPackageArchiveVerifier
 import com.example.update.installer.AndroidPackageInstallerSessionDriver
 import com.example.update.installer.PackageArchiveVerifier
 import com.example.update.installer.PackageInstallerSessionDriver
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -84,22 +67,7 @@ object AppModule {
         ).fallbackToDestructiveMigration(dropAllTables = true).build()
 
     @Provides
-    fun provideChatDao(db: BlackMessengerDatabase): ChatDao = db.chatDao()
-
-    @Provides
     fun provideUploadDao(db: BlackMessengerDatabase): UploadDao = db.uploadDao()
-
-    @Provides
-    fun provideModerationDao(db: BlackMessengerDatabase): ModerationDao = db.moderationDao()
-
-    @Provides
-    fun provideCallHistoryDao(db: BlackMessengerDatabase): CallHistoryDao = db.callHistoryDao()
-
-    @Provides
-    @Singleton
-    fun provideMoshi(): Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
 
     @Provides
     @Singleton
@@ -147,30 +115,6 @@ abstract class GatewayBindingsModule {
     @Binds
     @Singleton
     abstract fun bindTdLibEncryptionKeyProvider(impl: SecureTokenStore): TdLibEncryptionKeyProvider
-
-    @Binds
-    @Singleton
-    abstract fun bindCallSignalingGateway(impl: BlackCallSignalingClient): CallSignalingGateway
-
-    @Binds
-    @Singleton
-    abstract fun bindRtcEngine(impl: AndroidWebRtcPeerManager): RtcEngine
-
-    @Binds
-    @Singleton
-    abstract fun bindBlackCallBackendBridge(impl: DefaultBlackCallBackendBridge): BlackCallBackendBridge
-
-    @Binds
-    @Singleton
-    abstract fun bindCallHistoryStore(impl: RoomCallHistoryStore): CallHistoryStore
-
-    @Binds
-    @Singleton
-    abstract fun bindCallAudioGateway(impl: AndroidCallAudioController): CallAudioGateway
-
-    @Binds
-    @Singleton
-    abstract fun bindCallServiceController(impl: AndroidCallServiceController): CallServiceController
 
     @Binds
     @Singleton

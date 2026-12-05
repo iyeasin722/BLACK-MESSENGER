@@ -1,47 +1,50 @@
 package com.example
 
-import com.example.core.model.AttachmentKind
-import com.example.core.model.SystemMode
-import com.example.ui.chatdetail.ChatDetailViewModel
-import com.example.ui.chats.ChatListViewModel
-import com.example.ui.contacts.ContactsViewModel
-import com.example.ui.home.HomeViewModel
+import com.example.tdlib.CountryCodeCatalog
+import com.example.tdlib.TdLibAuthErrorKind
+import com.example.tdlib.TdLibCallCapabilityStatus
+import com.example.tdlib.parseTdLibAuthError
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Stage2ModelsUnitTest {
 
     @Test
-    fun `demo chats and contacts are explicitly marked as preview data and isolated per mode`() {
-        val homeDemos = HomeViewModel.demoRecentChats()
-        assertTrue(homeDemos.isNotEmpty())
-        assertTrue(homeDemos.all { it.isPreviewData })
+    fun `country code catalog defaults to Bangladesh and formats E164 phone numbers cleanly`() {
+        val bd = CountryCodeCatalog.defaultCountry
+        assertEquals("+880", bd.dialCode)
+        assertEquals("BD", bd.iso2)
 
-        val tgDemos = ChatListViewModel.sampleDemoChats(SystemMode.TELEGRAM)
-        val blkDemos = ChatListViewModel.sampleDemoChats(SystemMode.BLACK)
-        assertTrue(tgDemos.all { it.mode == SystemMode.TELEGRAM && it.isPreviewData })
-        assertTrue(blkDemos.all { it.mode == SystemMode.BLACK && it.isPreviewData })
-
-        val contactDemos = ContactsViewModel.sampleDemoContacts()
-        assertTrue(contactDemos.all { it.isPreviewData && !it.isDeviceContact })
+        assertEquals("+8801712345678", CountryCodeCatalog.validateAndFormatE164(bd, "01712-345678").getOrThrow())
+        assertEquals("+8801712345678", CountryCodeCatalog.validateAndFormatE164(bd, "+8801712345678").getOrThrow())
+        assertTrue(CountryCodeCatalog.validateAndFormatE164(bd, "1234").isFailure)
+        assertTrue(CountryCodeCatalog.validateAndFormatE164(bd, "").isFailure)
     }
 
     @Test
-    fun `demo chat detail thread includes image video voice audio and document previews`() {
-        val messages = ChatDetailViewModel.buildDemoMessages(SystemMode.BLACK, "demo_blk_1")
-        val kinds = messages.mapNotNull { it.attachmentKind }.toSet()
-        assertEquals(
-            setOf(
-                AttachmentKind.IMAGE,
-                AttachmentKind.VIDEO,
-                AttachmentKind.VOICE,
-                AttachmentKind.DOCUMENT,
-                AttachmentKind.AUDIO
-            ),
-            kinds
-        )
-        assertTrue(messages.any { it.replyToSender != null && it.replyToSnippet != null })
-        assertTrue(messages.all { it.isPreviewData })
+    fun `tdlib auth error parser maps rate limit, invalid code, invalid password, and network errors`() {
+        val flood = parseTdLibAuthError("Too Many Requests: retry after 45")
+        assertEquals(TdLibAuthErrorKind.RATE_LIMIT, flood.kind)
+        assertEquals(45, flood.retryAfterSeconds)
+
+        val invalidCode = parseTdLibAuthError("400: PHONE_CODE_INVALID")
+        assertEquals(TdLibAuthErrorKind.INVALID_CODE, invalidCode.kind)
+
+        val invalidPass = parseTdLibAuthError("400: PASSWORD_HASH_INVALID")
+        assertEquals(TdLibAuthErrorKind.INVALID_PASSWORD, invalidPass.kind)
+
+        val network = parseTdLibAuthError("Network connection timeout")
+        assertEquals(TdLibAuthErrorKind.NETWORK, network.kind)
+    }
+
+    @Test
+    fun `call capability status honestly reports missing native libtgcalls`() {
+        val status = TdLibCallCapabilityStatus()
+        assertFalse(status.isSupported)
+        assertFalse(status.hasNativeVoipEngine)
+        assertTrue(status.hasSignalingDtos)
+        assertTrue(status.technicalBlocker.contains("libtgcalls"))
     }
 }

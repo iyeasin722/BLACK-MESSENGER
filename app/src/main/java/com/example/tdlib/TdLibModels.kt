@@ -6,7 +6,7 @@ import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ContactProfile
 import com.example.core.model.MessageDeliveryStatus
-import com.example.core.model.SystemMode
+import com.example.core.model.MessageReactionUi
 import com.example.upload.UploadPipeline
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
@@ -56,7 +56,9 @@ sealed interface TdLibAuthState {
         val userDisplayName: String,
         val phoneMasked: String,
         val userId: Long = 0L,
-        val username: String? = null
+        val username: String? = null,
+        val profilePhotoPath: String? = null,
+        val bio: String = ""
     ) : TdLibAuthState
 
     data object LoggingOut : TdLibAuthState
@@ -65,16 +67,95 @@ sealed interface TdLibAuthState {
     data class Error(val message: String) : TdLibAuthState
 }
 
+enum class TdLibAuthErrorKind {
+    INVALID_PHONE,
+    INVALID_CODE,
+    EXPIRED_CODE,
+    INVALID_PASSWORD,
+    RATE_LIMIT,
+    NETWORK,
+    CREDENTIALS,
+    UNKNOWN
+}
+
+data class TdLibAuthError(
+    val kind: TdLibAuthErrorKind,
+    val userMessage: String,
+    val retryAfterSeconds: Int = 0
+)
+
+fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
+    val msg = rawMessage?.trim().orEmpty()
+    val upper = msg.uppercase(Locale.US)
+    val floodSeconds = Regex("""FLOOD_WAIT_(\d+)""").find(upper)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        ?: Regex("""RETRY AFTER (\d+)""").find(upper)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        ?: 0
+
+    return when {
+        floodSeconds > 0 || upper.contains("FLOOD_WAIT") || upper.contains("TOO MANY REQUESTS") -> {
+            val waitText = if (floodSeconds > 0) {
+                "Too many Telegram attempts. Please wait ${formatWaitSeconds(floodSeconds)} before trying again."
+            } else {
+                "Too many Telegram attempts. Please wait a moment before trying again."
+            }
+            TdLibAuthError(TdLibAuthErrorKind.RATE_LIMIT, waitText, floodSeconds)
+        }
+        upper.contains("PHONE_NUMBER_INVALID") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_PHONE,
+            "Telegram rejected this phone number. Check your country code and subscriber digits."
+        )
+        upper.contains("PHONE_NUMBER_BANNED") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_PHONE,
+            "This phone number is restricted by Telegram and cannot be used to sign in."
+        )
+        upper.contains("PHONE_CODE_EXPIRED") -> TdLibAuthError(
+            TdLibAuthErrorKind.EXPIRED_CODE,
+            "That verification code has expired. Tap Resend Code to request a fresh code."
+        )
+        upper.contains("PHONE_CODE_INVALID") || upper.contains("PHONE_CODE_EMPTY") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_CODE,
+            "Incorrect Telegram verification code. Check the digits and try again."
+        )
+        upper.contains("PASSWORD_HASH_INVALID") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_PASSWORD,
+            "Incorrect two-step verification password. Check your password or hint and try again."
+        )
+        upper.contains("RECOVERY_CODE_INVALID") || upper.contains("CODE_INVALID") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_CODE,
+            "Invalid password recovery code. Check the code sent to your recovery email."
+        )
+        upper.contains("NETWORK") || upper.contains("TIMEOUT") || upper.contains("CONNECT") || upper.contains("UNREACHABLE") -> TdLibAuthError(
+            TdLibAuthErrorKind.NETWORK,
+            "Unable to reach Telegram servers. Check your internet connection and try again."
+        )
+        upper.contains("API_ID") || upper.contains("API_HASH") -> TdLibAuthError(
+            TdLibAuthErrorKind.CREDENTIALS,
+            msg.ifBlank { "Telegram App API credentials are missing or invalid." }
+        )
+        else -> TdLibAuthError(
+            TdLibAuthErrorKind.UNKNOWN,
+            msg.ifBlank { "Telegram authentication request failed. Please try again." }
+        )
+    }
+}
+
+private fun formatWaitSeconds(totalSeconds: Int): String {
+    if (totalSeconds < 60) return "${totalSeconds}s"
+    val mins = totalSeconds / 60
+    val secs = totalSeconds % 60
+    return if (secs == 0) "${mins}m" else "${mins}m ${secs}s"
+}
+
 data class TdLibConfig(
     val apiId: Int,
     val apiHashConfigured: Boolean,
     val databaseDirectory: String,
     val filesDirectory: String,
     val useMessageDatabase: Boolean = true,
-    val useSecretChats: Boolean = false,
+    val useSecretChats: Boolean = true,
     val systemLanguageCode: String = "en",
     val deviceModel: String = android.os.Build.MODEL ?: "Android",
-    val applicationVersion: String = "1.0.0-stage3"
+    val applicationVersion: String = "1.0.1"
 )
 
 data class TdLibEnvironmentReport(
@@ -88,7 +169,7 @@ data class TdLibEnvironmentReport(
 
 data class TdLibCallCapabilityStatus(
     val isSupported: Boolean = false,
-    val statusLabel: String = "Pending (Blocked by missing libtgcalls)",
+    val statusLabel: String = "Blocked by missing native libtgcalls",
     val tdlibVersion: String = "1.8.70",
     val artifactCoordinates: String = "dev.g000sha256:tdl-coroutines:18.0.0",
     val hasSignalingDtos: Boolean = true,
@@ -97,7 +178,7 @@ data class TdLibCallCapabilityStatus(
         "TDLib 1.8.70 (libtdjsonjava.so) exposes MTProto call signaling DTOs (Call, CallServer, CallState) " +
             "but requires Telegram's C++ tgcalls / libtgvoip media engine to encrypt and transport VoIP audio/video. " +
             "Because dev.g000sha256:tdl-coroutines:18.0.0 bundles only libtdjsonjava.so without libtgcalls, " +
-            "Telegram calling remains disabled and is never routed through BLACK Mode."
+            "voice and video calling remains honestly disabled rather than mocked."
 )
 
 enum class TdLibTransferDirection {
@@ -132,12 +213,20 @@ data class TdLibChat(
     val lastReadInboxMessageId: Long = 0L,
     val lastReadOutboxMessageId: Long = 0L,
     val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isMuted: Boolean = false,
+    val isSecret: Boolean = false,
+    val isBot: Boolean = false,
+    val secretChatId: Int? = null,
+    val basicGroupId: Long? = null,
+    val supergroupId: Long? = null,
+    val isChannel: Boolean = false,
+    val canPostMessages: Boolean = true,
     val order: Long = 0L,
     val privateUserId: Long? = null
 ) {
     fun toChatSummary(): ChatSummary = ChatSummary(
         id = id.toString(),
-        mode = SystemMode.TELEGRAM,
         title = title.ifBlank { "Telegram Chat #$id" },
         handleOrSubtitle = subtitle,
         chatType = chatType,
@@ -145,6 +234,10 @@ data class TdLibChat(
         timestampLabel = formatUnixTimestamp(lastMessageDateSec),
         unreadCount = unreadCount,
         isPinned = isPinned,
+        isArchived = isArchived,
+        isMuted = isMuted,
+        isSecret = isSecret,
+        isBot = isBot,
         isPreviewData = false
     )
 }
@@ -162,6 +255,9 @@ data class TdLibMessage(
     val isOutgoing: Boolean,
     val text: String,
     val dateSec: Int,
+    val editDateSec: Int = 0,
+    val isPinned: Boolean = false,
+    val reactions: List<MessageReactionUi> = emptyList(),
     val sendState: TdLibMessageSendState = TdLibMessageSendState.SENT,
     val sendError: String? = null,
     val isReadByPeer: Boolean = false,
@@ -187,7 +283,6 @@ data class TdLibMessage(
         return ChatMessage(
             id = id.toString(),
             chatId = chatId.toString(),
-            mode = SystemMode.TELEGRAM,
             senderName = senderName,
             isOutgoing = isOutgoing,
             text = if (sendError != null) "$text\n[Send failed: $sendError]" else text,
@@ -200,6 +295,9 @@ data class TdLibMessage(
             timestampLabel = formatUnixTimestamp(dateSec),
             deliveryStatus = status,
             isPreviewData = false,
+            isEdited = editDateSec > 0,
+            isPinned = isPinned,
+            reactions = reactions,
             numericId = id,
             tdFileId = media?.fileId,
             localFilePath = media?.localPath,
@@ -217,17 +315,19 @@ data class TdLibContact(
     val displayName: String,
     val username: String?,
     val phoneNumber: String,
-    val statusLabel: String
+    val statusLabel: String,
+    val isBot: Boolean = false,
+    val isBlocked: Boolean = false
 ) {
     fun toContactProfile(): ContactProfile = ContactProfile(
         id = userId.toString(),
-        mode = SystemMode.TELEGRAM,
         displayName = displayName,
         usernameOrPhone = username?.let { "@$it" }
             ?: phoneNumber.takeIf { it.isNotBlank() }?.let { "+$it" }
             ?: "Telegram User #$userId",
         statusNote = statusLabel,
-        isBlocked = false,
+        isBlocked = isBlocked,
+        isBot = isBot,
         isPreviewData = false,
         isDeviceContact = false
     )
@@ -279,6 +379,93 @@ data class TdLibFileTransfer(
     }
 }
 
+enum class TdLibAdminAction {
+    PROMOTE_ADMIN,
+    DEMOTE_MEMBER,
+    RESTRICT_MEDIA,
+    BAN_USER
+}
+
+data class TdLibChatMemberUi(
+    val userId: Long,
+    val displayName: String,
+    val username: String?,
+    val roleLabel: String,
+    val isCreator: Boolean = false,
+    val isAdmin: Boolean = false,
+    val isRestricted: Boolean = false,
+    val isBanned: Boolean = false
+)
+
+data class TdLibChatGroupInfo(
+    val chatId: Long,
+    val title: String,
+    val description: String,
+    val memberCount: Int,
+    val isChannel: Boolean,
+    val isSupergroup: Boolean,
+    val isAdminOrCreator: Boolean,
+    val canChangeInfo: Boolean,
+    val canDeleteMessages: Boolean,
+    val canRestrictMembers: Boolean,
+    val canPromoteMembers: Boolean,
+    val canPinMessages: Boolean,
+    val canPostMessages: Boolean,
+    val inviteLink: String?,
+    val members: List<TdLibChatMemberUi>
+)
+
+data class TdLibActiveSessionUi(
+    val id: Long,
+    val deviceModel: String,
+    val platform: String,
+    val systemVersion: String,
+    val applicationName: String,
+    val applicationVersion: String,
+    val ipAddress: String,
+    val location: String,
+    val isCurrent: Boolean,
+    val lastActiveLabel: String
+)
+
+enum class TdLibPrivacyKey(val label: String, val description: String) {
+    PHONE_NUMBER("Phone Number", "Who can see your Telegram phone number"),
+    LAST_SEEN("Last Seen & Online", "Who can see your last seen timestamp"),
+    PROFILE_PHOTO("Profile Photos", "Who can view your profile photo"),
+    CHAT_INVITES("Groups & Channels", "Who can add you to groups or channels"),
+    FORWARD_LINKS("Forwarded Messages", "Who can link your account when forwarding")
+}
+
+enum class TdLibPrivacyRuleLevel(val label: String) {
+    EVERYBODY("Everybody"),
+    MY_CONTACTS("My Contacts"),
+    NOBODY("Nobody")
+}
+
+data class TdLibStorageStatsUi(
+    val filesSizeBytes: Long,
+    val fileCount: Int,
+    val databaseSizeBytes: Long,
+    val logSizeBytes: Long
+) {
+    val totalBytes: Long
+        get() = filesSizeBytes + databaseSizeBytes + logSizeBytes
+}
+
+enum class TdLibNotificationScope(val label: String) {
+    PRIVATE_CHATS("Private Chats"),
+    GROUP_CHATS("Group Chats"),
+    CHANNEL_CHATS("Channels")
+}
+
+data class TdLibScopeNotificationConfig(
+    val scope: TdLibNotificationScope,
+    val isMuted: Boolean,
+    val showPreview: Boolean,
+    val disablePinned: Boolean,
+    val disableMentions: Boolean
+)
+
 fun maskPhoneNumber(rawPhone: String): String {
     val cleaned = rawPhone.trim()
     if (cleaned.length <= 4) return cleaned
@@ -294,4 +481,17 @@ internal fun formatUnixTimestamp(epochSec: Int): String {
     val diffHours = (now - millis) / (1000L * 60L * 60L)
     val pattern = if (diffHours in 0..20) "HH:mm" else "MMM d"
     return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
+}
+
+fun formatByteSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(Locale.US, "%.2f GB", gb)
+        mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
+        kb >= 1.0 -> String.format(Locale.US, "%.1f KB", kb)
+        else -> "$bytes B"
+    }
 }

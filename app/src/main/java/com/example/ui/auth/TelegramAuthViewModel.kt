@@ -1,12 +1,19 @@
 package com.example.ui.auth
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.tdlib.CountryCodeCatalog
+import com.example.tdlib.CountryDialEntry
+import com.example.tdlib.TdLibAuthError
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentReport
 import com.example.tdlib.TelegramRepository
+import com.example.tdlib.parseTdLibAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,24 +26,25 @@ data class TelegramAuthUiState(
     val authState: TdLibAuthState = TdLibAuthState.Uninitialized,
     val connectionState: TdLibConnectionState = TdLibConnectionState.UNKNOWN,
     val environment: TdLibEnvironmentReport? = null,
-    val countryCodeInput: String = "+880",
+    val selectedCountry: CountryDialEntry = CountryCodeCatalog.defaultCountry,
     val phoneInput: String = "",
     val otpInput: String = "",
+    val resendCountdownSec: Int = 0,
     val firstNameInput: String = "",
     val lastNameInput: String = "",
     val passwordInput: String = "",
+    val isRecoveryMode: Boolean = false,
+    val recoveryEmailPattern: String? = null,
+    val recoveryCodeInput: String = "",
+    val newRecoveryPasswordInput: String = "",
+    val newRecoveryHintInput: String = "",
     val isSubmitting: Boolean = false,
-    val feedbackMessage: String? = null
+    val feedbackMessage: String? = null,
+    val lastAuthError: TdLibAuthError? = null
 ) {
-    fun buildE164Phone(): String {
-        val rawPhone = phoneInput.trim().replace(Regex("[\\s()-]"), "")
-        if (rawPhone.startsWith("+")) return rawPhone
-        val cc = countryCodeInput.trim().let {
-            if (it.startsWith("+")) it else "+$it"
-        }.replace(Regex("[^+0-9]"), "")
-        val digits = rawPhone.replace(Regex("[^0-9]"), "")
-        return "$cc$digits"
-    }
+    val formattedPreviewE164: String
+        get() = CountryCodeCatalog.validateAndFormatE164(selectedCountry, phoneInput)
+            .getOrElse { "${selectedCountry.dialCode}${phoneInput.trim()}" }
 }
 
 @HiltViewModel
@@ -44,40 +52,63 @@ class TelegramAuthViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository
 ) : ViewModel() {
 
-    private val countryCodeInput = MutableStateFlow("+880")
+    private val selectedCountry = MutableStateFlow(CountryCodeCatalog.defaultCountry)
     private val phoneInput = MutableStateFlow("")
     private val otpInput = MutableStateFlow("")
+    private val resendCountdown = MutableStateFlow(0)
     private val firstNameInput = MutableStateFlow("")
     private val lastNameInput = MutableStateFlow("")
     private val passwordInput = MutableStateFlow("")
+    private val isRecoveryMode = MutableStateFlow(false)
+    private val recoveryPattern = MutableStateFlow<String?>(null)
+    private val recoveryCodeInput = MutableStateFlow("")
+    private val newRecoveryPasswordInput = MutableStateFlow("")
+    private val newRecoveryHintInput = MutableStateFlow("")
     private val isSubmitting = MutableStateFlow(false)
     private val feedback = MutableStateFlow<String?>(null)
+    private val lastAuthError = MutableStateFlow<TdLibAuthError?>(null)
+
+    private var countdownJob: Job? = null
 
     val uiState: StateFlow<TelegramAuthUiState> = combine<Any?, TelegramAuthUiState>(
         telegramRepository.authState,
         telegramRepository.connectionState,
         telegramRepository.environmentReport,
-        countryCodeInput,
+        selectedCountry,
         phoneInput,
         otpInput,
+        resendCountdown,
         firstNameInput,
         lastNameInput,
         passwordInput,
+        isRecoveryMode,
+        recoveryPattern,
+        recoveryCodeInput,
+        newRecoveryPasswordInput,
+        newRecoveryHintInput,
         isSubmitting,
-        feedback
+        feedback,
+        lastAuthError
     ) { values ->
         TelegramAuthUiState(
             authState = values[0] as TdLibAuthState,
             connectionState = values[1] as TdLibConnectionState,
             environment = values[2] as TdLibEnvironmentReport,
-            countryCodeInput = values[3] as String,
+            selectedCountry = values[3] as CountryDialEntry,
             phoneInput = values[4] as String,
             otpInput = values[5] as String,
-            firstNameInput = values[6] as String,
-            lastNameInput = values[7] as String,
-            passwordInput = values[8] as String,
-            isSubmitting = values[9] as Boolean,
-            feedbackMessage = values[10] as String?
+            resendCountdownSec = values[6] as Int,
+            firstNameInput = values[7] as String,
+            lastNameInput = values[8] as String,
+            passwordInput = values[9] as String,
+            isRecoveryMode = values[10] as Boolean,
+            recoveryEmailPattern = values[11] as String?,
+            recoveryCodeInput = values[12] as String,
+            newRecoveryPasswordInput = values[13] as String,
+            newRecoveryHintInput = values[14] as String,
+            isSubmitting = values[15] as Boolean,
+            feedbackMessage = values[16] as String?,
+            lastAuthError = values[17] as TdLibAuthError?
         )
     }.stateIn(
         scope = viewModelScope,
@@ -87,18 +118,38 @@ class TelegramAuthViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { telegramRepository.initializeClient() }
+        viewModelScope.launch {
+            telegramRepository.authState.collect { st ->
+                if (st is TdLibAuthState.WaitCode) {
+                    val timeout = if (st.timeoutSec > 0) st.timeoutSec else 60
+                    startResendCountdown(timeout)
+                } else {
+                    countdownJob?.cancel()
+                    resendCountdown.value = 0
+                }
+                if (st !is TdLibAuthState.WaitPassword) {
+                    isRecoveryMode.value = false
+                }
+            }
+        }
     }
 
-    fun updateCountryCode(value: String) {
-        countryCodeInput.value = value
+    fun selectCountry(entry: CountryDialEntry) {
+        selectedCountry.value = entry
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     fun updatePhone(value: String) {
         phoneInput.value = value
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     fun updateOtp(value: String) {
-        otpInput.value = value
+        otpInput.value = value.filter { it.isDigit() }.take(8)
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     fun updateFirstName(value: String) {
@@ -111,23 +162,48 @@ class TelegramAuthViewModel @Inject constructor(
 
     fun updatePassword(value: String) {
         passwordInput.value = value
+        feedback.value = null
+        lastAuthError.value = null
+    }
+
+    fun updateRecoveryCode(value: String) {
+        recoveryCodeInput.value = value.trim()
+    }
+
+    fun updateNewRecoveryPassword(value: String) {
+        newRecoveryPasswordInput.value = value
+    }
+
+    fun updateNewRecoveryHint(value: String) {
+        newRecoveryHintInput.value = value
+    }
+
+    fun exitRecoveryMode() {
+        isRecoveryMode.value = false
+        feedback.value = null
     }
 
     fun recheckEnvironment() {
         viewModelScope.launch {
             feedback.value = null
+            lastAuthError.value = null
             telegramRepository.initializeClient(forceRestart = true)
         }
     }
 
     fun submitPhone() {
-        val e164 = uiState.value.buildE164Phone()
+        val formattedResult = CountryCodeCatalog.validateAndFormatE164(selectedCountry.value, phoneInput.value)
+        val e164 = formattedResult.getOrElse { err ->
+            feedback.value = err.message
+            return
+        }
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.submitPhoneNumber(e164)
             isSubmitting.value = false
-            res.onFailure { feedback.value = it.message }
+            res.onFailure { applyError(it) }
         }
     }
 
@@ -135,23 +211,26 @@ class TelegramAuthViewModel @Inject constructor(
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.submitAuthenticationCode(otpInput.value)
             isSubmitting.value = false
             res.onSuccess { otpInput.value = "" }
-                .onFailure { feedback.value = it.message }
+                .onFailure { applyError(it) }
         }
     }
 
     fun resendCode() {
+        if (resendCountdown.value > 0) return
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.resendAuthenticationCode()
             isSubmitting.value = false
-            feedback.value = res.fold(
-                onSuccess = { "Requested a new Telegram verification code." },
-                onFailure = { it.message }
-            )
+            res.onSuccess {
+                feedback.value = "Requested a new Telegram verification code."
+                startResendCountdown(60)
+            }.onFailure { applyError(it) }
         }
     }
 
@@ -159,9 +238,23 @@ class TelegramAuthViewModel @Inject constructor(
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.registerUser(firstNameInput.value, lastNameInput.value)
             isSubmitting.value = false
-            res.onFailure { feedback.value = it.message }
+            res.onFailure { applyError(it) }
+        }
+    }
+
+    fun uploadRegistrationProfilePhoto(uri: Uri) {
+        viewModelScope.launch {
+            isSubmitting.value = true
+            feedback.value = null
+            val res = telegramRepository.uploadProfilePhotoFromUri(uri)
+            isSubmitting.value = false
+            feedback.value = res.fold(
+                onSuccess = { "Profile photo uploaded to Telegram." },
+                onFailure = { parseTdLibAuthError(it.message).userMessage }
+            )
         }
     }
 
@@ -169,10 +262,55 @@ class TelegramAuthViewModel @Inject constructor(
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.submitTwoFactorPassword(passwordInput.value)
             isSubmitting.value = false
             res.onSuccess { passwordInput.value = "" }
-                .onFailure { feedback.value = it.message }
+                .onFailure { applyError(it) }
+        }
+    }
+
+    fun startPasswordRecovery() {
+        viewModelScope.launch {
+            isSubmitting.value = true
+            feedback.value = null
+            val res = telegramRepository.requestPasswordRecovery()
+            isSubmitting.value = false
+            res.onSuccess { pattern ->
+                recoveryPattern.value = pattern
+                isRecoveryMode.value = true
+                feedback.value = "Recovery code sent to ${pattern.ifBlank { "your recovery email" }}."
+            }.onFailure { applyError(it) }
+        }
+    }
+
+    fun submitPasswordRecovery() {
+        val code = recoveryCodeInput.value.trim()
+        if (code.isEmpty()) {
+            feedback.value = "Enter the recovery code from your email."
+            return
+        }
+        viewModelScope.launch {
+            isSubmitting.value = true
+            feedback.value = null
+            val checkRes = telegramRepository.checkPasswordRecoveryCode(code)
+            if (checkRes.isFailure) {
+                isSubmitting.value = false
+                applyError(checkRes.exceptionOrNull())
+                return@launch
+            }
+            val resetRes = telegramRepository.recoverPassword(
+                code = code,
+                newPassword = newRecoveryPasswordInput.value,
+                newHint = newRecoveryHintInput.value
+            )
+            isSubmitting.value = false
+            resetRes.onSuccess {
+                isRecoveryMode.value = false
+                recoveryCodeInput.value = ""
+                newRecoveryPasswordInput.value = ""
+                newRecoveryHintInput.value = ""
+            }.onFailure { applyError(it) }
         }
     }
 
@@ -180,11 +318,33 @@ class TelegramAuthViewModel @Inject constructor(
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
+            lastAuthError.value = null
             val res = telegramRepository.logOut()
             isSubmitting.value = false
             otpInput.value = ""
             passwordInput.value = ""
-            res.onFailure { feedback.value = it.message }
+            res.onFailure { applyError(it) }
+        }
+    }
+
+    private fun startResendCountdown(seconds: Int) {
+        countdownJob?.cancel()
+        resendCountdown.value = seconds.coerceAtLeast(0)
+        if (seconds <= 0) return
+        countdownJob = viewModelScope.launch {
+            while (resendCountdown.value > 0) {
+                delay(1000L)
+                resendCountdown.value = (resendCountdown.value - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
+    private fun applyError(t: Throwable?) {
+        val parsed = parseTdLibAuthError(t?.message)
+        lastAuthError.value = parsed
+        feedback.value = parsed.userMessage
+        if (parsed.retryAfterSeconds > 0) {
+            startResendCountdown(parsed.retryAfterSeconds)
         }
     }
 }

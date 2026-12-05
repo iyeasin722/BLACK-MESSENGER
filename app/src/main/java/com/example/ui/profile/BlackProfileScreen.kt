@@ -1,6 +1,8 @@
 package com.example.ui.profile
 
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,31 +15,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -63,22 +70,27 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
-import com.example.core.designsystem.HonestStatusChip
-import com.example.core.designsystem.SectionHeader
+import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ThemePreference
 import com.example.ui.settings.SettingsUiState
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
+import java.io.File
 
 @Composable
 fun BlackProfileScreen(
+    onBack: () -> Unit = {},
     onOpenSettings: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
+    onOpenPrivacySecurity: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenNotifications: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenCalls: () -> Unit,
     onOpenArchitecture: () -> Unit,
@@ -87,15 +99,31 @@ fun BlackProfileScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadProfilePhoto(uri)
+        }
+    }
+
     BlackProfileContent(
         state = state,
+        onBack = onBack,
         onToggleLightDark = { isDark ->
             viewModel.setThemePreference(if (isDark) ThemePreference.LIGHT else ThemePreference.DARK)
         },
+        onPickAvatarPhoto = {
+            avatarPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        },
         onUpdateProfile = viewModel::updateProfile,
         onOpenSettings = onOpenSettings,
-        onOpenBlackAuth = onOpenBlackAuth,
         onOpenTelegramAuth = onOpenTelegramAuth,
+        onOpenPrivacySecurity = onOpenPrivacySecurity,
+        onOpenStorage = onOpenStorage,
+        onOpenNotifications = onOpenNotifications,
         onOpenUploadManager = onOpenUploadManager,
         onOpenCalls = onOpenCalls,
         onOpenArchitecture = onOpenArchitecture,
@@ -106,11 +134,15 @@ fun BlackProfileScreen(
 @Composable
 fun BlackProfileContent(
     state: SettingsUiState,
+    onBack: () -> Unit = {},
     onToggleLightDark: (Boolean) -> Unit,
-    onUpdateProfile: (String, String) -> Unit,
+    onPickAvatarPhoto: () -> Unit,
+    onUpdateProfile: (String, String, String) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
+    onOpenPrivacySecurity: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenNotifications: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenCalls: () -> Unit,
     onOpenArchitecture: () -> Unit,
@@ -123,9 +155,23 @@ fun BlackProfileContent(
         containerColor = ext.voidBackground,
         topBar = {
             BlackMastheadBar(
-                title = "BLACK PROFILE",
-                subtitle = "PERSONAL IDENTITY & ENGINES",
+                title = "Profile",
+                showBack = true,
+                onBack = onBack,
+                backTestTag = "profile_back_btn",
                 actions = {
+                    IconButton(
+                        onClick = { showEditDialog = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("profile_edit_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit Profile",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(
                         onClick = { onToggleLightDark(ext.isDark) },
                         modifier = Modifier
@@ -135,7 +181,7 @@ fun BlackProfileContent(
                         Icon(
                             imageVector = if (ext.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
                             contentDescription = if (ext.isDark) "Switch to light mode" else "Switch to dark mode",
-                            tint = ext.cyanAccent
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(
@@ -146,7 +192,7 @@ fun BlackProfileContent(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Settings,
-                            contentDescription = "Open BLACK Settings",
+                            contentDescription = "Open Settings",
                             tint = ext.cyanAccent
                         )
                     }
@@ -165,189 +211,278 @@ fun BlackProfileContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
-                // Hero Identity Card
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.extraLarge,
-                        color = ext.cardSurface,
-                        border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.35f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_avatar_yeasin),
-                                    contentDescription = state.profile.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .border(1.5.dp, ext.cyanAccent, RoundedCornerShape(22.dp))
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = state.profile.displayName,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = state.blackUsername?.let { "@$it · BLACK Node" }
-                                            ?: "Local Identity · Powered by Yeasin XYZ",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = ext.cyanAccent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    HonestStatusChip(
-                                        label = if (state.isKeystoreReady) "KEYSTORE AES-256-GCM READY" else "LOCAL VAULT",
-                                        accentColor = if (state.isKeystoreReady) ext.success else ext.warning
-                                    )
-                                }
-                            }
-
-                            Text(
-                                text = state.profile.bio,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = ext.subtleText
+                if (state.statusMessage != null) {
+                    item {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Profile",
+                                body = state.statusMessage,
+                                tone = BannerTone.INFO
                             )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { showEditDialog = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("profile_edit_btn"),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ext.cyanAccent,
-                                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                                    )
-                                ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Edit Identity")
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenSettings,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, ext.cardBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("profile_open_settings_btn")
-                                ) {
-                                    Icon(Icons.Filled.Settings, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("BLACK Settings", color = MaterialTheme.colorScheme.onSurface)
-                                }
-                            }
                         }
                     }
                 }
 
+                // Classic Telegram Profile Header
                 item {
-                    SectionHeader(
-                        title = "Independent Engine Accounts",
-                        subtitle = "Isolated tokens, transports & local databases"
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ext.topBarSurface)
+                            .padding(horizontal = 18.dp, vertical = 18.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(76.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, ext.cyanAccent.copy(alpha = 0.6f), CircleShape)
+                                        .testTag("profile_avatar_picker_btn")
+                                        .clickable(enabled = !state.isUpdatingProfile) { onPickAvatarPhoto() }
+                                ) {
+                                    val avatarFile = state.telegramPhotoPath?.let { File(it) }?.takeIf { it.exists() }
+                                    if (avatarFile != null) {
+                                        AsyncImage(
+                                            model = avatarFile,
+                                            contentDescription = state.telegramDisplayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.img_avatar_yeasin),
+                                            contentDescription = state.telegramDisplayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(26.dp)
+                                        .clickable(enabled = !state.isUpdatingProfile) { onPickAvatarPhoto() },
+                                    shape = CircleShape,
+                                    color = ext.cyanAccent,
+                                    shadowElevation = 2.dp
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (state.isUpdatingProfile) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 2.dp,
+                                                color = if (ext.isDark) Color(0xFF061018) else Color.White
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.CameraAlt,
+                                                contentDescription = "Update profile photo",
+                                                tint = if (ext.isDark) Color(0xFF061018) else Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = state.telegramDisplayName,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (state.tdLibConnected) "online" else "not signed in",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (state.tdLibConnected) ext.cyanAccent else ext.subtleText
+                                )
+                            }
+                        }
+                    }
+                    SectionSeparatorBand()
                 }
 
+                // Classic Telegram Info Section
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ext.voidBackground)
                     ) {
-                        EngineAccountCard(
-                            engineTitle = "BLACK SERVER",
-                            accountLine = state.blackUsername?.let { "@$it" } ?: "Not signed in",
-                            detailLine = state.blackBaseUrl,
-                            icon = Icons.Filled.Hub,
-                            accent = ext.cyanAccent,
-                            isConnected = state.blackUsername != null,
-                            onClick = onOpenBlackAuth,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("profile_black_auth_card")
+                        Text(
+                            text = "Info",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ext.cyanAccent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
                         )
-                        EngineAccountCard(
-                            engineTitle = "TELEGRAM TDLIB",
-                            accountLine = if (state.tdLibConnected) "MTProto Active" else "Auth Required",
-                            detailLine = state.tdLibSummary,
-                            icon = Icons.AutoMirrored.Filled.Send,
-                            accent = ext.telegramAccent,
-                            isConnected = state.tdLibConnected,
-                            onClick = onOpenTelegramAuth,
+                        ProfileInfoRow(
+                            primary = state.telegramPhoneMasked?.takeIf { it.isNotBlank() } ?: "Phone hidden",
+                            label = "Mobile"
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
+                        ProfileInfoRow(
+                            primary = state.telegramUsername?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Not set",
+                            label = "Username"
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
+                        ProfileInfoRow(
+                            primary = state.telegramBio.ifBlank { "Your App. Telegram's Infrastructure." },
+                            label = "Bio"
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
+
+                        // Telegram Session Status Row
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
                                 .testTag("profile_telegram_auth_card")
+                                .clickable { onOpenTelegramAuth() }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ext.telegramAccent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Telegram TDLib",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (state.tdLibConnected) "Telegram Account Connected" else "Sign In to Telegram",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = state.tdLibSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            SignalPulseDot(
+                                color = if (state.tdLibConnected) ext.success else ext.warning,
+                                isActive = state.tdLibConnected
+                            )
+                        }
+                    }
+                    SectionSeparatorBand()
+                }
+
+                // Classic Telegram Settings-style Navigation Rows
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ext.voidBackground)
+                    ) {
+                        Text(
+                            text = "Account & Controls",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ext.cyanAccent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
+                        )
+                        ProfileMenuRow(
+                            icon = Icons.Filled.Notifications,
+                            title = "Notifications and Sounds",
+                            subtitle = "Private chats, groups, channels & alerts",
+                            badgeColor = Color(0xFFEF5350),
+                            onClick = onOpenNotifications,
+                            testTag = "profile_module_notifications"
+                        )
+                        ProfileMenuRow(
+                            icon = Icons.Filled.Security,
+                            title = "Privacy and Security",
+                            subtitle = if (state.isKeystoreReady) "Blocked users, sessions & Keystore AES-256-GCM" else "Privacy rules & sessions",
+                            badgeColor = Color(0xFF4CAF50),
+                            onClick = onOpenPrivacySecurity,
+                            testTag = "profile_module_privacy"
+                        )
+                        ProfileMenuRow(
+                            icon = Icons.Filled.Storage,
+                            title = "Data and Storage",
+                            subtitle = state.storageUsageLabel,
+                            badgeColor = Color(0xFF29B6F6),
+                            onClick = onOpenStorage,
+                            testTag = "profile_module_storage"
+                        )
+                        ProfileMenuRow(
+                            icon = Icons.Filled.Settings,
+                            title = "Settings & APK Updates",
+                            subtitle = "Theme, GitHub release updater & logout",
+                            badgeColor = Color(0xFF7E57C2),
+                            onClick = onOpenSettings,
+                            testTag = "profile_module_settings",
+                            showDivider = false
                         )
                     }
+                    SectionSeparatorBand()
                 }
 
                 item {
-                    SectionHeader(
-                        title = "Workspace & Modules",
-                        subtitle = "Storage: ${state.storageUsageLabel}"
-                    )
-                }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ProfileActionCard(
-                            icon = Icons.Filled.Settings,
-                            title = "BLACK SETTINGS",
-                            subtitle = "Theme, privacy shield, notifications, cache & logout",
-                            accent = ext.cyanAccent,
-                            onClick = onOpenSettings,
-                            testTag = "profile_module_settings"
-                        )
-                        ProfileActionCard(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ext.voidBackground)
+                    ) {
+                        ProfileMenuRow(
                             icon = Icons.Filled.CloudUpload,
-                            title = "BLACK TRANSFER",
-                            subtitle = "Resumable upload queue, speed telemetry & ETA",
-                            accent = ext.cyanAccent,
+                            title = "Transfer Queue",
+                            subtitle = "TDLib media uploads, downloads & ETA",
+                            badgeColor = Color(0xFF26A69A),
                             onClick = onOpenUploadManager,
                             testTag = "profile_module_transfers"
                         )
-                        ProfileActionCard(
+                        ProfileMenuRow(
                             icon = Icons.Filled.Call,
-                            title = "BLACK Voice & Video Calls",
-                            subtitle = "BLACK WebRTC P2P calling & history · Telegram pending (no libtgcalls)",
-                            accent = ext.cyanAccent,
+                            title = "Telegram Calls Status",
+                            subtitle = "Calling capability audit (pending libtgcalls)",
+                            badgeColor = Color(0xFFFFA726),
                             onClick = onOpenCalls,
                             testTag = "profile_module_calls"
                         )
-                        ProfileActionCard(
+                        ProfileMenuRow(
                             icon = Icons.Filled.Architecture,
-                            title = "System Schema & Security Vault",
-                            subtitle = "View PostgreSQL schema, Keystore AES-256-GCM & TDLib isolation",
-                            accent = ext.success,
+                            title = "Architecture & Security Vault",
+                            subtitle = "TDLib 1.8.70 MTProto & Keystore layers",
+                            badgeColor = Color(0xFF5C6BC0),
                             onClick = onOpenArchitecture,
                             testTag = "profile_module_arch"
                         )
-                        ProfileActionCard(
+                        ProfileMenuRow(
                             icon = Icons.Filled.Replay,
                             title = "Replay Onboarding Tour",
-                            subtitle = "Review BLACK MESSENGER 1.0 dual-engine overview",
-                            accent = ext.subtleText,
+                            subtitle = "Review BLACK MESSENGER setup overview",
+                            badgeColor = Color(0xFF78909C),
                             onClick = onReplayOnboarding,
-                            testTag = "profile_module_onboarding"
+                            testTag = "profile_module_onboarding",
+                            showDivider = false
                         )
                     }
                 }
@@ -356,25 +491,34 @@ fun BlackProfileContent(
     }
 
     if (showEditDialog) {
-        var nameInput by remember { mutableStateOf(state.profile.displayName) }
-        var bioInput by remember { mutableStateOf(state.profile.bio) }
+        val parts = state.telegramDisplayName.trim().split(" ", limit = 2)
+        var firstNameInput by remember { mutableStateOf(parts.getOrElse(0) { "" }) }
+        var lastNameInput by remember { mutableStateOf(parts.getOrElse(1) { "" }) }
+        var bioInput by remember { mutableStateOf(state.telegramBio) }
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
             containerColor = ext.elevatedSurface,
-            title = { Text("Edit Local Identity") },
+            title = { Text(if (state.tdLibConnected) "Edit Telegram Profile" else "Edit Local Profile") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Display Name") },
+                        value = firstNameInput,
+                        onValueChange = { firstNameInput = it },
+                        label = { Text("First Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = lastNameInput,
+                        onValueChange = { lastNameInput = it },
+                        label = { Text("Last Name (Optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = bioInput,
                         onValueChange = { bioInput = it },
-                        label = { Text("Bio / Status") },
+                        label = { Text("Bio / About") },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -383,7 +527,7 @@ fun BlackProfileContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateProfile(nameInput, bioInput)
+                        onUpdateProfile(firstNameInput, lastNameInput, bioInput)
                         showEditDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -396,7 +540,7 @@ fun BlackProfileContent(
             },
             dismissButton = {
                 TextButton(onClick = { showEditDialog = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = ext.subtleText)
                 }
             }
         )
@@ -404,107 +548,84 @@ fun BlackProfileContent(
 }
 
 @Composable
-private fun EngineAccountCard(
-    engineTitle: String,
-    accountLine: String,
-    detailLine: String,
-    icon: ImageVector,
-    accent: Color,
-    isConnected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun SectionSeparatorBand() {
+    val ext = LocalBlackExtendedColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(10.dp)
+            .background(if (ext.isDark) Color(0xFF070A0F) else ext.elevatedSurface)
+    )
+}
+
+@Composable
+private fun ProfileInfoRow(
+    primary: String,
+    label: String
 ) {
     val ext = LocalBlackExtendedColors.current
-    Surface(
-        modifier = modifier
-            .clip(MaterialTheme.shapes.large)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(1.dp, if (isConnected) accent.copy(alpha = 0.45f) else ext.cardBorder)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(icon, contentDescription = engineTitle, tint = accent, modifier = Modifier.size(20.dp))
-                SignalPulseDot(color = if (isConnected) ext.success else ext.warning, isActive = isConnected)
-            }
-            Text(
-                text = engineTitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = ext.subtleText
-            )
-            Text(
-                text = accountLine,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = detailLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = primary,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.subtleText
+        )
     }
 }
 
 @Composable
-private fun ProfileActionCard(
+private fun ProfileMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    accent: Color,
+    badgeColor: Color,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    showDivider: Boolean = true
 ) {
     val ext = LocalBlackExtendedColors.current
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
             .minimumInteractiveComponentSize()
             .testTag(testTag)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+            .clickable { onClick() }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.14f)),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(badgeColor),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(18.dp))
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(16.dp))
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -516,10 +637,12 @@ private fun ProfileActionCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = ext.subtleText
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 68.dp),
+                thickness = 0.6.dp,
+                color = ext.divider
             )
         }
     }
@@ -531,16 +654,20 @@ private fun BlackProfileDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         BlackProfileContent(
             state = SettingsUiState(
-                blackUsername = "yeasin_ali",
-                blackBaseUrl = "https://api.blackmessenger.example.com",
+                tdLibConnected = true,
+                telegramDisplayName = "Yeasin Ali",
+                telegramUsername = "yeasin_ali",
                 isKeystoreReady = true,
-                storageUsageLabel = "1.42 MB in app storage"
+                storageUsageLabel = "1.42 MB in local app storage"
             ),
             onToggleLightDark = {},
-            onUpdateProfile = { _, _ -> },
+            onPickAvatarPhoto = {},
+            onUpdateProfile = { _, _, _ -> },
             onOpenSettings = {},
-            onOpenBlackAuth = {},
             onOpenTelegramAuth = {},
+            onOpenPrivacySecurity = {},
+            onOpenStorage = {},
+            onOpenNotifications = {},
             onOpenUploadManager = {},
             onOpenCalls = {},
             onOpenArchitecture = {},

@@ -3,6 +3,7 @@ package com.example.tdlib
 import android.net.Uri
 import com.example.core.security.TdLibEncryptionKeyProvider
 import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.AuthorizationStateClosed
 import dev.g000sha256.tdl.dto.AuthorizationStateClosing
 import dev.g000sha256.tdl.dto.AuthorizationStateLoggingOut
@@ -13,11 +14,39 @@ import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitRegistration
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
 import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatListArchive
+import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.ChatMemberStatusAdministrator
+import dev.g000sha256.tdl.dto.ChatMemberStatusCreator
+import dev.g000sha256.tdl.dto.ChatNotificationSettings
+import dev.g000sha256.tdl.dto.ChatTypeBasicGroup
+import dev.g000sha256.tdl.dto.ChatTypeSecret
+import dev.g000sha256.tdl.dto.ChatTypeSupergroup
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FormattedText
+import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputMessageText
+import dev.g000sha256.tdl.dto.InputMessageVoiceNote
+import dev.g000sha256.tdl.dto.InputVoiceNote
 import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageInteractionInfo
+import dev.g000sha256.tdl.dto.MessageSenderUser
+import dev.g000sha256.tdl.dto.NotificationSettingsScope
+import dev.g000sha256.tdl.dto.NotificationSettingsScopeChannelChats
+import dev.g000sha256.tdl.dto.NotificationSettingsScopeGroupChats
+import dev.g000sha256.tdl.dto.NotificationSettingsScopePrivateChats
+import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.User
+import dev.g000sha256.tdl.dto.UserPrivacySetting
+import dev.g000sha256.tdl.dto.UserPrivacySettingAllowChatInvites
+import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowAll
+import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowContacts
+import dev.g000sha256.tdl.dto.UserPrivacySettingRuleRestrictAll
+import dev.g000sha256.tdl.dto.UserPrivacySettingRules
+import dev.g000sha256.tdl.dto.UserPrivacySettingShowLinkInForwardedMessages
+import dev.g000sha256.tdl.dto.UserPrivacySettingShowPhoneNumber
+import dev.g000sha256.tdl.dto.UserPrivacySettingShowProfilePhoto
+import dev.g000sha256.tdl.dto.UserPrivacySettingShowStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +60,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File as JavaFile
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -84,8 +114,11 @@ class TelegramRepository private constructor(
     private var lastSubmittedPhone: String = ""
 
     private val rawChats = ConcurrentHashMap<Long, Chat>()
+    private val archivedChatIds = ConcurrentHashMap.newKeySet<Long>()
+    private val channelCanPostMap = ConcurrentHashMap<Long, Boolean>()
     private val rawUsers = ConcurrentHashMap<Long, User>()
     private val rawMessages = ConcurrentHashMap<Long, ConcurrentHashMap<Long, Message>>()
+    private val blockedUserIds = ConcurrentHashMap.newKeySet<Long>()
     private val transferSpeeds = ConcurrentHashMap<Int, SpeedSample>()
     private val stagedPathsByFileId = ConcurrentHashMap<Int, String>()
     private val activeUploadUriKeys = ConcurrentHashMap.newKeySet<String>()
@@ -111,6 +144,9 @@ class TelegramRepository private constructor(
 
     private val _contacts = MutableStateFlow<List<TdLibContact>>(emptyList())
     val contacts: StateFlow<List<TdLibContact>> = _contacts.asStateFlow()
+
+    private val _blockedContacts = MutableStateFlow<List<TdLibContact>>(emptyList())
+    val blockedContacts: StateFlow<List<TdLibContact>> = _blockedContacts.asStateFlow()
 
     private val _fileTransfers = MutableStateFlow<List<TdLibFileTransfer>>(emptyList())
     val fileTransfers: StateFlow<List<TdLibFileTransfer>> = _fileTransfers.asStateFlow()
@@ -165,7 +201,6 @@ class TelegramRepository private constructor(
             }
 
             activeDriver = driver
-            // Keep native TDLib log verbosity restricted to fatal/error (1) so secrets & payloads are never logged.
             runCatching { driver.setLogVerbosityLevel(1) }
             startCollectors(driver)
         }
@@ -178,9 +213,7 @@ class TelegramRepository private constructor(
                 IllegalArgumentException("Enter a valid international E.164 phone number starting with + (e.g. +8801XXXXXXXXX).")
             )
         }
-        val driver = activeDriver ?: return Result.failure(
-            IllegalStateException("TDLib client is not initialized.")
-        )
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
         lastSubmittedPhone = cleaned
         return driver.setAuthenticationPhoneNumber(cleaned).toUnitResult()
     }
@@ -190,16 +223,12 @@ class TelegramRepository private constructor(
         if (cleaned.isEmpty()) {
             return Result.failure(IllegalArgumentException("Enter the verification code sent by Telegram."))
         }
-        val driver = activeDriver ?: return Result.failure(
-            IllegalStateException("TDLib client is not initialized.")
-        )
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
         return driver.checkAuthenticationCode(cleaned).toUnitResult()
     }
 
     suspend fun resendAuthenticationCode(): Result<Unit> {
-        val driver = activeDriver ?: return Result.failure(
-            IllegalStateException("TDLib client is not initialized.")
-        )
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
         return driver.resendAuthenticationCode().toUnitResult()
     }
 
@@ -208,9 +237,7 @@ class TelegramRepository private constructor(
         if (first.isEmpty()) {
             return Result.failure(IllegalArgumentException("First name is required to register a Telegram account."))
         }
-        val driver = activeDriver ?: return Result.failure(
-            IllegalStateException("TDLib client is not initialized.")
-        )
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
         return driver.registerUser(first, lastName.trim()).toUnitResult()
     }
 
@@ -218,10 +245,93 @@ class TelegramRepository private constructor(
         if (password.isEmpty()) {
             return Result.failure(IllegalArgumentException("Enter your Telegram two-step verification password."))
         }
-        val driver = activeDriver ?: return Result.failure(
-            IllegalStateException("TDLib client is not initialized.")
-        )
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
         return driver.checkAuthenticationPassword(password).toUnitResult()
+    }
+
+    suspend fun requestPasswordRecovery(): Result<String> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        val pattern = (_authState.value as? TdLibAuthState.WaitPassword)?.recoveryEmailPattern.orEmpty()
+        return when (val res = driver.requestAuthenticationPasswordRecovery()) {
+            is TdlResult.Success -> Result.success(pattern)
+            is TdlResult.Failure -> Result.failure(IllegalStateException("Telegram TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun checkPasswordRecoveryCode(code: String): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        return driver.checkAuthenticationPasswordRecoveryCode(code.trim()).toUnitResult()
+    }
+
+    suspend fun recoverPassword(code: String, newPassword: String, newHint: String): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        return driver.recoverAuthenticationPassword(code.trim(), newPassword, newHint.trim()).toUnitResult()
+    }
+
+    suspend fun uploadProfilePhotoFromUri(uri: Uri): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        return try {
+            val staged = mediaStaging.prepareMediaForTdLib(uri, environment.stagingDir)
+            val res = driver.setProfilePhoto(staged.localPath, isPublic = true).toUnitResult()
+            if (staged.isTemporaryCopy) {
+                mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+            }
+            if (res.isSuccess) {
+                refreshMeProfile()
+            }
+            res
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun uploadProfilePhotoFromPath(localPath: String): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        val res = driver.setProfilePhoto(localPath, isPublic = true).toUnitResult()
+        if (res.isSuccess) refreshMeProfile()
+        return res
+    }
+
+    suspend fun updateProfileNameAndBio(firstName: String, lastName: String, bio: String): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib client is not initialized."))
+        val nameRes = driver.setName(firstName.trim(), lastName.trim())
+        if (nameRes is TdlResult.Failure) return nameRes.toUnitResult()
+        val bioRes = driver.setBio(bio.trim())
+        if (bioRes is TdlResult.Failure) return bioRes.toUnitResult()
+        refreshMeProfile()
+        return Result.success(Unit)
+    }
+
+    suspend fun refreshMeProfile() {
+        val driver = activeDriver ?: return
+        val me = (driver.getMe() as? TdlResult.Success)?.result ?: return
+        rawUsers[me.id] = me
+        val full = (driver.getUserFullInfo(me.id) as? TdlResult.Success)?.result
+        val bioText = full?.bio?.text.orEmpty()
+        var photoPath: String? = null
+        val photoFile = me.profilePhoto?.small
+        if (photoFile != null) {
+            photoPath = photoFile.local.path.takeIf { it.isNotBlank() && JavaFile(it).exists() }
+            if (photoPath == null && photoFile.local.canBeDownloaded) {
+                val dl = driver.downloadFile(photoFile.id, priority = 16)
+                if (dl is TdlResult.Success) {
+                    photoPath = dl.result.local.path.takeIf { it.isNotBlank() && JavaFile(it).exists() }
+                }
+            }
+        }
+        val displayName = TdLibDtoMappers.resolveUserName(me) ?: "Telegram User"
+        val phone = me.phoneNumber.takeIf { it.isNotBlank() }
+            ?.let { maskPhoneNumber("+$it") }
+            ?: maskPhoneNumber(lastSubmittedPhone)
+        val username = me.usernames?.activeUsernames?.firstOrNull()
+        _authState.value = TdLibAuthState.Ready(
+            userDisplayName = displayName,
+            phoneMasked = phone,
+            userId = me.id,
+            username = username,
+            profilePhotoPath = photoPath,
+            bio = bioText
+        )
     }
 
     suspend fun logOut(): Result<Unit> {
@@ -241,16 +351,30 @@ class TelegramRepository private constructor(
     suspend fun refreshChats(limit: Int = 50): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         if (_authState.value !is TdLibAuthState.Ready) {
-            return Result.failure(IllegalStateException("Sign in to Telegram Mode first."))
+            return Result.failure(IllegalStateException("Sign in to Telegram first."))
         }
-        driver.loadChats(limit)
-        return when (val chatsRes = driver.getChats(limit)) {
+        driver.loadChats(ChatListMain(), limit)
+        driver.loadChats(ChatListArchive(), 25)
+
+        val archRes = driver.getChats(ChatListArchive(), 25)
+        if (archRes is TdlResult.Success) {
+            archivedChatIds.clear()
+            for (id in archRes.result.chatIds) {
+                archivedChatIds.add(id)
+                if (!rawChats.containsKey(id)) {
+                    (driver.getChat(id) as? TdlResult.Success)?.result?.let { rawChats[it.id] = it }
+                }
+            }
+        }
+
+        return when (val chatsRes = driver.getChats(ChatListMain(), limit)) {
             is TdlResult.Success -> {
                 for (id in chatsRes.result.chatIds) {
                     if (!rawChats.containsKey(id)) {
                         val c = driver.getChat(id)
                         if (c is TdlResult.Success) {
                             rawChats[c.result.id] = c.result
+                            hydrateChatPeerMetadata(driver, c.result)
                         }
                     }
                 }
@@ -261,12 +385,67 @@ class TelegramRepository private constructor(
         }
     }
 
+    private suspend fun hydrateChatPeerMetadata(driver: TdLibSessionDriver, chat: Chat) {
+        when (val t = chat.type) {
+            is dev.g000sha256.tdl.dto.ChatTypePrivate -> {
+                if (!rawUsers.containsKey(t.userId)) {
+                    (driver.getUser(t.userId) as? TdlResult.Success)?.result?.let { rawUsers[t.userId] = it }
+                }
+            }
+            is ChatTypeSupergroup -> {
+                if (t.isChannel) {
+                    val sg = (driver.getSupergroup(t.supergroupId) as? TdlResult.Success)?.result
+                    if (sg != null) {
+                        val canPost = when (val st = sg.status) {
+                            is ChatMemberStatusCreator -> true
+                            is ChatMemberStatusAdministrator -> st.rights.canPostMessages
+                            else -> false
+                        }
+                        channelCanPostMap[chat.id] = canPost
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    suspend fun searchPublicChats(query: String): Result<List<TdLibChat>> {
+        val clean = query.trim().removePrefix("@")
+        if (clean.length < 3) return Result.success(emptyList())
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.searchPublicChats(clean)) {
+            is TdlResult.Success -> {
+                val results = buildList {
+                    for (id in res.result.chatIds) {
+                        val chat = rawChats[id] ?: (driver.getChat(id) as? TdlResult.Success)?.result?.also {
+                            rawChats[it.id] = it
+                            hydrateChatPeerMetadata(driver, it)
+                        }
+                        if (chat != null) {
+                            add(
+                                TdLibDtoMappers.mapChat(
+                                    chat = chat,
+                                    usersById = rawUsers,
+                                    archivedChatIds = archivedChatIds,
+                                    canPostChannelOverride = channelCanPostMap[chat.id]
+                                )
+                            )
+                        }
+                    }
+                }
+                Result.success(results)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
     suspend fun openChat(chatId: Long): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         driver.openChat(chatId)
         val chatRes = driver.getChat(chatId)
         if (chatRes is TdlResult.Success) {
             rawChats[chatId] = chatRes.result
+            hydrateChatPeerMetadata(driver, chatRes.result)
             publishSortedChats()
         }
         return loadChatHistory(chatId = chatId, fromMessageId = 0L, limit = 30)
@@ -293,6 +472,23 @@ class TelegramRepository private constructor(
                     driver.viewMessages(chatId, readIds)
                 }
                 Result.success(Unit)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun searchChatMessages(chatId: Long, query: String): Result<List<TdLibMessage>> {
+        val q = query.trim()
+        if (q.isEmpty()) return Result.success(emptyList())
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.searchChatMessages(chatId, q, limit = 30)) {
+            is TdlResult.Success -> {
+                val lastOutbox = rawChats[chatId]?.lastReadOutboxMessageId ?: 0L
+                val mapped = res.result.messages.filterNotNull().map {
+                    ensureSenderLoaded(it)
+                    TdLibDtoMappers.mapMessage(it, rawUsers, rawChats, lastOutbox)
+                }
+                Result.success(mapped)
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
         }
@@ -326,6 +522,96 @@ class TelegramRepository private constructor(
         }
     }
 
+    suspend fun editMessageText(chatId: Long, messageId: Long, newText: String): Result<Unit> {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Edited text cannot be empty."))
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.editMessageText(chatId, messageId, trimmed)) {
+            is TdlResult.Success -> {
+                rawMessages.getOrPut(chatId) { ConcurrentHashMap() }[res.result.id] = res.result
+                publishChatMessages(chatId)
+                Result.success(Unit)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun deleteMessages(chatId: Long, messageIds: LongArray, revokeForAll: Boolean = true): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.deleteMessages(chatId, messageIds, revokeForAll)) {
+            is TdlResult.Success -> {
+                val map = rawMessages[chatId]
+                if (map != null) {
+                    messageIds.forEach { map.remove(it) }
+                    publishChatMessages(chatId)
+                }
+                Result.success(Unit)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun toggleReaction(chatId: Long, messageId: Long, emoji: String, alreadyChosen: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val res = if (alreadyChosen) {
+            driver.removeMessageReaction(chatId, messageId, emoji)
+        } else {
+            driver.addMessageReaction(chatId, messageId, emoji)
+        }
+        return res.toUnitResult()
+    }
+
+    suspend fun pinMessage(chatId: Long, messageId: Long): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return driver.pinChatMessage(chatId, messageId).toUnitResult()
+    }
+
+    suspend fun unpinMessage(chatId: Long, messageId: Long): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return driver.unpinChatMessage(chatId, messageId).toUnitResult()
+    }
+
+    suspend fun toggleChatPinned(chatId: Long, currentlyPinned: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val list = if (archivedChatIds.contains(chatId)) ChatListArchive() else ChatListMain()
+        return driver.toggleChatIsPinned(list, chatId, !currentlyPinned).toUnitResult()
+    }
+
+    suspend fun setChatArchived(chatId: Long, archived: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val targetList = if (archived) ChatListArchive() else ChatListMain()
+        val res = driver.addChatToList(chatId, targetList)
+        if (res is TdlResult.Success) {
+            if (archived) archivedChatIds.add(chatId) else archivedChatIds.remove(chatId)
+            publishSortedChats()
+        }
+        return res.toUnitResult()
+    }
+
+    suspend fun setChatMuted(chatId: Long, muted: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val existing = rawChats[chatId]?.notificationSettings
+        val settings = ChatNotificationSettings(
+            useDefaultMuteFor = false,
+            muteFor = if (muted) Int.MAX_VALUE else 0,
+            useDefaultSound = existing?.useDefaultSound ?: true,
+            soundId = existing?.soundId ?: 0L,
+            useDefaultShowPreview = existing?.useDefaultShowPreview ?: true,
+            showPreview = existing?.showPreview ?: true,
+            useDefaultMuteStories = existing?.useDefaultMuteStories ?: true,
+            muteStories = existing?.muteStories ?: false,
+            useDefaultStorySound = existing?.useDefaultStorySound ?: true,
+            storySoundId = existing?.storySoundId ?: 0L,
+            useDefaultShowStoryPoster = existing?.useDefaultShowStoryPoster ?: true,
+            showStoryPoster = existing?.showStoryPoster ?: true,
+            useDefaultDisablePinnedMessageNotifications = existing?.useDefaultDisablePinnedMessageNotifications ?: true,
+            disablePinnedMessageNotifications = existing?.disablePinnedMessageNotifications ?: false,
+            useDefaultDisableMentionNotifications = existing?.useDefaultDisableMentionNotifications ?: true,
+            disableMentionNotifications = existing?.disableMentionNotifications ?: false
+        )
+        return driver.setChatNotificationSettings(chatId, settings).toUnitResult()
+    }
+
     suspend fun forwardMessages(
         targetChatId: Long,
         fromChatId: Long,
@@ -338,6 +624,35 @@ class TelegramRepository private constructor(
                 val map = rawMessages.getOrPut(targetChatId) { ConcurrentHashMap() }
                 res.result.messages.filterNotNull().forEach { map[it.id] = it }
                 publishChatMessages(targetChatId)
+                Result.success(Unit)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun sendVoiceNote(
+        chatId: Long,
+        clip: RecordedVoiceClip,
+        replyToMessageId: Long? = null
+    ): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.failure(IllegalStateException("Complete Telegram login before sending voice notes."))
+        }
+        val content = InputMessageVoiceNote(
+            voiceNote = InputVoiceNote(
+                voiceNote = InputFileLocal(clip.filePath),
+                duration = clip.durationSec.coerceAtLeast(1),
+                waveform = clip.waveform
+            ),
+            caption = null,
+            selfDestructType = null
+        )
+        return when (val res = driver.sendMessage(chatId, replyToMessageId, content)) {
+            is TdlResult.Success -> {
+                val msg = res.result
+                rawMessages.getOrPut(chatId) { ConcurrentHashMap() }[msg.id] = msg
+                publishChatMessages(chatId)
                 Result.success(Unit)
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
@@ -465,7 +780,7 @@ class TelegramRepository private constructor(
     ): Result<TdLibFileTransfer> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         if (_authState.value !is TdLibAuthState.Ready) {
-            return Result.failure(IllegalStateException("Sign in to Telegram Mode before starting a TDLib upload."))
+            return Result.failure(IllegalStateException("Sign in to Telegram before starting a TDLib upload."))
         }
         return when (val res = driver.preliminaryUploadFile(staged.localPath, staged.tdFileType, priority = 16)) {
             is TdlResult.Success -> {
@@ -570,13 +885,14 @@ class TelegramRepository private constructor(
 
     suspend fun loadContacts(): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        loadBlockedUsers()
         return when (val res = driver.getContacts()) {
             is TdlResult.Success -> {
                 val mapped = buildList {
                     for (uid in res.result.userIds) {
                         val cached = rawUsers[uid]
                         val user = cached ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
-                        user?.let { add(TdLibDtoMappers.mapContact(it)) }
+                        user?.let { add(TdLibDtoMappers.mapContact(it, blockedUserIds)) }
                     }
                 }
                 _contacts.value = mapped
@@ -595,7 +911,7 @@ class TelegramRepository private constructor(
             return buildList {
                 for (uid in res.result.userIds) {
                     val user = rawUsers[uid] ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
-                    user?.let { add(TdLibDtoMappers.mapContact(it)) }
+                    user?.let { add(TdLibDtoMappers.mapContact(it, blockedUserIds)) }
                 }
             }
         }
@@ -612,11 +928,273 @@ class TelegramRepository private constructor(
             is TdlResult.Success -> {
                 val chat = res.result
                 rawChats[chat.id] = chat
+                hydrateChatPeerMetadata(driver, chat)
                 publishSortedChats()
-                Result.success(TdLibDtoMappers.mapChat(chat, rawUsers))
+                Result.success(TdLibDtoMappers.mapChat(chat, rawUsers, archivedChatIds, channelCanPostMap[chat.id]))
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
         }
+    }
+
+    suspend fun createSecretChat(userId: Long): Result<TdLibChat> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.createNewSecretChat(userId)) {
+            is TdlResult.Success -> {
+                val chat = res.result
+                rawChats[chat.id] = chat
+                publishSortedChats()
+                Result.success(TdLibDtoMappers.mapChat(chat, rawUsers, archivedChatIds, channelCanPostMap[chat.id]))
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun closeSecretChatByChatId(chatId: Long): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val secretChatId = (rawChats[chatId]?.type as? ChatTypeSecret)?.secretChatId
+            ?: return Result.failure(IllegalArgumentException("This chat is not a Secret Chat."))
+        return driver.closeSecretChat(secretChatId).toUnitResult()
+    }
+
+    suspend fun loadChatGroupInfo(chatId: Long): Result<TdLibChatGroupInfo> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val chat = rawChats[chatId]
+            ?: (driver.getChat(chatId) as? TdlResult.Success)?.result?.also { rawChats[chatId] = it }
+            ?: return Result.failure(IllegalStateException("Chat not found"))
+
+        return when (val type = chat.type) {
+            is ChatTypeBasicGroup -> {
+                val bg = (driver.getBasicGroup(type.basicGroupId) as? TdlResult.Success)?.result
+                val full = (driver.getBasicGroupFullInfo(type.basicGroupId) as? TdlResult.Success)?.result
+                val status = bg?.status
+                val isAdminOrCreator = status is ChatMemberStatusCreator || status is ChatMemberStatusAdministrator
+                val adminRights = (status as? ChatMemberStatusAdministrator)?.rights
+                val members = full?.members?.map { m ->
+                    val uid = (m.memberId as? MessageSenderUser)?.userId
+                    if (uid != null && !rawUsers.containsKey(uid)) {
+                        (driver.getUser(uid) as? TdlResult.Success)?.result?.let { rawUsers[uid] = it }
+                    }
+                    TdLibDtoMappers.mapChatMember(m, rawUsers)
+                }.orEmpty()
+                Result.success(
+                    TdLibChatGroupInfo(
+                        chatId = chatId,
+                        title = chat.title,
+                        description = full?.description.orEmpty(),
+                        memberCount = bg?.memberCount ?: members.size,
+                        isChannel = false,
+                        isSupergroup = false,
+                        isAdminOrCreator = isAdminOrCreator,
+                        canChangeInfo = status is ChatMemberStatusCreator || adminRights?.canChangeInfo == true,
+                        canDeleteMessages = status is ChatMemberStatusCreator || adminRights?.canDeleteMessages == true,
+                        canRestrictMembers = status is ChatMemberStatusCreator || adminRights?.canRestrictMembers == true,
+                        canPromoteMembers = status is ChatMemberStatusCreator || adminRights?.canPromoteMembers == true,
+                        canPinMessages = status is ChatMemberStatusCreator || adminRights?.canPinMessages == true,
+                        canPostMessages = true,
+                        inviteLink = full?.inviteLink?.inviteLink,
+                        members = members
+                    )
+                )
+            }
+            is ChatTypeSupergroup -> {
+                val sg = (driver.getSupergroup(type.supergroupId) as? TdlResult.Success)?.result
+                val full = (driver.getSupergroupFullInfo(type.supergroupId) as? TdlResult.Success)?.result
+                val status = sg?.status
+                val isAdminOrCreator = status is ChatMemberStatusCreator || status is ChatMemberStatusAdministrator
+                val adminRights = (status as? ChatMemberStatusAdministrator)?.rights
+                val membersRes = if (full?.canGetMembers == true) {
+                    (driver.getSupergroupMembers(type.supergroupId, 0, 50) as? TdlResult.Success)?.result?.members
+                } else null
+                val members = membersRes?.map { m ->
+                    val uid = (m.memberId as? MessageSenderUser)?.userId
+                    if (uid != null && !rawUsers.containsKey(uid)) {
+                        (driver.getUser(uid) as? TdlResult.Success)?.result?.let { rawUsers[uid] = it }
+                    }
+                    TdLibDtoMappers.mapChatMember(m, rawUsers)
+                }.orEmpty()
+                val canPost = if (type.isChannel) {
+                    status is ChatMemberStatusCreator || adminRights?.canPostMessages == true
+                } else {
+                    true
+                }
+                channelCanPostMap[chatId] = canPost
+                Result.success(
+                    TdLibChatGroupInfo(
+                        chatId = chatId,
+                        title = chat.title,
+                        description = full?.description.orEmpty(),
+                        memberCount = sg?.memberCount ?: full?.memberCount ?: members.size,
+                        isChannel = type.isChannel,
+                        isSupergroup = true,
+                        isAdminOrCreator = isAdminOrCreator,
+                        canChangeInfo = status is ChatMemberStatusCreator || adminRights?.canChangeInfo == true,
+                        canDeleteMessages = status is ChatMemberStatusCreator || adminRights?.canDeleteMessages == true,
+                        canRestrictMembers = status is ChatMemberStatusCreator || adminRights?.canRestrictMembers == true,
+                        canPromoteMembers = status is ChatMemberStatusCreator || adminRights?.canPromoteMembers == true,
+                        canPinMessages = status is ChatMemberStatusCreator || adminRights?.canPinMessages == true,
+                        canPostMessages = canPost,
+                        inviteLink = full?.inviteLink?.inviteLink,
+                        members = members
+                    )
+                )
+            }
+            else -> Result.failure(IllegalArgumentException("Chat is not a group or channel."))
+        }
+    }
+
+    suspend fun updateChatTitleAndDescription(chatId: Long, newTitle: String, newDescription: String): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (newTitle.isNotBlank()) {
+            val r1 = driver.setChatTitle(chatId, newTitle.trim())
+            if (r1 is TdlResult.Failure) return r1.toUnitResult()
+        }
+        val r2 = driver.setChatDescription(chatId, newDescription.trim())
+        if (r2 is TdlResult.Failure) return r2.toUnitResult()
+        (driver.getChat(chatId) as? TdlResult.Success)?.result?.let {
+            rawChats[chatId] = it
+            publishSortedChats()
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun applyMemberAdminAction(chatId: Long, userId: Long, action: TdLibAdminAction): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val status = buildChatMemberStatusForAction(action)
+        return driver.setChatMemberStatus(chatId, userId, status).toUnitResult()
+    }
+
+    suspend fun loadBlockedUsers(): Result<List<TdLibContact>> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.getBlockedMessageSenders(0, 100)) {
+            is TdlResult.Success -> {
+                blockedUserIds.clear()
+                val blockedList = buildList {
+                    for (sender in res.result.senders) {
+                        val uid = (sender as? MessageSenderUser)?.userId ?: continue
+                        blockedUserIds.add(uid)
+                        val user = rawUsers[uid] ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
+                        user?.let { add(TdLibDtoMappers.mapContact(it, blockedUserIds)) }
+                    }
+                }
+                _blockedContacts.value = blockedList
+                _contacts.value = _contacts.value.map { it.copy(isBlocked = blockedUserIds.contains(it.userId)) }
+                Result.success(blockedList)
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun setUserBlocked(userId: Long, blocked: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val res = driver.setUserBlocked(userId, blocked)
+        if (res is TdlResult.Success) {
+            if (blocked) blockedUserIds.add(userId) else blockedUserIds.remove(userId)
+            loadBlockedUsers()
+        }
+        return res.toUnitResult()
+    }
+
+    suspend fun loadActiveSessions(): Result<List<TdLibActiveSessionUi>> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.getActiveSessions()) {
+            is TdlResult.Success -> Result.success(res.result.sessions.map(TdLibDtoMappers::mapSession))
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun terminateSession(sessionId: Long): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return driver.terminateSession(sessionId).toUnitResult()
+    }
+
+    suspend fun loadPrivacySettings(): Result<Map<TdLibPrivacyKey, TdLibPrivacyRuleLevel>> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val result = mutableMapOf<TdLibPrivacyKey, TdLibPrivacyRuleLevel>()
+        for (key in TdLibPrivacyKey.entries) {
+            val res = driver.getUserPrivacySettingRules(key.toTdSetting())
+            if (res is TdlResult.Success) {
+                result[key] = TdLibDtoMappers.mapPrivacyRules(res.result)
+            }
+        }
+        return Result.success(result)
+    }
+
+    suspend fun setPrivacyRule(key: TdLibPrivacyKey, level: TdLibPrivacyRuleLevel): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val rule = when (level) {
+            TdLibPrivacyRuleLevel.EVERYBODY -> UserPrivacySettingRuleAllowAll()
+            TdLibPrivacyRuleLevel.MY_CONTACTS -> UserPrivacySettingRuleAllowContacts()
+            TdLibPrivacyRuleLevel.NOBODY -> UserPrivacySettingRuleRestrictAll()
+        }
+        return driver.setUserPrivacySettingRules(key.toTdSetting(), UserPrivacySettingRules(arrayOf(rule))).toUnitResult()
+    }
+
+    suspend fun loadStorageStats(): Result<TdLibStorageStatsUi> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.getStorageStatisticsFast()) {
+            is TdlResult.Success -> {
+                val s = res.result
+                Result.success(
+                    TdLibStorageStatsUi(
+                        filesSizeBytes = s.filesSize,
+                        fileCount = s.fileCount,
+                        databaseSizeBytes = s.databaseSize,
+                        logSizeBytes = s.logSize
+                    )
+                )
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun optimizeStorageCache(): Result<TdLibStorageStatsUi> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val opt = driver.optimizeStorage()
+        if (opt is TdlResult.Failure) return Result.failure(IllegalStateException("TDLib (${opt.code}): ${opt.message}"))
+        return loadStorageStats()
+    }
+
+    suspend fun loadScopeNotifications(): Result<Map<TdLibNotificationScope, TdLibScopeNotificationConfig>> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val map = mutableMapOf<TdLibNotificationScope, TdLibScopeNotificationConfig>()
+        for (scopeEnum in TdLibNotificationScope.entries) {
+            val res = driver.getScopeNotificationSettings(scopeEnum.toTdScope())
+            if (res is TdlResult.Success) {
+                map[scopeEnum] = TdLibDtoMappers.mapScopeNotification(scopeEnum, res.result)
+            }
+        }
+        return Result.success(map)
+    }
+
+    suspend fun updateScopeNotification(config: TdLibScopeNotificationConfig): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val existing = (driver.getScopeNotificationSettings(config.scope.toTdScope()) as? TdlResult.Success)?.result
+        val settings = ScopeNotificationSettings(
+            muteFor = if (config.isMuted) Int.MAX_VALUE else 0,
+            soundId = existing?.soundId ?: 0L,
+            showPreview = config.showPreview,
+            useDefaultMuteStories = existing?.useDefaultMuteStories ?: true,
+            muteStories = existing?.muteStories ?: false,
+            storySoundId = existing?.storySoundId ?: 0L,
+            showStoryPoster = existing?.showStoryPoster ?: true,
+            disablePinnedMessageNotifications = config.disablePinned,
+            disableMentionNotifications = config.disableMentions
+        )
+        return driver.setScopeNotificationSettings(config.scope.toTdScope(), settings).toUnitResult()
+    }
+
+    private fun TdLibPrivacyKey.toTdSetting(): UserPrivacySetting = when (this) {
+        TdLibPrivacyKey.PHONE_NUMBER -> UserPrivacySettingShowPhoneNumber()
+        TdLibPrivacyKey.LAST_SEEN -> UserPrivacySettingShowStatus()
+        TdLibPrivacyKey.PROFILE_PHOTO -> UserPrivacySettingShowProfilePhoto()
+        TdLibPrivacyKey.CHAT_INVITES -> UserPrivacySettingAllowChatInvites()
+        TdLibPrivacyKey.FORWARD_LINKS -> UserPrivacySettingShowLinkInForwardedMessages()
+    }
+
+    private fun TdLibNotificationScope.toTdScope(): NotificationSettingsScope = when (this) {
+        TdLibNotificationScope.PRIVATE_CHATS -> NotificationSettingsScopePrivateChats()
+        TdLibNotificationScope.GROUP_CHATS -> NotificationSettingsScopeGroupChats()
+        TdLibNotificationScope.CHANNEL_CHATS -> NotificationSettingsScopeChannelChats()
     }
 
     private fun startCollectors(driver: TdLibSessionDriver) {
@@ -659,6 +1237,11 @@ class TelegramRepository private constructor(
             driver.chatPositionUpdates.collect { update ->
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
+                    if (update.position.list is ChatListArchive && update.position.order > 0L) {
+                        archivedChatIds.add(update.chatId)
+                    } else if (update.position.list is ChatListMain && update.position.order > 0L) {
+                        archivedChatIds.remove(update.chatId)
+                    }
                     val updatedPositions = (existing.positions.filterNot {
                         it.list::class == update.position.list::class
                     } + update.position).toTypedArray()
@@ -699,6 +1282,17 @@ class TelegramRepository private constructor(
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.chatNotificationSettingsUpdates.collect { update ->
+                val existing = rawChats[update.chatId] ?: return@collect
+                rawChats[update.chatId] = copyChatWithUpdates(
+                    chat = existing,
+                    notificationSettings = update.notificationSettings
+                )
+                publishSortedChats()
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.newMessageUpdates.collect { update ->
                 val msg = update.message
                 rawMessages.getOrPut(msg.chatId) { ConcurrentHashMap() }[msg.id] = msg
@@ -731,14 +1325,52 @@ class TelegramRepository private constructor(
             driver.messageContentUpdates.collect { update ->
                 val chatMap = rawMessages[update.chatId] ?: return@collect
                 val existing = chatMap[update.messageId] ?: return@collect
-                chatMap[update.messageId] = copyMessageWithContent(existing, update.newContent)
+                chatMap[update.messageId] = copyMessageWithUpdates(existing, content = update.newContent)
                 publishChatMessages(update.chatId)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.messageEditedUpdates.collect { update ->
+                val chatMap = rawMessages[update.chatId] ?: return@collect
+                val existing = chatMap[update.messageId] ?: return@collect
+                chatMap[update.messageId] = copyMessageWithUpdates(existing, editDate = update.editDate)
+                publishChatMessages(update.chatId)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.messageIsPinnedUpdates.collect { update ->
+                val chatMap = rawMessages[update.chatId] ?: return@collect
+                val existing = chatMap[update.messageId] ?: return@collect
+                chatMap[update.messageId] = copyMessageWithUpdates(existing, isPinned = update.isPinned)
+                publishChatMessages(update.chatId)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.messageInteractionInfoUpdates.collect { update ->
+                val chatMap = rawMessages[update.chatId] ?: return@collect
+                val existing = chatMap[update.messageId] ?: return@collect
+                chatMap[update.messageId] = copyMessageWithUpdates(existing, interactionInfo = update.interactionInfo)
+                publishChatMessages(update.chatId)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.deleteMessagesUpdates.collect { update ->
+                if (!update.fromCache) {
+                    val chatMap = rawMessages[update.chatId] ?: return@collect
+                    update.messageIds.forEach { chatMap.remove(it) }
+                    publishChatMessages(update.chatId)
+                }
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.userUpdates.collect { update ->
                 rawUsers[update.user.id] = update.user
+                publishSortedChats()
             }
         }
 
@@ -753,7 +1385,7 @@ class TelegramRepository private constructor(
 
     private suspend fun handleAuthorizationState(
         driver: TdLibSessionDriver,
-        state: dev.g000sha256.tdl.dto.AuthorizationState
+        state: AuthorizationState
     ) {
         when (state) {
             is AuthorizationStateWaitTdlibParameters -> {
@@ -822,6 +1454,7 @@ class TelegramRepository private constructor(
                     username = username
                 )
                 scope.launch {
+                    refreshMeProfile()
                     refreshChats()
                     loadContacts()
                 }
@@ -911,7 +1544,6 @@ class TelegramRepository private constructor(
             )
         }
 
-        // Also update any message attachment referencing this TDLib fileId.
         var touchedAnyChat = false
         for ((chatId, msgMap) in rawMessages) {
             val match = msgMap.values.firstOrNull { msg ->
@@ -958,8 +1590,19 @@ class TelegramRepository private constructor(
 
     private fun publishSortedChats() {
         val mapped = rawChats.values
-            .map { TdLibDtoMappers.mapChat(it, rawUsers) }
-            .sortedWith(compareByDescending<TdLibChat> { it.isPinned }.thenByDescending { it.order }.thenByDescending { it.lastMessageDateSec })
+            .map {
+                TdLibDtoMappers.mapChat(
+                    chat = it,
+                    usersById = rawUsers,
+                    archivedChatIds = archivedChatIds,
+                    canPostChannelOverride = channelCanPostMap[it.id]
+                )
+            }
+            .sortedWith(
+                compareByDescending<TdLibChat> { it.isPinned }
+                    .thenByDescending { it.order }
+                    .thenByDescending { it.lastMessageDateSec }
+            )
         _chats.value = mapped
     }
 
@@ -980,7 +1623,7 @@ class TelegramRepository private constructor(
     }
 
     private fun ensureSenderLoaded(msg: Message) {
-        val senderUser = (msg.senderId as? dev.g000sha256.tdl.dto.MessageSenderUser)?.userId ?: return
+        val senderUser = (msg.senderId as? MessageSenderUser)?.userId ?: return
         if (!rawUsers.containsKey(senderUser)) {
             scope.launch {
                 val res = activeDriver?.getUser(senderUser)
@@ -994,13 +1637,17 @@ class TelegramRepository private constructor(
 
     private fun clearInMemoryCaches() {
         rawChats.clear()
+        archivedChatIds.clear()
+        channelCanPostMap.clear()
         rawMessages.clear()
+        blockedUserIds.clear()
         transferSpeeds.clear()
         activeUploadUriKeys.clear()
         activeDownloadFileIds.clear()
         _chats.value = emptyList()
         _messagesByChat.value = emptyMap()
         _contacts.value = emptyList()
+        _blockedContacts.value = emptyList()
         _fileTransfers.value = emptyList()
     }
 
@@ -1057,7 +1704,8 @@ class TelegramRepository private constructor(
         positions: Array<dev.g000sha256.tdl.dto.ChatPosition> = chat.positions,
         unreadCount: Int = chat.unreadCount,
         lastReadInboxMessageId: Long = chat.lastReadInboxMessageId,
-        lastReadOutboxMessageId: Long = chat.lastReadOutboxMessageId
+        lastReadOutboxMessageId: Long = chat.lastReadOutboxMessageId,
+        notificationSettings: ChatNotificationSettings = chat.notificationSettings
     ): Chat = Chat(
         id = chat.id,
         type = chat.type,
@@ -1090,7 +1738,7 @@ class TelegramRepository private constructor(
         unreadMentionCount = chat.unreadMentionCount,
         unreadReactionCount = chat.unreadReactionCount,
         unreadPollVoteCount = chat.unreadPollVoteCount,
-        notificationSettings = chat.notificationSettings,
+        notificationSettings = notificationSettings,
         availableReactions = chat.availableReactions,
         messageAutoDeleteTime = chat.messageAutoDeleteTime,
         emojiStatus = chat.emojiStatus,
@@ -1105,9 +1753,12 @@ class TelegramRepository private constructor(
         clientData = chat.clientData
     )
 
-    private fun copyMessageWithContent(
+    private fun copyMessageWithUpdates(
         msg: Message,
-        newContent: dev.g000sha256.tdl.dto.MessageContent
+        content: dev.g000sha256.tdl.dto.MessageContent = msg.content,
+        editDate: Int = msg.editDate,
+        isPinned: Boolean = msg.isPinned,
+        interactionInfo: MessageInteractionInfo? = msg.interactionInfo
     ): Message = Message(
         id = msg.id,
         senderId = msg.senderId,
@@ -1116,7 +1767,7 @@ class TelegramRepository private constructor(
         sendingState = msg.sendingState,
         schedulingState = msg.schedulingState,
         isOutgoing = msg.isOutgoing,
-        isPinned = msg.isPinned,
+        isPinned = isPinned,
         isFromOffline = msg.isFromOffline,
         canBeSaved = msg.canBeSaved,
         hasTimestampedMedia = msg.hasTimestampedMedia,
@@ -1126,10 +1777,10 @@ class TelegramRepository private constructor(
         containsUnreadMention = msg.containsUnreadMention,
         containsUnreadPollVotes = msg.containsUnreadPollVotes,
         date = msg.date,
-        editDate = msg.editDate,
+        editDate = editDate,
         forwardInfo = msg.forwardInfo,
         importInfo = msg.importInfo,
-        interactionInfo = msg.interactionInfo,
+        interactionInfo = interactionInfo,
         unreadReactions = msg.unreadReactions,
         factCheck = msg.factCheck,
         suggestedPostInfo = msg.suggestedPostInfo,
@@ -1149,7 +1800,7 @@ class TelegramRepository private constructor(
         effectId = msg.effectId,
         restrictionInfo = msg.restrictionInfo,
         summaryLanguageCode = msg.summaryLanguageCode,
-        content = newContent,
+        content = content,
         ephemeralContent = msg.ephemeralContent,
         replyMarkup = msg.replyMarkup,
         ephemeralMessageId = msg.ephemeralMessageId,

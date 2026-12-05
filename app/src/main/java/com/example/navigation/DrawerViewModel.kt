@@ -5,8 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
-import com.example.data.black.BlackRepository
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TelegramRepository
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
@@ -20,10 +20,11 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DrawerUiState(
-    val displayName: String = "Yeasin Ali",
-    val secondaryLine: String = "BLACK & Telegram Dual",
-    val telegramStatus: String = "Telegram: Not signed in",
-    val blackStatus: String = "BLACK: Signed out",
+    val displayName: String = "BLACK MESSENGER",
+    val secondaryLine: String = "Tap to sign in to Telegram",
+    val telegramStatus: String = "Connecting",
+    val profilePhotoPath: String? = null,
+    val isTelegramReady: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val activeUploads: Int = 0
 )
@@ -31,7 +32,6 @@ data class DrawerUiState(
 @HiltViewModel
 class DrawerViewModel @Inject constructor(
     private val tokenStore: SecureTokenStore,
-    private val blackRepository: BlackRepository,
     private val telegramRepository: TelegramRepository,
     private val uploadEngine: UploadEngine
 ) : ViewModel() {
@@ -39,33 +39,33 @@ class DrawerViewModel @Inject constructor(
     val uiState: StateFlow<DrawerUiState> = combine<Any?, DrawerUiState>(
         tokenStore.userProfilePrefsFlow,
         tokenStore.themePreferenceFlow,
-        blackRepository.activeUsernameFlow,
         telegramRepository.authState,
+        telegramRepository.connectionState,
         uploadEngine.uploadsFlow
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
-        val blackUser = values[2] as String?
-        val tdAuth = values[3] as TdLibAuthState
+        val tdAuth = values[2] as TdLibAuthState
+        val conn = values[3] as TdLibConnectionState
         @Suppress("UNCHECKED_CAST")
         val uploads = values[4] as List<UploadTaskUi>
 
-        val tgLine = when (tdAuth) {
-            is TdLibAuthState.Ready -> tdAuth.phoneMasked.ifBlank { tdAuth.userDisplayName }
-            else -> "Telegram: Setup / Sign in"
-        }
-        val blackLine = blackUser?.let { "@$it" } ?: "BLACK: Signed out"
+        val ready = tdAuth as? TdLibAuthState.Ready
+        val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
         val secondary = when {
-            tdAuth is TdLibAuthState.Ready && tdAuth.phoneMasked.isNotBlank() -> tdAuth.phoneMasked
-            blackUser != null -> "@$blackUser"
-            else -> "Powered by Yeasin XYZ"
+            ready?.phoneMasked?.isNotBlank() == true && ready.username != null -> "${ready.phoneMasked} · @${ready.username}"
+            ready?.phoneMasked?.isNotBlank() == true -> ready.phoneMasked
+            ready?.username != null -> "@${ready.username}"
+            else -> "Tap to sign in to Telegram"
         }
+        val status = if (ready != null) conn.label else "Sign in required"
 
         DrawerUiState(
-            displayName = profile.displayName,
+            displayName = name,
             secondaryLine = secondary,
-            telegramStatus = tgLine,
-            blackStatus = blackLine,
+            telegramStatus = status,
+            profilePhotoPath = ready?.profilePhotoPath,
+            isTelegramReady = ready != null,
             themePreference = theme,
             activeUploads = uploads.count {
                 it.state == UploadState.UPLOADING || it.state == UploadState.QUEUED

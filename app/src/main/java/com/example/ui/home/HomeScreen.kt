@@ -1,14 +1,10 @@
 package com.example.ui.home
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,25 +20,30 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +54,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,9 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,20 +76,18 @@ import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
-import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ChatSummary
-import com.example.core.model.SystemMode
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibConnectionState
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 
 @Composable
 fun HomeScreen(
-    onOpenTelegramChats: () -> Unit,
-    onOpenBlackChats: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
+    onOpenChats: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onOpenContacts: () -> Unit,
@@ -105,18 +101,19 @@ fun HomeScreen(
 
     HomeContent(
         state = state,
-        onSelectActiveMode = viewModel::selectActiveMode,
+        onOpenDrawer = onOpenDrawer,
         onSearchQueryChange = viewModel::updateSearchQuery,
-        onToggleDemoChats = viewModel::toggleDemoChats,
-        onOpenTelegramChats = onOpenTelegramChats,
-        onOpenBlackChats = onOpenBlackChats,
+        onSelectFilter = viewModel::selectFilter,
+        onRefreshChats = viewModel::refreshChats,
+        onTogglePin = viewModel::toggleChatPinned,
+        onToggleArchive = viewModel::toggleChatArchived,
+        onToggleMute = viewModel::toggleChatMuted,
+        onOpenChats = onOpenChats,
         onOpenTelegramAuth = onOpenTelegramAuth,
-        onOpenBlackAuth = onOpenBlackAuth,
         onOpenUploadManager = onOpenUploadManager,
         onOpenArchitecture = onOpenArchitecture,
         onOpenContacts = onOpenContacts,
         onOpenSettings = onOpenSettings,
-        onOpenProfile = onOpenProfile,
         onOpenCalls = onOpenCalls,
         onOpenChat = onOpenChat
     )
@@ -126,18 +123,19 @@ fun HomeScreen(
 @Composable
 fun HomeContent(
     state: HomeUiState,
-    onSelectActiveMode: (SystemMode) -> Unit,
+    onOpenDrawer: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
-    onToggleDemoChats: (Boolean) -> Unit,
-    onOpenTelegramChats: () -> Unit,
-    onOpenBlackChats: () -> Unit,
+    onSelectFilter: (ChatFeedFilter) -> Unit,
+    onRefreshChats: () -> Unit,
+    onTogglePin: (ChatSummary) -> Unit = {},
+    onToggleArchive: (ChatSummary) -> Unit = {},
+    onToggleMute: (ChatSummary) -> Unit = {},
+    onOpenChats: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
-    onOpenBlackAuth: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenProfile: () -> Unit = {},
     onOpenCalls: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit
 ) {
@@ -145,38 +143,32 @@ fun HomeContent(
     var showNewChatSheet by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var selectedFilterIndex by remember { mutableIntStateOf(0) } // 0=All, 1=Telegram, 2=BLACK, 3=Unread
+    var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
 
     val totalPendingUploads = state.activeUploadCount + state.queuedUploadCount
-    val visibleChats = remember(state.recentChats, selectedFilterIndex) {
-        when (selectedFilterIndex) {
-            1 -> state.recentChats.filter { it.mode == SystemMode.TELEGRAM }
-            2 -> state.recentChats.filter { it.mode == SystemMode.BLACK }
-            3 -> state.recentChats.filter { it.unreadCount > 0 }
-            else -> state.recentChats
-        }
+    val readyState = state.tdLibAuthState as? TdLibAuthState.Ready
+    val tgReady = readyState != null
+
+    val headerSubtitle = when {
+        !state.isNetworkOnline -> "Waiting for network..."
+        state.isRefreshing -> "Updating..."
+        readyState == null -> "Tap to sign in to Telegram"
+        state.tdLibConnectionState != TdLibConnectionState.READY -> "${state.tdLibConnectionState.label}..."
+        else -> null
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ext.voidBackground)
-    ) {
-        val isCompactScreen = maxWidth < 600.dp
-
-        Scaffold(
-            containerColor = ext.voidBackground,
-            topBar = {
+    Scaffold(
+        containerColor = ext.voidBackground,
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 BlackMastheadBar(
                     title = stringResource(R.string.app_name),
-                    subtitle = if (!state.isNetworkOnline) {
-                        "OFFLINE · RECOVERY ARMED"
-                    } else {
-                        "${state.userProfile.displayName.uppercase()} · DUAL ENGINE"
-                    },
+                    subtitle = headerSubtitle,
+                    showMenu = true,
+                    onMenuClick = onOpenDrawer,
                     isSearchActive = isSearchActive,
                     searchQuery = state.searchQuery,
-                    searchPlaceholder = "Search BLACK & TDLib signals...",
+                    searchPlaceholder = "Search",
                     searchTestTag = "home_search_input",
                     onSearchQueryChange = onSearchQueryChange,
                     onCloseSearch = {
@@ -184,14 +176,6 @@ fun HomeContent(
                         onSearchQueryChange("")
                     },
                     actions = {
-                        IconButton(
-                            onClick = { isSearchActive = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("home_search_toggle_btn")
-                        ) {
-                            Icon(Icons.Filled.Search, contentDescription = "Search signals", tint = ext.cyanAccent)
-                        }
                         if (totalPendingUploads > 0) {
                             IconButton(
                                 onClick = onOpenUploadManager,
@@ -201,37 +185,25 @@ fun HomeContent(
                             ) {
                                 BadgedBox(
                                     badge = {
-                                        Badge(containerColor = ext.cyanAccent, contentColor = Color(0xFF05070A)) {
+                                        Badge(containerColor = ext.cyanAccent, contentColor = Color(0xFF061018)) {
                                             Text(totalPendingUploads.toString())
                                         }
                                     }
                                 ) {
-                                    Icon(Icons.Filled.CloudUpload, contentDescription = "BLACK Transfer", tint = ext.cyanAccent)
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = "Transfer Queue", tint = ext.cyanAccent)
                                 }
                             }
                         }
                         IconButton(
-                            onClick = onOpenSettings,
+                            onClick = { isSearchActive = true },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("home_settings_btn")
+                                .testTag("home_search_toggle_btn")
                         ) {
-                            Icon(Icons.Filled.Settings, contentDescription = "BLACK Settings", tint = ext.subtleText)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .border(1.dp, ext.cyanAccent.copy(alpha = 0.6f), RoundedCornerShape(11.dp))
-                                .testTag("home_profile_avatar_btn")
-                                .clickable { onOpenProfile() }
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_avatar_yeasin),
-                                contentDescription = "Open BLACK Profile",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "Search chats",
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Box {
@@ -241,38 +213,42 @@ fun HomeContent(
                                     .minimumInteractiveComponentSize()
                                     .testTag("home_overflow_menu_btn")
                             ) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = ext.subtleText)
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             DropdownMenu(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Telegram TDLib Login") },
+                                    text = { Text("Refresh Chats") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRefreshChats()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (tgReady) "Telegram Account" else "Sign In to Telegram") },
                                     onClick = {
                                         menuExpanded = false
                                         onOpenTelegramAuth()
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("BLACK Mode Account") },
+                                    text = { Text("Settings") },
                                     onClick = {
                                         menuExpanded = false
-                                        onOpenBlackAuth()
+                                        onOpenSettings()
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("BLACK Transfer Queue") },
+                                    text = { Text("Transfer Queue") },
                                     onClick = {
                                         menuExpanded = false
                                         onOpenUploadManager()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("BLACK Voice & Video Calls") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onOpenCalls()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -286,183 +262,255 @@ fun HomeContent(
                         }
                     }
                 )
-            },
-            floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = { showNewChatSheet = true },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = ext.cyanAccent,
-                    contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
-                    modifier = Modifier
-                        .then(if (isCompactScreen) Modifier.navigationBarsPadding().padding(bottom = 78.dp) else Modifier)
-                        .testTag("home_new_chat_fab"),
-                    icon = { Icon(Icons.Filled.Add, contentDescription = "New Signal") },
-                    text = { Text("New Signal", fontWeight = FontWeight.Bold) }
+
+                // Telegram Underlined Folder Tab Bar
+                TelegramFolderTabStrip(
+                    selectedFilter = state.selectedFilter,
+                    totalUnreadCount = state.totalUnreadCount,
+                    onSelectFilter = onSelectFilter
                 )
             }
-        ) { innerPadding ->
-            Box(
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { showNewChatSheet = true },
+                shape = CircleShape,
+                containerColor = ext.cyanAccent,
+                contentColor = if (ext.isDark) Color(0xFF061018) else Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .testTag("home_new_chat_fab")
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = "New Message")
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(ext.voidBackground),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .background(ext.voidBackground),
-                contentAlignment = Alignment.TopCenter
+                    .widthIn(max = 840.dp),
+                contentPadding = PaddingValues(bottom = 96.dp)
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 840.dp),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = if (isCompactScreen) 156.dp else 88.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Dual-Engine Telemetry Modules
+                if (!tgReady) {
                     item {
-                        val tgReady = state.tdLibAuthState is TdLibAuthState.Ready
-                        val blkReady = state.blackUsername != null
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            HomeEngineTile(
-                                title = "BLACK ENGINE",
-                                status = state.blackUsername?.let { "@$it · ${if (state.blackWsConnected) "WSS LIVE" else "REST"}" }
-                                    ?: "Tap to sign in",
-                                icon = Icons.Filled.Hub,
-                                accent = ext.cyanAccent,
-                                isLive = blkReady,
-                                onClick = if (blkReady) onOpenBlackChats else onOpenBlackAuth,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag(if (blkReady) "open_black_chats_card" else "open_black_auth_btn")
-                            )
-                            HomeEngineTile(
-                                title = "TELEGRAM TDLIB",
-                                status = if (tgReady) state.tdLibConnectionState.label else "Auth via OTP",
-                                icon = Icons.AutoMirrored.Filled.Send,
-                                accent = ext.telegramAccent,
-                                isLive = tgReady,
-                                onClick = if (tgReady) onOpenTelegramChats else onOpenTelegramAuth,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag(if (tgReady) "open_telegram_chats_card" else "open_telegram_auth_btn")
-                            )
-                        }
-                    }
-
-                    // Signal Filter & Demo Toggle Rail
-                    item {
-                        Row(
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable { onOpenTelegramAuth() }
+                                .testTag("open_telegram_auth_btn"),
+                            color = ext.cyanAccent.copy(alpha = if (ext.isDark) 0.12f else 0.10f)
                         ) {
-                            val filters = listOf(
-                                Triple(0, "All Signals", "mode_switch_all"),
-                                Triple(1, "Telegram", "mode_switch_telegram"),
-                                Triple(2, "BLACK", "mode_switch_black"),
-                                Triple(3, "Unread (${state.totalUnreadCount})", "mode_switch_unread")
-                            )
-                            filters.forEach { (idx, label, tag) ->
-                                val selected = selectedFilterIndex == idx
-                                val accent = if (idx == 1) ext.telegramAccent else ext.cyanAccent
-                                HomeFilterCapsule(
-                                    label = label,
-                                    selected = selected,
-                                    accent = accent,
-                                    onClick = {
-                                        selectedFilterIndex = idx
-                                        when (idx) {
-                                            1 -> onSelectActiveMode(SystemMode.TELEGRAM)
-                                            2 -> onSelectActiveMode(SystemMode.BLACK)
-                                        }
-                                    },
-                                    modifier = Modifier.testTag(tag)
-                                )
-                            }
-                            HomeFilterCapsule(
-                                label = if (state.showDemoChats) "Demo: ON" else "Demo: OFF",
-                                selected = state.showDemoChats,
-                                accent = ext.warning,
-                                onClick = { onToggleDemoChats(!state.showDemoChats) },
-                                modifier = Modifier.testTag("home_demo_switch")
-                            )
-                        }
-                    }
-
-                    if (state.showDemoChats) {
-                        item {
-                            IntegrationBanner(
-                                title = "Sample Threads Visible",
-                                body = "Cards tagged [DEMO] preview BLACK CONVERSATIONS offline. Toggle 'Demo' above or sign into either engine for live traffic.",
-                                tone = BannerTone.INFO
-                            )
-                        }
-                    }
-
-                    item {
-                        SectionHeader(
-                            title = "Transmission Feed",
-                            subtitle = "${visibleChats.size} active threads · ${state.totalUnreadCount} unread"
-                        )
-                    }
-
-                    if (visibleChats.isEmpty()) {
-                        item {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = MaterialTheme.shapes.large,
-                                color = ext.cardSurface,
-                                border = BorderStroke(1.dp, ext.cardBorder)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(28.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Forum,
-                                        contentDescription = null,
-                                        tint = ext.cyanAccent,
-                                        modifier = Modifier.size(40.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Sign in to Telegram",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ext.cyanAccent,
+                                        fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "No transmissions yet",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (state.searchQuery.isNotBlank()) {
-                                            "No signals match \"${state.searchQuery}\"."
-                                        } else {
-                                            "Use New Signal below or connect Telegram TDLib / BLACK Mode above."
+                                        text = when (val auth = state.tdLibAuthState) {
+                                            is TdLibAuthState.EnvironmentIncomplete -> auth.detail
+                                            is TdLibAuthState.WaitCode -> "Enter OTP code sent to ${auth.phoneNumberMasked}"
+                                            is TdLibAuthState.WaitPassword -> "Enter your two-step verification password"
+                                            else -> "Connect your phone number via TDLib MTProto"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = ext.subtleText
+                                        color = ext.subtleText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Text(
+                                    text = "SIGN IN",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.cyanAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-                    } else {
-                        items(visibleChats, key = { "${it.mode.name}_${it.id}" }) { chat ->
-                            BlackSignalCard(
-                                chat = chat,
-                                showEngineTag = selectedFilterIndex == 0 || selectedFilterIndex == 3,
-                                onClick = { onOpenChat(chat) },
-                                modifier = Modifier.testTag("home_recent_chat_${chat.id}")
+                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                    }
+                }
+
+                if (state.actionBanner != null) {
+                    item {
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Telegram Sync",
+                                body = state.actionBanner,
+                                tone = BannerTone.WARNING
                             )
                         }
                     }
                 }
+
+                if (state.recentChats.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 28.dp, vertical = 56.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Forum,
+                                    contentDescription = null,
+                                    tint = ext.cyanAccent,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Text(
+                                text = if (!tgReady) "Welcome to BLACK MESSENGER" else "No chats yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    !tgReady -> "Sign in with your Telegram phone number to load your chats, groups, and channels."
+                                    state.searchQuery.isNotBlank() -> "No chats matching \"${state.searchQuery}\"."
+                                    else -> "Tap the pencil button below to message a contact or start a secret chat."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.subtleText
+                            )
+                            Button(
+                                onClick = if (!tgReady) onOpenTelegramAuth else onOpenContacts,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ext.cyanAccent,
+                                    contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                                )
+                            ) {
+                                Text(if (!tgReady) "Start Messaging" else "Browse Contacts", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    items(state.recentChats, key = { it.id }) { chat ->
+                        Box {
+                            BlackSignalCard(
+                                chat = chat,
+                                showTypeTag = false,
+                                onClick = { onOpenChat(chat) },
+                                modifier = Modifier.testTag("home_recent_chat_${chat.id}")
+                            )
+                            IconButton(
+                                onClick = { actionTargetChat = chat },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 2.dp, end = 2.dp)
+                                    .size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Chat actions for ${chat.title}",
+                                    tint = ext.subtleText.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.isSearchingPublic || state.publicSearchResults.isNotEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            SectionHeader(
+                                title = "Global Search",
+                                subtitle = if (state.isSearchingPublic) "Searching Telegram..." else "${state.publicSearchResults.size} public chats"
+                            )
+                        }
+                    }
+                    items(state.publicSearchResults, key = { "public_${it.id}" }) { chat ->
+                        BlackSignalCard(
+                            chat = chat,
+                            showTypeTag = true,
+                            onClick = { onOpenChat(chat) },
+                            modifier = Modifier.testTag("home_public_chat_${chat.id}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    actionTargetChat?.let { target ->
+        ModalBottomSheet(
+            onDismissRequest = { actionTargetChat = null },
+            containerColor = ext.cardSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
+            ) {
+                Text(
+                    text = target.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.PushPin,
+                    title = if (target.isPinned) "Unpin" else "Pin to Top",
+                    tint = ext.cyanAccent,
+                    testTag = "chat_action_pin",
+                    onClick = {
+                        onTogglePin(target)
+                        actionTargetChat = null
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.AutoMirrored.Filled.VolumeOff,
+                    title = if (target.isMuted) "Unmute Notifications" else "Mute Notifications",
+                    tint = ext.subtleText,
+                    testTag = "chat_action_mute",
+                    onClick = {
+                        onToggleMute(target)
+                        actionTargetChat = null
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Public,
+                    title = if (target.isArchived) "Unarchive Chat" else "Archive Chat",
+                    tint = ext.subtleText,
+                    testTag = "chat_action_archive",
+                    onClick = {
+                        onToggleArchive(target)
+                        actionTargetChat = null
+                    }
+                )
             }
         }
     }
@@ -470,76 +518,70 @@ fun HomeContent(
     if (showNewChatSheet) {
         ModalBottomSheet(
             onDismissRequest = { showNewChatSheet = false },
-            containerColor = ext.elevatedSurface
+            containerColor = ext.cardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
             ) {
                 Text(
-                    text = "INITIATE SIGNAL",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ext.cyanAccent,
+                    text = "New Message",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
-                NewSignalActionCard(
-                    icon = Icons.Filled.Hub,
-                    title = "BLACK Engine Console",
-                    subtitle = state.blackUsername?.let { "Signed in as @$it" } ?: "Open BLACK chats, groups & channels",
-                    accent = ext.cyanAccent,
-                    onClick = {
-                        showNewChatSheet = false
-                        onOpenBlackChats()
-                    },
-                    testTag = "open_black_chats_btn"
-                )
-                NewSignalActionCard(
-                    icon = Icons.AutoMirrored.Filled.Send,
-                    title = "Telegram TDLib Console",
-                    subtitle = if (state.tdLibAuthState is TdLibAuthState.Ready) "Connected via MTProto" else "Open Telegram chats or sign in",
-                    accent = ext.telegramAccent,
-                    onClick = {
-                        showNewChatSheet = false
-                        onOpenTelegramChats()
-                    },
-                    testTag = "open_telegram_chats_btn"
-                )
-                NewSignalActionCard(
+                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                TelegramSheetOptionRow(
                     icon = Icons.Filled.Contacts,
-                    title = "BLACK Connect Directory",
-                    subtitle = "Browse Telegram, BLACK & local device contacts",
-                    accent = ext.success,
+                    title = "Select Contact",
+                    tint = ext.cyanAccent,
+                    testTag = "home_sheet_contacts_btn",
                     onClick = {
                         showNewChatSheet = false
                         onOpenContacts()
-                    },
-                    testTag = "home_sheet_contacts_btn"
+                    }
                 )
-                NewSignalActionCard(
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Lock,
+                    title = "New Secret Chat",
+                    tint = ext.success,
+                    testTag = "home_sheet_secret_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        onOpenContacts()
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Public,
+                    title = "Search Public Channels & Bots",
+                    tint = ext.telegramAccent,
+                    testTag = "home_sheet_public_search_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        isSearchActive = true
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Forum,
+                    title = "Browse All Folders",
+                    tint = ext.subtleText,
+                    testTag = "home_sheet_chats_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        onOpenChats()
+                    }
+                )
+                TelegramSheetOptionRow(
                     icon = Icons.Filled.Call,
-                    title = "BLACK Voice & Video Calls",
-                    subtitle = "Dial BLACK peers via WebRTC & inspect call history",
-                    accent = ext.cyanAccent,
+                    title = "Calls Status",
+                    tint = ext.subtleText,
+                    testTag = "home_sheet_calls_btn",
                     onClick = {
                         showNewChatSheet = false
                         onOpenCalls()
-                    },
-                    testTag = "home_sheet_calls_btn"
-                )
-                NewSignalActionCard(
-                    icon = Icons.Filled.Forum,
-                    title = "Inspect Demo Conversation",
-                    subtitle = "Preview original BLACK transmission blocks & composer",
-                    accent = ext.warning,
-                    onClick = {
-                        showNewChatSheet = false
-                        onOpenChat(HomeViewModel.demoRecentChats().first())
-                    },
-                    testTag = "home_sheet_demo_btn"
+                    }
                 )
             }
         }
@@ -547,150 +589,102 @@ fun HomeContent(
 }
 
 @Composable
-private fun HomeEngineTile(
-    title: String,
-    status: String,
-    icon: ImageVector,
-    accent: Color,
-    isLive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun TelegramFolderTabStrip(
+    selectedFilter: ChatFeedFilter,
+    totalUnreadCount: Int,
+    onSelectFilter: (ChatFeedFilter) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
-    Surface(
-        modifier = modifier
-            .clip(MaterialTheme.shapes.large)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(1.dp, if (isLive) accent.copy(alpha = 0.45f) else ext.cardBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(17.dp))
-                }
-                SignalPulseDot(color = if (isLive) ext.success else accent, isActive = isLive)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeFilterCapsule(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val ext = LocalBlackExtendedColors.current
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .minimumInteractiveComponentSize()
-            .clickable { onClick() },
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else ext.cardSurface,
-        border = BorderStroke(1.dp, if (selected) accent else ext.cardBorder)
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) accent else ext.subtleText,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun NewSignalActionCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    accent: Color,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    val ext = LocalBlackExtendedColors.current
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .minimumInteractiveComponentSize()
-            .testTag(testTag)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+            .background(ext.topBarSurface)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Bottom
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.subtleText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            ChatFeedFilter.entries.forEach { filter ->
+                val selected = selectedFilter == filter
+                Column(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_filter_${filter.name.lowercase()}")
+                        .clickable { onSelectFilter(filter) }
+                        .padding(horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) ext.cyanAccent else ext.subtleText,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        if (filter == ChatFeedFilter.UNREAD && totalUnreadCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) ext.cyanAccent else ext.subtleText.copy(alpha = 0.4f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = totalUnreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (ext.isDark && selected) Color(0xFF061018) else Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .background(if (selected) ext.cyanAccent else Color.Transparent)
+                    )
+                }
             }
         }
+        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+    }
+}
+
+@Composable
+private fun TelegramSheetOptionRow(
+    icon: ImageVector,
+    title: String,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+            .clickable { onClick() }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(imageVector = icon, contentDescription = title, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.width(18.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -700,45 +694,14 @@ private fun HomeScreenDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         HomeContent(
             state = HomeUiState(
-                activeMode = SystemMode.BLACK,
-                recentChats = HomeViewModel.demoRecentChats(),
-                totalUnreadCount = 7,
-                blackUsername = "yeasin_ali",
-                blackWsConnected = true
+                tdLibAuthState = TdLibAuthState.Ready("Yeasin Ali", "+880••••12", username = "yeasin_ali"),
+                tdLibConnectionState = TdLibConnectionState.READY
             ),
-            onSelectActiveMode = {},
             onSearchQueryChange = {},
-            onToggleDemoChats = {},
-            onOpenTelegramChats = {},
-            onOpenBlackChats = {},
+            onSelectFilter = {},
+            onRefreshChats = {},
+            onOpenChats = {},
             onOpenTelegramAuth = {},
-            onOpenBlackAuth = {},
-            onOpenUploadManager = {},
-            onOpenArchitecture = {},
-            onOpenContacts = {},
-            onOpenSettings = {},
-            onOpenChat = {}
-        )
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun HomeScreenLightPreview() {
-    BlackMessengerTheme(themePreference = ThemePreference.LIGHT) {
-        HomeContent(
-            state = HomeUiState(
-                activeMode = SystemMode.TELEGRAM,
-                recentChats = HomeViewModel.demoRecentChats(),
-                totalUnreadCount = 7
-            ),
-            onSelectActiveMode = {},
-            onSearchQueryChange = {},
-            onToggleDemoChats = {},
-            onOpenTelegramChats = {},
-            onOpenBlackChats = {},
-            onOpenTelegramAuth = {},
-            onOpenBlackAuth = {},
             onOpenUploadManager = {},
             onOpenArchitecture = {},
             onOpenContacts = {},

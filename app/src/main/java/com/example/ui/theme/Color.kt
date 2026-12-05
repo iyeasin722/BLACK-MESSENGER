@@ -2,51 +2,53 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// BLACK MESSENGER 1.0 Original Dark Palette ("Deep Void + Graphite + Electric Cyan")
-val BlackVoid = Color(0xFF05070A)
-val GraphiteBase = Color(0xFF0C1016)
-val GraphiteElevated = Color(0xFF131922)
-val GraphiteHighlight = Color(0xFF1B2330)
-val GraphiteBorder = Color(0xFF232E3E)
+// Telegram-Aligned BLACK Dark Palette ("AMOLED Night + Telegram Sky Cyan")
+val BlackVoid = Color(0xFF0A0E14)
+val GraphiteBase = Color(0xFF131A22)
+val GraphiteElevated = Color(0xFF1A232E)
+val GraphiteHighlight = Color(0xFF222E3D)
+val GraphiteBorder = Color(0xFF232F3E)
 
-val ElectricCyan = Color(0xFF00E5FF)
-val CyanSoft = Color(0xFF67F2FF)
-val CyanDeepTint = Color(0xFF07262E)
-val OutgoingDarkSurface = Color(0xFF08232B)
+val ElectricCyan = Color(0xFF29B6F6)
+val CyanSoft = Color(0xFF67E8F9)
+val CyanDeepTint = Color(0xFF0B293D)
+val OutgoingDarkSurface = Color(0xFF1A4B6E)
 
-val TelegramIceBlue = Color(0xFF38BDF8)
-val TelegramIceTint = Color(0xFF0A2438)
+val TelegramIceBlue = Color(0xFF2AABEE)
+val TelegramIceTint = Color(0xFF102A3F)
 
-val PureSignalWhite = Color(0xFFF4F7FB)
-val GraphiteMuted = Color(0xFF8C9AB0)
+val PureSignalWhite = Color(0xFFF3F6FA)
+val GraphiteMuted = Color(0xFF8A9AA9)
 
-// BLACK MESSENGER 1.0 Original Light Palette ("Alabaster Graphite + Daylight Cyan")
-val DaylightCanvas = Color(0xFFF2F5F9)
+// Telegram-Aligned Light Palette ("Crisp White + Telegram Blue")
+val DaylightCanvas = Color(0xFFF4F6F9)
 val DaylightSurface = Color(0xFFFFFFFF)
-val DaylightElevated = Color(0xFFE7EDF4)
-val DaylightBorder = Color(0xFFCFD9E6)
+val DaylightElevated = Color(0xFFE9EEF3)
+val DaylightBorder = Color(0xFFDCE3EC)
 
-val DaylightCyan = Color(0xFF007C91)
-val DaylightCyanBright = Color(0xFF00A3BE)
-val DaylightCyanTint = Color(0xFFDDF7FB)
-val OutgoingLightSurface = Color(0xFFE2F8FC)
+val DaylightCyan = Color(0xFF2AABEE)
+val DaylightCyanBright = Color(0xFF0099E5)
+val DaylightCyanTint = Color(0xFFE3F4FD)
+val OutgoingLightSurface = Color(0xFFE3F5FF)
 
-val DaylightIceBlue = Color(0xFF0284C7)
-val DaylightInk = Color(0xFF0B1118)
-val DaylightMuted = Color(0xFF4F5F73)
+val DaylightIceBlue = Color(0xFF517DA2)
+val DaylightInk = Color(0xFF111827)
+val DaylightMuted = Color(0xFF6B7C8D)
 
 // Semantic Signal Tokens
-val SignalEmerald = Color(0xFF10D990)
-val SignalAmber = Color(0xFFFFB020)
-val SignalCrimson = Color(0xFFFF4D6D)
+val SignalEmerald = Color(0xFF22C55E)
+val SignalAmber = Color(0xFFF59E0B)
+val SignalCrimson = Color(0xFFEF4444)
 
-// Original Monogram Swatches (Graphite-balanced, high-contrast for squircle tiles)
-val BlackMonogramSwatches = listOf(
-    Color(0xFF0099B8),
-    Color(0xFF0284C7),
-    Color(0xFF0F766E),
-    Color(0xFF4F46E5),
-    Color(0xFF7C3AED),
-    Color(0xFFBE185D),
-    Color(0xFFD97706)
+// Classic Telegram Avatar Gradient Pairs (top -> bottom)
+val TelegramAvatarGradientPairs: List<Pair<Color, Color>> = listOf(
+    Color(0xFFFF885E) to Color(0xFFE55039),
+    Color(0xFF72D5FD) to Color(0xFF2A9EF1),
+    Color(0xFFA0DE7E) to Color(0xFF4FB356),
+    Color(0xFF9F8BFF) to Color(0xFF6C5CE7),
+    Color(0xFFFFCD6A) to Color(0xFFE88B38),
+    Color(0xFF66D3E8) to Color(0xFF16A0B8),
+    Color(0xFFFF7EB3) to Color(0xFFD63B7A)
 )
+
+val BlackMonogramSwatches = TelegramAvatarGradientPairs.map { it.second }

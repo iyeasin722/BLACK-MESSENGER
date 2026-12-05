@@ -1,6 +1,5 @@
 package com.example.ui.chats
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,24 +20,24 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddComment
-import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +45,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,7 +55,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,17 +66,16 @@ import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
-import com.example.core.designsystem.SignalPulseDot
+import com.example.core.designsystem.SectionHeader
 import com.example.core.model.ChatSummary
-import com.example.core.model.ChatType
-import com.example.core.model.SystemMode
 import com.example.core.model.ThemePreference
+import com.example.ui.home.ChatFeedFilter
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 
 @Composable
 fun ChatListScreen(
-    mode: SystemMode,
+    showBackButton: Boolean = true,
     onBack: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenAuth: () -> Unit,
@@ -85,11 +83,11 @@ fun ChatListScreen(
     onOpenContacts: () -> Unit,
     viewModel: ChatListViewModel = hiltViewModel()
 ) {
-    val flow = remember(mode) { viewModel.uiStateFor(mode) }
-    val state by flow.collectAsStateWithLifecycle()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     ChatListContent(
         state = state,
+        showBackButton = showBackButton,
         onBack = onBack,
         onOpenChat = onOpenChat,
         onOpenAuth = onOpenAuth,
@@ -97,8 +95,10 @@ fun ChatListScreen(
         onOpenContacts = onOpenContacts,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectFilter = viewModel::selectFilter,
-        onToggleDemoChats = viewModel::toggleDemoChats,
-        onRefreshChats = { viewModel.refreshChats(mode) }
+        onRefreshChats = viewModel::refreshChats,
+        onTogglePin = viewModel::toggleChatPinned,
+        onToggleArchive = viewModel::toggleChatArchived,
+        onToggleMute = viewModel::toggleChatMuted
     )
 }
 
@@ -106,133 +106,159 @@ fun ChatListScreen(
 @Composable
 fun ChatListContent(
     state: ChatListUiState,
+    showBackButton: Boolean = true,
     onBack: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenAuth: () -> Unit,
     onOpenUploads: () -> Unit,
     onOpenContacts: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onSelectFilter: (ChatType?) -> Unit,
-    onToggleDemoChats: (Boolean) -> Unit,
-    onRefreshChats: () -> Unit
+    onSelectFilter: (ChatFeedFilter) -> Unit,
+    onRefreshChats: () -> Unit,
+    onTogglePin: (ChatSummary) -> Unit = {},
+    onToggleArchive: (ChatSummary) -> Unit = {},
+    onToggleMute: (ChatSummary) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
-    val mode = state.mode
-    val engineAccent = if (mode == SystemMode.TELEGRAM) ext.telegramAccent else ext.cyanAccent
+    val accent = ext.cyanAccent
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var showBlackComposeSheet by remember { mutableStateOf(false) }
-    var pendingEntryTitle by remember { mutableStateOf<String?>(null) }
-
-    val filterOptions: List<Pair<String, ChatType?>> = listOf(
-        "All" to null,
-        "Private" to ChatType.PRIVATE,
-        "Groups" to ChatType.GROUP,
-        "Channels" to ChatType.CHANNEL
-    )
+    var selectedChatForActions by remember { mutableStateOf<ChatSummary?>(null) }
 
     Scaffold(
         containerColor = ext.voidBackground,
         topBar = {
-            BlackMastheadBar(
-                title = if (mode == SystemMode.TELEGRAM) "TELEGRAM ENGINE" else "BLACK ENGINE",
-                subtitle = state.accountTitle.uppercase(),
-                showBack = true,
-                onBack = onBack,
-                backTestTag = "chatlist_back_btn",
-                isSearchActive = isSearchActive,
-                searchQuery = state.searchQuery,
-                searchPlaceholder = "Search ${mode.displayName} chats...",
-                searchTestTag = "chat_search_input",
-                onSearchQueryChange = onSearchQueryChange,
-                onCloseSearch = {
-                    isSearchActive = false
-                    onSearchQueryChange("")
-                },
-                actions = {
-                    IconButton(
-                        onClick = { isSearchActive = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("chatlist_search_btn")
-                    ) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search chats", tint = engineAccent)
-                    }
-                    IconButton(
-                        onClick = onRefreshChats,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("refresh_chats_btn")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh chats", tint = ext.subtleText)
-                    }
-                    Box {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                BlackMastheadBar(
+                    title = "Chats",
+                    subtitle = if (state.isConnected) null else state.accountTitle,
+                    showBack = showBackButton,
+                    onBack = onBack,
+                    backTestTag = "chatlist_back_btn",
+                    isSearchActive = isSearchActive,
+                    searchQuery = state.searchQuery,
+                    searchPlaceholder = "Search chats or @username...",
+                    searchTestTag = "chat_search_input",
+                    onSearchQueryChange = onSearchQueryChange,
+                    onCloseSearch = {
+                        isSearchActive = false
+                        onSearchQueryChange("")
+                    },
+                    actions = {
                         IconButton(
-                            onClick = { menuExpanded = true },
+                            onClick = { isSearchActive = true },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("chatlist_more_btn")
+                                .testTag("chatlist_search_btn")
                         ) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = ext.subtleText)
+                            Icon(Icons.Filled.Search, contentDescription = "Search chats", tint = MaterialTheme.colorScheme.onSurface)
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
+                        IconButton(
+                            onClick = onRefreshChats,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("refresh_chats_btn")
                         ) {
-                            DropdownMenuItem(
-                                text = { Text(if (state.isConnected) "Manage Account" else "Sign In / Setup") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenAuth()
-                                },
-                                modifier = Modifier.testTag("chatlist_auth_btn")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("BLACK Transfer (${state.activeUploadCount} active)") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenUploads()
-                                },
-                                modifier = Modifier.testTag("chatlist_uploads_btn")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("BLACK Connect") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenContacts()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (state.showDemoChats) "Hide Demo Previews" else "Show Demo Previews") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onToggleDemoChats(!state.showDemoChats)
-                                },
-                                modifier = Modifier.testTag("preview_layout_switch")
-                            )
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh chats", tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chatlist_more_btn")
+                            ) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onSurface)
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (state.isConnected) "Telegram Account" else "Sign In to Telegram") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenAuth()
+                                    },
+                                    modifier = Modifier.testTag("chatlist_auth_btn")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Transfer Queue (${state.activeUploadCount} active)") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenUploads()
+                                    },
+                                    modifier = Modifier.testTag("chatlist_uploads_btn")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Contacts") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenContacts()
+                                    }
+                                )
+                            }
                         }
                     }
+                )
+
+                // Telegram Underlined Folder Strip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ext.topBarSurface)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ChatFeedFilter.entries.forEach { filter ->
+                            val selected = state.selectedFilter == filter
+                            Column(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSelectFilter(filter) }
+                                    .padding(horizontal = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) accent else ext.subtleText,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(vertical = 10.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                        .background(if (selected) accent else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                 }
-            )
+            }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            FloatingActionButton(
                 onClick = {
-                    if (mode == SystemMode.BLACK) {
-                        showBlackComposeSheet = true
-                    } else if (!state.isConnected) {
-                        onOpenAuth()
-                    } else {
-                        onOpenContacts()
-                    }
+                    if (!state.isConnected) onOpenAuth() else onOpenContacts()
                 },
-                shape = RoundedCornerShape(18.dp),
-                containerColor = engineAccent,
-                contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White,
-                modifier = Modifier.testTag("chatlist_new_fab"),
-                icon = { Icon(Icons.Filled.Add, contentDescription = "New message") },
-                text = { Text("New ${mode.displayName}", fontWeight = FontWeight.Bold) }
-            )
+                shape = CircleShape,
+                containerColor = accent,
+                contentColor = if (ext.isDark) Color(0xFF061018) else Color.White,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .testTag("chatlist_new_fab")
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = "New message")
+            }
         }
     ) { innerPadding ->
         Box(
@@ -246,162 +272,149 @@ fun ChatListContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 92.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(bottom = 92.dp)
             ) {
-                // Filter Capsule Rail
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        filterOptions.forEach { (label, type) ->
-                            val selected = state.selectedFilter == type
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { onSelectFilter(type) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) engineAccent.copy(alpha = 0.16f) else ext.cardSurface,
-                                border = BorderStroke(1.dp, if (selected) engineAccent else ext.cardBorder)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) engineAccent else ext.subtleText,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (!state.isConnected) {
                     item {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.large)
-                                .clickable { onOpenAuth() },
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, engineAccent.copy(alpha = 0.42f))
+                                .clickable { onOpenAuth() }
+                                .testTag("account_card_action_btn"),
+                            color = accent.copy(alpha = if (ext.isDark) 0.12f else 0.10f)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    SignalPulseDot(color = engineAccent, isActive = false)
-                                    Column {
-                                        Text(
-                                            text = if (mode == SystemMode.TELEGRAM) "Telegram TDLib Auth Required" else "BLACK Server Auth Required",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = engineAccent
-                                        )
-                                        Text(
-                                            text = state.connectionSummary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ext.subtleText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Sign in to Telegram",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = state.connectionSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.subtleText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                TextButton(
-                                    onClick = onOpenAuth,
-                                    modifier = Modifier.testTag("account_card_action_btn")
-                                ) {
-                                    Text("Authenticate", color = engineAccent)
-                                }
+                                Text("SIGN IN", style = MaterialTheme.typography.labelLarge, color = accent, fontWeight = FontWeight.Bold)
                             }
                         }
+                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                     }
                 }
 
                 if (state.statusError != null) {
                     item {
-                        IntegrationBanner(
-                            title = "Sync Error",
-                            body = state.statusError,
-                            tone = BannerTone.WARNING
-                        )
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Sync Error",
+                                body = state.statusError,
+                                tone = BannerTone.WARNING
+                            )
+                        }
                     }
                 }
 
                 if (state.chats.isEmpty()) {
                     item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 28.dp, vertical = 56.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Forum,
-                                    contentDescription = null,
-                                    tint = engineAccent,
-                                    modifier = Modifier.size(44.dp)
+                                Icon(Icons.Filled.Forum, contentDescription = null, tint = accent, modifier = Modifier.size(34.dp))
+                            }
+                            Text(
+                                text = "No chats in this folder",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Sign in with your Telegram phone number or message a contact to start a conversation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.subtleText
+                            )
+                            Button(
+                                onClick = if (state.isConnected) onOpenContacts else onOpenAuth,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("empty_state_auth_btn"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
                                 )
-                                Text(
-                                    text = "No ${mode.displayName} transmissions",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (mode == SystemMode.TELEGRAM) {
-                                        "Sign in with your Telegram phone + OTP (and TELEGRAM_API_ID / TELEGRAM_API_HASH in Secrets) to load real MTProto chats."
-                                    } else {
-                                        "Connect the BLACK Node.js backend and sign in with your BLACK account, or enable Demo Previews from the menu."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ext.subtleText
-                                )
-                                Button(
-                                    onClick = onOpenAuth,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("empty_state_auth_btn"),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = engineAccent,
-                                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                                    )
-                                ) {
-                                    Text(if (mode == SystemMode.TELEGRAM) "Open TDLib Login" else "Sign In / Register")
-                                }
+                            ) {
+                                Text(if (state.isConnected) "Open Contacts" else "Sign In with Telegram")
                             }
                         }
                     }
                 } else {
                     items(state.chats, key = { it.id }) { chat ->
+                        Box {
+                            BlackSignalCard(
+                                chat = chat,
+                                showTypeTag = false,
+                                onClick = { onOpenChat(chat) },
+                                modifier = Modifier.testTag("chat_item_${chat.id}")
+                            )
+                            IconButton(
+                                onClick = { selectedChatForActions = chat },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 2.dp, end = 2.dp)
+                                    .size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Manage ${chat.title}",
+                                    tint = ext.subtleText.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.isSearchingPublic || state.publicResults.isNotEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            SectionHeader(
+                                title = "Global Search",
+                                subtitle = if (state.isSearchingPublic) "Searching Telegram..." else "${state.publicResults.size} matches"
+                            )
+                        }
+                    }
+                    items(state.publicResults, key = { "public_${it.id}" }) { chat ->
                         BlackSignalCard(
                             chat = chat,
-                            showEngineTag = false,
+                            showTypeTag = true,
                             onClick = { onOpenChat(chat) },
-                            modifier = Modifier.testTag("chat_item_${chat.id}")
+                            modifier = Modifier.testTag("chat_public_item_${chat.id}")
                         )
                     }
                 }
@@ -409,136 +422,67 @@ fun ChatListContent(
         }
     }
 
-    if (showBlackComposeSheet) {
+    selectedChatForActions?.let { target ->
         ModalBottomSheet(
-            onDismissRequest = { showBlackComposeSheet = false },
-            containerColor = ext.elevatedSurface
+            onDismissRequest = { selectedChatForActions = null },
+            containerColor = ext.cardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
             ) {
                 Text(
-                    text = "CREATE BLACK SIGNAL",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ext.cyanAccent,
+                    text = target.title,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
-                ComposeSheetRow(
-                    icon = Icons.Filled.AddComment,
-                    label = "New Direct Chat",
-                    testTag = "black_new_chat_chip",
-                    onClick = {
-                        showBlackComposeSheet = false
-                        pendingEntryTitle = "New BLACK Conversation"
-                    }
-                )
-                ComposeSheetRow(
-                    icon = Icons.Outlined.Group,
-                    label = "New Group Space",
-                    testTag = "black_new_group_chip",
-                    onClick = {
-                        showBlackComposeSheet = false
-                        pendingEntryTitle = "Create BLACK Group"
-                    }
-                )
-                ComposeSheetRow(
-                    icon = Icons.Outlined.Campaign,
-                    label = "New Broadcast Channel",
-                    testTag = "black_new_channel_chip",
-                    onClick = {
-                        showBlackComposeSheet = false
-                        pendingEntryTitle = "Create BLACK Channel"
-                    }
-                )
-                ComposeSheetRow(
-                    icon = Icons.Filled.Contacts,
-                    label = "Browse BLACK Connect",
-                    testTag = "black_contacts_chip",
-                    onClick = {
-                        showBlackComposeSheet = false
-                        onOpenContacts()
-                    }
-                )
-            }
-        }
-    }
-
-    pendingEntryTitle?.let { dialogTitle ->
-        AlertDialog(
-            onDismissRequest = { pendingEntryTitle = null },
-            containerColor = ext.elevatedSurface,
-            title = { Text(dialogTitle) },
-            text = {
-                Text(
-                    if (state.isConnected) {
-                        "Backend conversation creation endpoint is ready once the BLACK Node.js server is active, or you can inspect a demo thread now."
-                    } else {
-                        "Sign in to your BLACK Mode account to create persistent server chats, groups, or channels—or preview BLACK CONVERSATIONS with labeled demo data."
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingEntryTitle = null
-                        onOpenAuth()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ext.cyanAccent,
-                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                    )
+                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onTogglePin(target)
+                            selectedChatForActions = null
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (state.isConnected) "Account Status" else "Sign In")
+                    Icon(Icons.Filled.PushPin, contentDescription = null, tint = accent)
+                    Text(if (target.isPinned) "Unpin" else "Pin to Top")
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        val preview = ChatListViewModel.sampleDemoChats(SystemMode.BLACK).first()
-                        pendingEntryTitle = null
-                        onOpenChat(preview)
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onToggleMute(target)
+                            selectedChatForActions = null
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Inspect Demo Chat", color = ext.cyanAccent)
+                    Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null, tint = ext.subtleText)
+                    Text(if (target.isMuted) "Unmute Notifications" else "Mute Notifications")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onToggleArchive(target)
+                            selectedChatForActions = null
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Public, contentDescription = null, tint = ext.subtleText)
+                    Text(if (target.isArchived) "Unarchive Chat" else "Archive Chat")
                 }
             }
-        )
-    }
-}
-
-@Composable
-private fun ComposeSheetRow(
-    icon: ImageVector,
-    label: String,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    val ext = LocalBlackExtendedColors.current
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .minimumInteractiveComponentSize()
-            .testTag(testTag)
-            .clickable { onClick() },
-        shape = MaterialTheme.shapes.large,
-        color = ext.cardSurface,
-        border = BorderStroke(1.dp, ext.cardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = label, tint = ext.cyanAccent, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -549,11 +493,10 @@ private fun TelegramChatListDarkPreview() {
     BlackMessengerTheme(themePreference = ThemePreference.DARK) {
         ChatListContent(
             state = ChatListUiState(
-                mode = SystemMode.TELEGRAM,
-                chats = ChatListViewModel.sampleDemoChats(SystemMode.TELEGRAM),
+                chats = emptyList(),
                 isConnected = false,
                 connectionSummary = "TDLib MTProto requires phone + OTP + 2FA authentication.",
-                accountTitle = "connecting..."
+                accountTitle = "Signed Out"
             ),
             onOpenChat = {},
             onOpenAuth = {},
@@ -561,7 +504,6 @@ private fun TelegramChatListDarkPreview() {
             onOpenContacts = {},
             onSearchQueryChange = {},
             onSelectFilter = {},
-            onToggleDemoChats = {},
             onRefreshChats = {}
         )
     }

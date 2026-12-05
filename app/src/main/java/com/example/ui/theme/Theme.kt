@@ -33,6 +33,8 @@ data class BlackExtendedColors(
     val warning: Color,
     val danger: Color,
     val subtleText: Color,
+    val topBarSurface: Color,
+    val drawerHeaderBackground: Color,
     val isDark: Boolean
 )
 
@@ -44,32 +46,34 @@ val LocalBlackExtendedColors = staticCompositionLocalOf {
         cardSurface = GraphiteBase,
         elevatedSurface = GraphiteElevated,
         cardBorder = GraphiteBorder,
-        divider = Color(0xFF1A222E),
-        chatCanvas = BlackVoid,
-        incomingBubble = GraphiteElevated,
+        divider = Color(0xFF1D2632),
+        chatCanvas = Color(0xFF080C11),
+        incomingBubble = Color(0xFF18222D),
         outgoingBubble = OutgoingDarkSurface,
-        outgoingBorder = ElectricCyan.copy(alpha = 0.42f),
-        dockSurface = GraphiteElevated,
+        outgoingBorder = ElectricCyan.copy(alpha = 0.25f),
+        dockSurface = GraphiteBase,
         unreadBadge = ElectricCyan,
         success = SignalEmerald,
         warning = SignalAmber,
         danger = SignalCrimson,
         subtleText = GraphiteMuted,
+        topBarSurface = Color(0xFF141C25),
+        drawerHeaderBackground = Color(0xFF17222E),
         isDark = true
     )
 }
 
 private val BlackOriginalDarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
-    onPrimary = BlackVoid,
+    onPrimary = Color(0xFF061018),
     primaryContainer = CyanDeepTint,
     onPrimaryContainer = CyanSoft,
     secondary = TelegramIceBlue,
-    onSecondary = BlackVoid,
+    onSecondary = Color(0xFF061018),
     secondaryContainer = TelegramIceTint,
     onSecondaryContainer = Color(0xFFBAE6FD),
     tertiary = SignalEmerald,
-    onTertiary = BlackVoid,
+    onTertiary = Color(0xFF061018),
     background = BlackVoid,
     onBackground = PureSignalWhite,
     surface = GraphiteBase,
@@ -77,7 +81,7 @@ private val BlackOriginalDarkColorScheme = darkColorScheme(
     surfaceVariant = GraphiteElevated,
     onSurfaceVariant = GraphiteMuted,
     outline = GraphiteBorder,
-    outlineVariant = Color(0xFF1A222E),
+    outlineVariant = Color(0xFF1D2632),
     error = SignalCrimson,
     onError = Color.White
 )
@@ -86,7 +90,7 @@ private val BlackOriginalLightColorScheme = lightColorScheme(
     primary = DaylightCyan,
     onPrimary = Color.White,
     primaryContainer = DaylightCyanTint,
-    onPrimaryContainer = Color(0xFF00262D),
+    onPrimaryContainer = Color(0xFF00273D),
     secondary = DaylightIceBlue,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE0F2FE),
@@ -100,7 +104,7 @@ private val BlackOriginalLightColorScheme = lightColorScheme(
     surfaceVariant = DaylightElevated,
     onSurfaceVariant = DaylightMuted,
     outline = DaylightBorder,
-    outlineVariant = Color(0xFFE1E8F0),
+    outlineVariant = Color(0xFFE5EAF0),
     error = SignalCrimson,
     onError = Color.White
 )
@@ -109,8 +113,8 @@ val BlackMessengerShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(26.dp)
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
@@ -140,38 +144,42 @@ fun BlackMessengerTheme(
             cardSurface = GraphiteBase,
             elevatedSurface = GraphiteElevated,
             cardBorder = GraphiteBorder,
-            divider = Color(0xFF1A222E),
-            chatCanvas = BlackVoid,
-            incomingBubble = GraphiteElevated,
+            divider = Color(0xFF1D2632),
+            chatCanvas = Color(0xFF080C11),
+            incomingBubble = Color(0xFF18222D),
             outgoingBubble = OutgoingDarkSurface,
-            outgoingBorder = ElectricCyan.copy(alpha = 0.42f),
-            dockSurface = GraphiteElevated,
+            outgoingBorder = ElectricCyan.copy(alpha = 0.25f),
+            dockSurface = GraphiteBase,
             unreadBadge = ElectricCyan,
             success = SignalEmerald,
             warning = SignalAmber,
             danger = SignalCrimson,
             subtleText = GraphiteMuted,
+            topBarSurface = Color(0xFF141C25),
+            drawerHeaderBackground = Color(0xFF17222E),
             isDark = true
         )
     } else {
         BlackExtendedColors(
             cyanAccent = DaylightCyan,
             telegramAccent = DaylightIceBlue,
-            voidBackground = DaylightCanvas,
+            voidBackground = DaylightSurface,
             cardSurface = DaylightSurface,
             elevatedSurface = DaylightElevated,
             cardBorder = DaylightBorder,
-            divider = Color(0xFFE1E8F0),
-            chatCanvas = DaylightCanvas,
+            divider = Color(0xFFE6ECF2),
+            chatCanvas = Color(0xFFE3EBF1),
             incomingBubble = DaylightSurface,
             outgoingBubble = OutgoingLightSurface,
-            outgoingBorder = DaylightCyan.copy(alpha = 0.35f),
+            outgoingBorder = DaylightCyan.copy(alpha = 0.18f),
             dockSurface = DaylightSurface,
             unreadBadge = DaylightCyan,
             success = SignalEmerald,
             warning = SignalAmber,
             danger = SignalCrimson,
             subtleText = DaylightMuted,
+            topBarSurface = DaylightSurface,
+            drawerHeaderBackground = Color(0xFF517DA2),
             isDark = false
         )
     }

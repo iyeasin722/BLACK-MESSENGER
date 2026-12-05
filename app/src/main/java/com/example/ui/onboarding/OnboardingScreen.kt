@@ -1,7 +1,15 @@
 package com.example.ui.onboarding
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,92 +24,96 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMonolithMark
 import com.example.core.designsystem.HonestStatusChip
-import com.example.core.model.ThemePreference
+import com.example.core.designsystem.IntegrationBanner
 import com.example.core.security.SecureTokenStore
-import com.example.ui.theme.BlackMessengerTheme
+import com.example.tdlib.TdLibAuthState
+import com.example.ui.auth.CountryPickerBottomSheet
+import com.example.ui.auth.TelegramAuthUiState
+import com.example.ui.auth.TelegramAuthViewModel
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-private data class OnboardingPageData(
-    val tag: String,
-    val title: String,
-    val description: String,
-    val footnote: String,
-    val icon: ImageVector?,
-    val useMonolithMark: Boolean = false,
-    val isTelegramAccent: Boolean = false
-)
-
-private val ONBOARDING_PAGES = listOf(
-    OnboardingPageData(
-        tag = "HYBRID CORE 1.0",
-        title = "BLACK MESSENGER",
-        description = "An original dual-engine messaging cockpit. Run Telegram Mode and BLACK Mode side-by-side with isolated logins, encrypted local databases, and clean unified navigation.",
-        footnote = "Powered by Yeasin XYZ · Android Keystore AES-256-GCM",
-        icon = null,
-        useMonolithMark = true
-    ),
-    OnboardingPageData(
-        tag = "ENGINE 01 · MTPROTO",
-        title = "Telegram TDLib Mode",
-        description = "Genuine Telegram user-client built on official TDLib MTProto with phone OTP, 2FA verification, private chats, groups, channels, and resumable media sync.",
-        footnote = "Requires my.telegram.org api_id & api_hash",
-        icon = Icons.AutoMirrored.Filled.Send,
-        isTelegramAccent = true
-    ),
-    OnboardingPageData(
-        tag = "ENGINE 02 · INDEPENDENT",
-        title = "BLACK Cloud Mode",
-        description = "Dedicated messaging infrastructure powered by Node.js, TypeScript, PostgreSQL, and WebSocket with custom @usernames, spaces, chunked transfers, and moderation.",
-        footnote = "Zero token sharing with Telegram · Isolated REST + WSS",
-        icon = Icons.Filled.Hub
-    )
-)
+private enum class OnboardingStep {
+    WELCOME,
+    TELEGRAM_AUTH,
+    PERMISSIONS
+}
 
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
     private val tokenStore: SecureTokenStore
 ) : ViewModel() {
 
-    fun completeOnboarding(onFinished: () -> Unit) {
+    fun completeOnboarding(permissionsGrantedStep: Boolean, onFinished: () -> Unit) {
         viewModelScope.launch {
             tokenStore.setOnboardingCompleted(true)
+            if (permissionsGrantedStep) {
+                tokenStore.setPermissionsCompleted(true)
+            }
             onFinished()
         }
     }
@@ -110,20 +122,30 @@ class OnboardingViewModel @Inject constructor(
 @Composable
 fun OnboardingScreen(
     onFinished: () -> Unit,
-    viewModel: OnboardingViewModel = hiltViewModel()
-) {
-    OnboardingContent(
-        onComplete = { viewModel.completeOnboarding(onFinished) }
-    )
-}
-
-@Composable
-fun OnboardingContent(
-    onComplete: () -> Unit
+    viewModel: OnboardingViewModel = hiltViewModel(),
+    authViewModel: TelegramAuthViewModel = hiltViewModel()
 ) {
     val ext = LocalBlackExtendedColors.current
-    val pagerState = rememberPagerState(pageCount = { ONBOARDING_PAGES.size })
-    val scope = rememberCoroutineScope()
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+    val authUiState by authViewModel.uiState.collectAsStateWithLifecycle()
+
+    var currentStep by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
+    var showLegalDialogTitle by remember { mutableStateOf<String?>(null) }
+    var showCountryPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(authUiState.authState) {
+        if (authUiState.authState is TdLibAuthState.Ready && currentStep == OnboardingStep.TELEGRAM_AUTH) {
+            currentStep = OnboardingStep.PERMISSIONS
+        }
+    }
+
+    BackHandler(enabled = currentStep != OnboardingStep.WELCOME) {
+        currentStep = when (currentStep) {
+            OnboardingStep.WELCOME -> OnboardingStep.WELCOME
+            OnboardingStep.TELEGRAM_AUTH -> OnboardingStep.WELCOME
+            OnboardingStep.PERMISSIONS -> OnboardingStep.WELCOME
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -131,192 +153,782 @@ fun OnboardingContent(
             .background(ext.voidBackground)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 22.dp, vertical = 16.dp),
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .widthIn(max = 520.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BlackMonolithMark(size = 26.dp)
-                    Text(
-                        text = "ORIGINAL 1.0",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.subtleText,
-                        letterSpacing = 1.2.sp
+            when (currentStep) {
+                OnboardingStep.WELCOME -> {
+                    WelcomeStepContent(
+                        onStartMessaging = { currentStep = OnboardingStep.TELEGRAM_AUTH },
+                        onOpenTos = { showLegalDialogTitle = "Terms of Service" },
+                        onOpenPrivacy = { showLegalDialogTitle = "Privacy Policy" },
+                        onExploreWorkspace = {
+                            viewModel.completeOnboarding(permissionsGrantedStep = false, onFinished = onFinished)
+                        }
                     )
                 }
-                TextButton(
-                    onClick = onComplete,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("onboarding_skip_btn")
+
+                OnboardingStep.TELEGRAM_AUTH -> {
+                    TelegramOnboardingAuthStep(
+                        authUiState = authUiState,
+                        authViewModel = authViewModel,
+                        onBack = { currentStep = OnboardingStep.WELCOME },
+                        onOpenCountryPicker = { showCountryPicker = true },
+                        onContinuePermissionsLater = {
+                            currentStep = OnboardingStep.PERMISSIONS
+                        }
+                    )
+                }
+
+                OnboardingStep.PERMISSIONS -> {
+                    PermissionsStepContent(
+                        onBack = { currentStep = OnboardingStep.WELCOME },
+                        onFinish = {
+                            viewModel.completeOnboarding(permissionsGrantedStep = true, onFinished = onFinished)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCountryPicker) {
+        CountryPickerBottomSheet(
+            selectedCountry = authUiState.selectedCountry,
+            onSelectCountry = authViewModel::selectCountry,
+            onDismiss = { showCountryPicker = false }
+        )
+    }
+
+    if (showLegalDialogTitle != null) {
+        val title = showLegalDialogTitle ?: "Legal"
+        val body = if (title == "Terms of Service") {
+            "BLACK MESSENGER is an independent third-party Telegram Android client built by Yeasin Ali (Powered by Yeasin XYZ). " +
+                "All messaging transport, user accounts, cloud chats, groups, channels, and media delivery run over Telegram's official MTProto servers via TDLib. " +
+                "By signing in, you agree to comply with Telegram's Terms of Service alongside responsible usage of BLACK MESSENGER."
+        } else {
+            "BLACK MESSENGER stores your TDLib session database encrypted with an Android Keystore AES-256-GCM key exclusively on your device. " +
+                "We operate zero third-party analytics or independent messaging servers. Your phone number, contacts, and messages stay between your device and Telegram's MTProto infrastructure."
+        }
+        AlertDialog(
+            onDismissRequest = { showLegalDialogTitle = null },
+            containerColor = ext.elevatedSurface,
+            title = { Text(title, fontWeight = FontWeight.Bold) },
+            text = { Text(body, style = MaterialTheme.typography.bodySmall, color = ext.subtleText) },
+            confirmButton = {
+                Button(
+                    onClick = { showLegalDialogTitle = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
                 ) {
-                    Text("Skip", color = ext.cyanAccent)
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WelcomeStepContent(
+    onStartMessaging: () -> Unit,
+    onOpenTos: () -> Unit,
+    onOpenPrivacy: () -> Unit,
+    onExploreWorkspace: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HonestStatusChip(label = "TDLIB MTPROTO 1.8.70", accentColor = ext.cyanAccent)
+            TextButton(
+                onClick = onExploreWorkspace,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("onboarding_skip_btn")
+            ) {
+                Text("Explore Later", color = ext.subtleText)
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(vertical = 24.dp)
+        ) {
+            // Iconic Telegram-style circular glowing emblem
+            Box(
+                modifier = Modifier
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                ext.cyanAccent.copy(alpha = 0.22f),
+                                ext.telegramAccent.copy(alpha = 0.12f)
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier.size(96.dp),
+                    shape = CircleShape,
+                    color = ext.cardSurface,
+                    border = BorderStroke(1.5.dp, ext.cyanAccent.copy(alpha = 0.65f))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BlackMonolithMark(size = 58.dp, accent = ext.cyanAccent)
+                    }
                 }
             }
 
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) { pageIndex ->
-                val page = ONBOARDING_PAGES[pageIndex]
-                val accent = if (page.isTelegramAccent) ext.telegramAccent else ext.cyanAccent
+            Text(
+                text = "BLACK MESSENGER",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
 
+            Text(
+                text = stringResource(R.string.brand_tagline),
+                style = MaterialTheme.typography.labelLarge,
+                color = ext.cyanAccent,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = "Fast, encrypted messaging powered by Telegram's official MTProto infrastructure with a clean black & cyan Telegram interface.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Button(
+                onClick = onStartMessaging,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("onboarding_start_messaging_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+            ) {
+                Text(
+                    text = "Start Messaging",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onOpenTos) {
+                    Text("Terms of Service", style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
+                }
+                Text("·", color = ext.subtleText)
+                TextButton(onClick = onOpenPrivacy) {
+                    Text("Privacy Policy", style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
+                }
+            }
+
+            Text(
+                text = "Powered by Yeasin XYZ",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.subtleText
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelegramOnboardingAuthStep(
+    authUiState: TelegramAuthUiState,
+    authViewModel: TelegramAuthViewModel,
+    onBack: () -> Unit,
+    onOpenCountryPicker: () -> Unit,
+    onContinuePermissionsLater: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) authViewModel.uploadRegistrationProfilePhoto(uri)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
+            }
+            Text(
+                text = authUiState.connectionState.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.cyanAccent
+            )
+            TextButton(onClick = onContinuePermissionsLater) {
+                Text("Permissions →", color = ext.subtleText)
+            }
+        }
+
+        if (authUiState.feedbackMessage != null) {
+            IntegrationBanner(
+                title = "Telegram Verification",
+                body = authUiState.feedbackMessage,
+                tone = BannerTone.WARNING
+            )
+        }
+
+        when (val auth = authUiState.authState) {
+            is TdLibAuthState.EnvironmentIncomplete -> {
+                IntegrationBanner(
+                    title = "Telegram App API Keys Missing",
+                    body = auth.detail,
+                    tone = BannerTone.WARNING
+                )
+                Button(
+                    onClick = authViewModel::recheckEnvironment,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                ) {
+                    Text("Retry TDLib Initialization", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            TdLibAuthState.Uninitialized,
+            TdLibAuthState.WaitTdlibParameters,
+            TdLibAuthState.LoggingOut,
+            TdLibAuthState.Closing -> {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 4.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .fillMaxWidth()
+                        .padding(vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.size(120.dp),
-                        shape = RoundedCornerShape(30.dp),
-                        color = ext.cardSurface,
-                        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f))
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (page.useMonolithMark) {
-                                BlackMonolithMark(size = 76.dp, accent = accent)
-                            } else if (page.icon != null) {
-                                Icon(
-                                    imageVector = page.icon,
-                                    contentDescription = page.title,
-                                    tint = accent,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    HonestStatusChip(label = page.tag, accentColor = accent)
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
+                    CircularProgressIndicator(modifier = Modifier.size(36.dp), color = ext.cyanAccent)
+                    Text("Connecting to Telegram...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        text = page.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Bold
+                        "Preparing Keystore-encrypted TDLib storage and MTProto handshake.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center
                     )
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
+            TdLibAuthState.WaitPhoneNumber -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = null,
+                            tint = ext.cyanAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                     Text(
-                        text = page.description,
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = "Your phone number",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Please confirm your country code and enter your Telegram phone number.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = ext.subtleText,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .minimumInteractiveComponentSize()
+                            .clickable { onOpenCountryPicker() }
+                            .testTag("onboarding_country_selector"),
+                        shape = RoundedCornerShape(12.dp),
                         color = ext.cardSurface,
                         border = BorderStroke(1.dp, ext.cardBorder)
                     ) {
-                        Text(
-                            text = page.footnote,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = accent,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(authUiState.selectedCountry.flagEmoji, fontSize = 22.sp)
+                            Text(
+                                text = authUiState.selectedCountry.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = authUiState.selectedCountry.dialCode,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ext.cyanAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Select country", tint = ext.subtleText)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = authUiState.phoneInput,
+                        onValueChange = authViewModel::updatePhone,
+                        label = { Text("Phone Number") },
+                        placeholder = { Text(authUiState.selectedCountry.exampleHint) },
+                        prefix = {
+                            Text(
+                                "${authUiState.selectedCountry.dialCode} ",
+                                color = ext.cyanAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_phone_input")
+                    )
+
+                    Button(
+                        onClick = authViewModel::submitPhone,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("onboarding_phone_continue_btn"),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                    ) {
+                        Text(if (authUiState.isSubmitting) "Connecting..." else "Continue", fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.onboarding_independence_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.subtleText,
-                    textAlign = TextAlign.Center
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            is TdLibAuthState.WaitCode -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    repeat(ONBOARDING_PAGES.size) { idx ->
-                        val active = pagerState.currentPage == idx
-                        Box(
-                            modifier = Modifier
-                                .width(if (active) 24.dp else 8.dp)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(if (active) ext.cyanAccent else ext.cardBorder)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Sms, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(30.dp))
+                    }
+                    Text("Enter code", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Telegram sent a code to ${auth.phoneNumberMasked} via ${auth.deliveryMethod}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center
+                    )
+                    OutlinedTextField(
+                        value = authUiState.otpInput,
+                        onValueChange = authViewModel::updateOtp,
+                        label = { Text("Verification Code") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_otp_input")
+                    )
+                    Button(
+                        onClick = authViewModel::submitOtp,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                    ) {
+                        Text(if (authUiState.isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = authViewModel::resendCode,
+                            enabled = !authUiState.isSubmitting && authUiState.resendCountdownSec == 0,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (authUiState.resendCountdownSec > 0) "Resend (${authUiState.resendCountdownSec}s)" else "Resend Code")
+                        }
+                        OutlinedButton(
+                            onClick = authViewModel::recheckEnvironment,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Change Number")
+                        }
                     }
                 }
+            }
 
-                val isLast = pagerState.currentPage == ONBOARDING_PAGES.lastIndex
-                Button(
-                    onClick = {
-                        if (isLast) {
-                            onComplete()
-                        } else {
-                            scope.launch {
-                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+            is TdLibAuthState.WaitPassword -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(30.dp))
+                    }
+                    Text("Your Password", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    if (!auth.hint.isNullOrBlank()) {
+                        Text("Hint: ${auth.hint}", style = MaterialTheme.typography.bodySmall, color = ext.cyanAccent)
+                    }
+                    if (!authUiState.isRecoveryMode) {
+                        OutlinedTextField(
+                            value = authUiState.passwordInput,
+                            onValueChange = authViewModel::updatePassword,
+                            label = { Text("Cloud Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = authViewModel::submitPassword,
+                            enabled = !authUiState.isSubmitting,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                        ) {
+                            Text("Unlock Telegram", fontWeight = FontWeight.Bold)
+                        }
+                        if (auth.hasRecoveryEmailAddress) {
+                            TextButton(onClick = authViewModel::startPasswordRecovery) {
+                                Text("Recover via ${auth.recoveryEmailPattern ?: "email"}", color = ext.cyanAccent)
                             }
                         }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag(if (isLast) "onboarding_continue_btn" else "onboarding_next_btn"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ext.cyanAccent,
-                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
-                    )
+                    } else {
+                        OutlinedTextField(
+                            value = authUiState.recoveryCodeInput,
+                            onValueChange = authViewModel::updateRecoveryCode,
+                            label = { Text("Email Recovery Code") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = authUiState.newRecoveryPasswordInput,
+                            onValueChange = authViewModel::updateNewRecoveryPassword,
+                            label = { Text("New Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = authViewModel::submitPasswordRecovery,
+                            enabled = !authUiState.isSubmitting,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                        ) {
+                            Text("Reset Password", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            is TdLibAuthState.WaitRegistration -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Text("Your Info", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (isLast) "Enter BLACK MESSENGER" else "Continue",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        "Enter your name and add a profile picture.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText
                     )
+                    OutlinedTextField(
+                        value = authUiState.firstNameInput,
+                        onValueChange = authViewModel::updateFirstName,
+                        label = { Text("First Name (Required)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = authUiState.lastNameInput,
+                        onValueChange = authViewModel::updateLastName,
+                        label = { Text("Last Name (Optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = ext.cyanAccent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Add Profile Photo (Optional)")
+                    }
+                    Button(
+                        onClick = authViewModel::submitRegistration,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                    ) {
+                        Text("Create Profile", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            is TdLibAuthState.Ready -> {
+                IntegrationBanner(
+                    title = "Signed in as ${auth.userDisplayName}",
+                    body = "Telegram MTProto session active.",
+                    tone = BannerTone.SECURITY
+                )
+                Button(
+                    onClick = onContinuePermissionsLater,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                ) {
+                    Text("Continue to Permissions", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            is TdLibAuthState.Closed,
+            is TdLibAuthState.Error -> {
+                IntegrationBanner(
+                    title = "TDLib Session Needs Restart",
+                    body = (auth as? TdLibAuthState.Error)?.message ?: "Session closed.",
+                    tone = BannerTone.WARNING
+                )
+                Button(
+                    onClick = authViewModel::recheckEnvironment,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                ) {
+                    Text("Restart Session", fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
 }
 
-@Preview(showBackground = true)
 @Composable
-private fun OnboardingDarkPreview() {
-    BlackMessengerTheme(themePreference = ThemePreference.DARK) {
-        OnboardingContent(onComplete = {})
+private fun PermissionsStepContent(
+    onBack: () -> Unit,
+    onFinish: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+
+    var tick by remember { mutableStateOf(0) }
+
+    fun hasPerm(perm: String): Boolean =
+        ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+
+    val singlePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        tick++
+    }
+
+    val notifGranted = remember(tick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val contactsGranted = remember(tick) { hasPerm(Manifest.permission.READ_CONTACTS) }
+    val micGranted = remember(tick) { hasPerm(Manifest.permission.RECORD_AUDIO) }
+    val cameraGranted = remember(tick) { hasPerm(Manifest.permission.CAMERA) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 12.dp)
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
+                }
+                Column {
+                    Text("Optional Permissions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Grant only what you want to use", style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                PermissionRowItem(
+                    icon = Icons.Filled.Notifications,
+                    title = "Notifications",
+                    description = "Show incoming Telegram message and APK update alerts.",
+                    granted = notifGranted,
+                    onAllow = { singlePermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                )
+            }
+            PermissionRowItem(
+                icon = Icons.Filled.Contacts,
+                title = "Contacts",
+                description = "Match device contacts locally. Nothing is uploaded automatically.",
+                granted = contactsGranted,
+                onAllow = { singlePermLauncher.launch(Manifest.permission.READ_CONTACTS) }
+            )
+            PermissionRowItem(
+                icon = Icons.Filled.Mic,
+                title = "Microphone",
+                description = "Record encrypted voice notes directly inside chats.",
+                granted = micGranted,
+                onAllow = { singlePermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+            )
+            PermissionRowItem(
+                icon = Icons.Filled.CameraAlt,
+                title = "Camera",
+                description = "Capture photos when sharing media from your device.",
+                granted = cameraGranted,
+                showDivider = false,
+                onAllow = { singlePermLauncher.launch(Manifest.permission.CAMERA) }
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onFinish,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("onboarding_continue_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+            ) {
+                Text("Enter BLACK MESSENGER", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
-@Preview(showBackground = true)
 @Composable
-private fun OnboardingLightPreview() {
-    BlackMessengerTheme(themePreference = ThemePreference.LIGHT) {
-        OnboardingContent(onComplete = {})
+private fun PermissionRowItem(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    granted: Boolean,
+    showDivider: Boolean = true,
+    onAllow: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background((if (granted) ext.success else ext.cyanAccent).copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = title, tint = if (granted) ext.success else ext.cyanAccent)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
+            }
+            if (granted) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = "Granted", tint = ext.success)
+            } else {
+                OutlinedButton(
+                    onClick = onAllow,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Allow")
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 54.dp),
+                thickness = 0.6.dp,
+                color = ext.divider
+            )
+        }
     }
 }
