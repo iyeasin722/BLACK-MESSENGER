@@ -1,13 +1,15 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0",
-  "apkUrl": "",
-  "sha256": "",
-  "mandatory": false,
+  "versionCode": 2,
+  "versionName": "1.0.1",
+  "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+  "sha256": "c92c0dd637f881b6d29567a5dd1267e973d882427ed0abf3d6103c8d1c892a0e",
+  "fileSizeBytes": 97264217,
+  "mandatory": true,
   "minSupportedVersion": 1,
+  "releaseTag": "v1.0.1",
   "changelog": [
-    "Initial baseline release of BLACK MESSENGER",
-    "Telegram Mode via genuine TDLib MTProto and BLACK Mode via independent REST/WSS backend",
-    "Real-time BLACK WebRTC voice & video calling"
+    "Official Telegram TDLib 1.8.70 MTProto sync & offline Room cache hydration",
+    "Multi-account isolation and real TDLib media uploads",
+    "Stability and performance improvements"
   ]
 }
