@@ -7,9 +7,15 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
+import com.example.tdlib.TdLibEnvironmentProvider
+import com.example.tdlib.TelegramAccountSummary
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,11 +24,64 @@ interface TdLibEncryptionKeyProvider {
     suspend fun clearTdLibEncryptionKey()
 }
 
+interface MultiAccountStore {
+    val accountsFlow: Flow<List<TelegramAccountSummary>>
+    val activeAccountIdFlow: Flow<String>
+    suspend fun getActiveAccountId(): String
+    suspend fun setActiveAccountId(accountId: String)
+    suspend fun upsertAccount(account: TelegramAccountSummary)
+    suspend fun removeAccount(accountId: String)
+    suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray
+    suspend fun clearDbKeyForAccount(accountId: String)
+}
+
+internal class InMemoryMultiAccountStore(
+    private val keyProvider: TdLibEncryptionKeyProvider
+) : MultiAccountStore {
+    private val _accounts = MutableStateFlow<List<TelegramAccountSummary>>(emptyList())
+    private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
+
+    override val accountsFlow: Flow<List<TelegramAccountSummary>> = _accounts.asStateFlow()
+    override val activeAccountIdFlow: Flow<String> = _activeAccountId.asStateFlow()
+
+    override suspend fun getActiveAccountId(): String = _activeAccountId.value
+
+    override suspend fun setActiveAccountId(accountId: String) {
+        _activeAccountId.value = accountId
+    }
+
+    override suspend fun upsertAccount(account: TelegramAccountSummary) {
+        val current = _accounts.value.toMutableList()
+        val existingIdx = current.indexOfFirst {
+            it.accountId == account.accountId || (account.userId != 0L && it.userId == account.userId)
+        }
+        if (existingIdx >= 0) {
+            current[existingIdx] = account
+        } else {
+            current.add(account)
+        }
+        _accounts.value = current
+    }
+
+    override suspend fun removeAccount(accountId: String) {
+        _accounts.value = _accounts.value.filterNot { it.accountId == accountId }
+    }
+
+    override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray =
+        keyProvider.getOrCreateTdLibDbEncryptionKey()
+
+    override suspend fun clearDbKeyForAccount(accountId: String) {
+        keyProvider.clearTdLibEncryptionKey()
+    }
+}
+
 @Singleton
 class SecureTokenStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
     private val cryptoManager: KeystoreCryptoManager
-) : TdLibEncryptionKeyProvider {
+) : TdLibEncryptionKeyProvider, MultiAccountStore {
+
+    private val accountJson = Json { ignoreUnknownKeys = true }
 
     val onboardingCompletedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_ONBOARDING_DONE] ?: false
@@ -45,6 +104,21 @@ class SecureTokenStore @Inject constructor(
             uploadNotificationsEnabled = prefs[KEY_NOTIF_UPLOADS] ?: true,
             inAppSoundsEnabled = prefs[KEY_NOTIF_SOUNDS] ?: true
         )
+    }
+
+    override val accountsFlow: Flow<List<TelegramAccountSummary>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_SAVED_ACCOUNTS_JSON].orEmpty()
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { accountJson.decodeFromString<List<TelegramAccountSummary>>(raw) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    override val activeAccountIdFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_ACCOUNT_ID]?.takeIf { it.isNotBlank() }
+            ?: TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -78,9 +152,71 @@ class SecureTokenStore @Inject constructor(
         }
     }
 
-    override suspend fun getOrCreateTdLibDbEncryptionKey(): ByteArray {
+    override suspend fun getActiveAccountId(): String = activeAccountIdFlow.first()
+
+    override suspend fun setActiveAccountId(accountId: String) {
+        val cleaned = accountId.ifBlank { TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID }
+        dataStore.edit { it[KEY_ACTIVE_ACCOUNT_ID] = cleaned }
+    }
+
+    override suspend fun upsertAccount(account: TelegramAccountSummary) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_SAVED_ACCOUNTS_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { accountJson.decodeFromString<List<TelegramAccountSummary>>(raw) }
+                    .getOrDefault(emptyList())
+            }?.toMutableList() ?: mutableListOf()
+
+            val existingIdx = current.indexOfFirst {
+                it.accountId == account.accountId || (account.userId != 0L && it.userId == account.userId)
+            }
+            if (existingIdx >= 0) {
+                current[existingIdx] = account
+            } else {
+                current.add(account)
+            }
+            prefs[KEY_SAVED_ACCOUNTS_JSON] = accountJson.encodeToString(current)
+        }
+    }
+
+    override suspend fun removeAccount(accountId: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_SAVED_ACCOUNTS_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { accountJson.decodeFromString<List<TelegramAccountSummary>>(raw) }
+                    .getOrDefault(emptyList())
+            }.orEmpty()
+            val updated = current.filterNot { it.accountId == accountId }
+            prefs[KEY_SAVED_ACCOUNTS_JSON] = accountJson.encodeToString(updated)
+        }
+    }
+
+    override suspend fun getOrCreateTdLibDbEncryptionKey(): ByteArray =
+        getOrCreateKeyForPreference(KEY_TDLIB_DB_KEY_ENC)
+
+    override suspend fun clearTdLibEncryptionKey() {
+        dataStore.edit { it.remove(KEY_TDLIB_DB_KEY_ENC) }
+    }
+
+    override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray {
+        val prefKey = if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            KEY_TDLIB_DB_KEY_ENC
+        } else {
+            stringPreferencesKey("tdlib_db_encryption_key_enc_$accountId")
+        }
+        return getOrCreateKeyForPreference(prefKey)
+    }
+
+    override suspend fun clearDbKeyForAccount(accountId: String) {
+        val prefKey = if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            KEY_TDLIB_DB_KEY_ENC
+        } else {
+            stringPreferencesKey("tdlib_db_encryption_key_enc_$accountId")
+        }
+        dataStore.edit { it.remove(prefKey) }
+    }
+
+    private suspend fun getOrCreateKeyForPreference(prefKey: Preferences.Key<String>): ByteArray {
         val prefs = dataStore.data.first()
-        val encryptedB64 = prefs[KEY_TDLIB_DB_KEY_ENC]
+        val encryptedB64 = prefs[prefKey]
         if (!encryptedB64.isNullOrBlank()) {
             val decrypted = cryptoManager.decrypt(encryptedB64)
             if (!decrypted.isNullOrBlank()) {
@@ -96,12 +232,8 @@ class SecureTokenStore @Inject constructor(
         java.security.SecureRandom().nextBytes(freshKey)
         val rawB64 = android.util.Base64.encodeToString(freshKey, android.util.Base64.NO_WRAP)
         val sealed = cryptoManager.encrypt(rawB64)
-        dataStore.edit { it[KEY_TDLIB_DB_KEY_ENC] = sealed }
+        dataStore.edit { it[prefKey] = sealed }
         return freshKey
-    }
-
-    override suspend fun clearTdLibEncryptionKey() {
-        dataStore.edit { it.remove(KEY_TDLIB_DB_KEY_ENC) }
     }
 
     private companion object {
@@ -109,6 +241,8 @@ class SecureTokenStore @Inject constructor(
         val KEY_PERMISSIONS_DONE = booleanPreferencesKey("permissions_step_completed")
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_TDLIB_DB_KEY_ENC = stringPreferencesKey("tdlib_db_encryption_key_enc")
+        val KEY_ACTIVE_ACCOUNT_ID = stringPreferencesKey("active_tdlib_account_id")
+        val KEY_SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_tdlib_accounts_json")
         val KEY_PROFILE_NAME = stringPreferencesKey("profile_display_name")
         val KEY_PROFILE_BIO = stringPreferencesKey("profile_bio")
         val KEY_NOTIF_MESSAGES = booleanPreferencesKey("notif_messages")

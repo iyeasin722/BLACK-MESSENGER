@@ -108,18 +108,27 @@ class ChatDetailViewModel @Inject constructor(
 
         liveCollectionJob = viewModelScope.launch {
             launch {
+                telegramRepository.hydrateCachedMessages(tgChatId)
                 val auth = telegramRepository.authState.value
                 if (auth is TdLibAuthState.Ready) {
                     telegramRepository.openChat(tgChatId).onFailure { err ->
-                        _uiState.value = _uiState.value.copy(
-                            loadState = ChatDetailLoadState.Error(err.message ?: "Unable to open Telegram chat.")
-                        )
+                        if (_uiState.value.messages.isEmpty()) {
+                            _uiState.value = _uiState.value.copy(
+                                loadState = ChatDetailLoadState.Error(err.message ?: "Unable to open Telegram chat.")
+                            )
+                        } else {
+                            _uiState.value = _uiState.value.copy(
+                                feedbackBanner = err.message ?: "Offline · Showing cached Telegram messages."
+                            )
+                        }
                     }
                 } else {
                     _uiState.value = _uiState.value.copy(
-                        loadState = ChatDetailLoadState.Empty,
+                        loadState = if (_uiState.value.messages.isEmpty()) ChatDetailLoadState.Empty else ChatDetailLoadState.Content,
                         feedbackBanner = when (auth) {
                             is TdLibAuthState.EnvironmentIncomplete -> auth.detail
+                            TdLibAuthState.Uninitialized,
+                            TdLibAuthState.WaitTdlibParameters -> "Connecting to Telegram MTProto..."
                             else -> "Sign in with your Telegram phone number to load and send messages."
                         }
                     )

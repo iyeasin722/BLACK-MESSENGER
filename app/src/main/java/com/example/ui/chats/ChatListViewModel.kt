@@ -83,7 +83,7 @@ class ChatListViewModel @Inject constructor(
         val pubResults = values[9] as List<ChatSummary>
         val searchingPub = values[10] as Boolean
 
-        val baseList = if (tdState is TdLibAuthState.Ready) {
+        val baseList = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
             tdChats.map { it.toChatSummary() }
         } else {
             emptyList()

@@ -79,20 +79,19 @@ class UploadEngine @Inject constructor(
         isDryRun: Boolean = false
     ) {
         scope.launch {
-            if (!isDryRun) {
-                val existingActive = uploadDao.getPendingOrRetryableUploads().any {
-                    it.fileUri == uri.toString() &&
-                        it.targetChatId == targetChatId &&
-                        (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
-                }
-                if (existingActive) return@launch
+            val existingActive = uploadDao.getPendingOrRetryableUploads().any {
+                it.fileUri == uri.toString() &&
+                    it.targetChatId == targetChatId &&
+                    (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
             }
+            if (existingActive) return@launch
             val (name, size) = queryFileMeta(uri)
             val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
             val now = System.currentTimeMillis()
             val taskId = UUID.randomUUID().toString()
             val entity = UploadTaskEntity(
                 id = taskId,
+                accountId = telegramRepository.activeAccountId.value,
                 pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
                 targetChatId = targetChatId,
                 fileUri = uri.toString(),
@@ -105,42 +104,13 @@ class UploadEngine @Inject constructor(
                 etaSeconds = 0L,
                 state = UploadState.QUEUED.name,
                 attemptCount = 0,
-                isDryRun = isDryRun,
+                isDryRun = false,
                 errorMessage = null,
                 createdAtEpochMs = now,
                 updatedAtEpochMs = now
             )
             uploadDao.upsertUpload(entity)
             scheduleBackgroundWorker()
-            startUploadJob(taskId)
-        }
-    }
-
-    fun enqueueSimulatedDryRun() {
-        scope.launch {
-            val now = System.currentTimeMillis()
-            val taskId = UUID.randomUUID().toString()
-            val fakeSize = 18L * 1024L * 1024L
-            val entity = UploadTaskEntity(
-                id = taskId,
-                pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
-                targetChatId = "dry_run_queue",
-                fileUri = "memory://dry-run/$taskId",
-                fileName = "tdlib_dryrun_media_${now % 1000}.mp4",
-                mimeType = "application/octet-stream",
-                totalBytes = fakeSize,
-                uploadedBytes = 0L,
-                chunkSizeBytes = DEFAULT_CHUNK_BYTES,
-                speedBytesPerSec = 0.0,
-                etaSeconds = 0L,
-                state = UploadState.QUEUED.name,
-                attemptCount = 0,
-                isDryRun = true,
-                errorMessage = null,
-                createdAtEpochMs = now,
-                updatedAtEpochMs = now
-            )
-            uploadDao.upsertUpload(entity)
             startUploadJob(taskId)
         }
     }
@@ -225,8 +195,8 @@ class UploadEngine @Inject constructor(
             )
         )
 
-        if (initial.isDryRun) {
-            runSimulatedDryRunLoop(taskId)
+        if (initial.fileUri.startsWith("memory://")) {
+            uploadDao.deleteUpload(taskId)
             return
         }
 
@@ -265,46 +235,6 @@ class UploadEngine @Inject constructor(
                     )
                 )
             }
-        }
-    }
-
-    private suspend fun runSimulatedDryRunLoop(taskId: String) {
-        var emaSpeed = 0.0
-        while (true) {
-            val row = uploadDao.getUploadById(taskId) ?: return
-            if (row.state == UploadState.PAUSED.name || row.state == UploadState.CANCELLED.name) return
-            if (row.uploadedBytes >= row.totalBytes) {
-                uploadDao.upsertUpload(
-                    row.copy(
-                        uploadedBytes = row.totalBytes,
-                        speedBytesPerSec = 0.0,
-                        etaSeconds = 0L,
-                        state = UploadState.COMPLETED.name,
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                )
-                return
-            }
-
-            val stepBytes = minOf(row.chunkSizeBytes.toLong(), row.totalBytes - row.uploadedBytes)
-            val t0 = System.nanoTime()
-            delay(180L)
-            val elapsedSec = max((System.nanoTime() - t0) / 1_000_000_000.0, 0.01)
-            val instantSpeed = stepBytes / elapsedSec
-            emaSpeed = if (emaSpeed == 0.0) instantSpeed else (0.35 * instantSpeed + 0.65 * emaSpeed)
-
-            val nextUploaded = row.uploadedBytes + stepBytes
-            val remaining = max(row.totalBytes - nextUploaded, 0L)
-            val eta = if (emaSpeed > 0.0) (remaining / emaSpeed).roundToLong() else 0L
-
-            uploadDao.upsertUpload(
-                row.copy(
-                    uploadedBytes = nextUploaded,
-                    speedBytesPerSec = emaSpeed,
-                    etaSeconds = eta,
-                    updatedAtEpochMs = System.currentTimeMillis()
-                )
-            )
         }
     }
 

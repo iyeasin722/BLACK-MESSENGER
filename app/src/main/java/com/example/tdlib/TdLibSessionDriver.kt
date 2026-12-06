@@ -48,9 +48,11 @@ import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
 import dev.g000sha256.tdl.dto.UpdateChatNotificationSettings
+import dev.g000sha256.tdl.dto.UpdateChatPhoto
 import dev.g000sha256.tdl.dto.UpdateChatPosition
 import dev.g000sha256.tdl.dto.UpdateChatReadInbox
 import dev.g000sha256.tdl.dto.UpdateChatReadOutbox
+import dev.g000sha256.tdl.dto.UpdateChatTitle
 import dev.g000sha256.tdl.dto.UpdateConnectionState
 import dev.g000sha256.tdl.dto.UpdateDeleteMessages
 import dev.g000sha256.tdl.dto.UpdateFile
@@ -85,7 +87,14 @@ interface TdLibEnvironmentProvider {
     val applicationVersion: String
     val systemLanguageCode: String
 
+    fun databaseDirFor(accountId: String): JavaFile = databaseDir
+    fun filesDirFor(accountId: String): JavaFile = filesDir
+    fun deleteAccountDirectories(accountId: String) {}
     fun ensureNativeLibraryLoaded(): Boolean
+
+    companion object {
+        const val DEFAULT_ACCOUNT_ID = "default"
+    }
 }
 
 @Singleton
@@ -94,6 +103,7 @@ class AndroidTdLibEnvironmentProvider @Inject constructor(
 ) : TdLibEnvironmentProvider {
 
     private val rootDir = JavaFile(context.filesDir, "tdlib_isolated")
+    private val multiAccountRoot = JavaFile(context.filesDir, "tdlib_accounts")
 
     override val apiId: Int
         get() = BuildConfig.TELEGRAM_API_ID.toIntOrNull() ?: 0
@@ -104,6 +114,32 @@ class AndroidTdLibEnvironmentProvider @Inject constructor(
     override val databaseDir: JavaFile = JavaFile(rootDir, "db")
     override val filesDir: JavaFile = JavaFile(rootDir, "files")
     override val stagingDir: JavaFile = JavaFile(rootDir, "staging")
+
+    override fun databaseDirFor(accountId: String): JavaFile {
+        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            return databaseDir
+        }
+        return JavaFile(JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)), "db")
+    }
+
+    override fun filesDirFor(accountId: String): JavaFile {
+        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            return filesDir
+        }
+        return JavaFile(JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)), "files")
+    }
+
+    override fun deleteAccountDirectories(accountId: String) {
+        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            databaseDir.deleteRecursively()
+            filesDir.deleteRecursively()
+        } else {
+            JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)).deleteRecursively()
+        }
+    }
+
+    private fun sanitizeAccountDir(accountId: String): String =
+        accountId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
     override val deviceModel: String
         get() = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
@@ -129,6 +165,8 @@ interface TdLibSessionDriver {
     val authorizationStateUpdates: Flow<UpdateAuthorizationState>
     val connectionStateUpdates: Flow<UpdateConnectionState>
     val newChatUpdates: Flow<UpdateNewChat>
+    val chatTitleUpdates: Flow<UpdateChatTitle>
+    val chatPhotoUpdates: Flow<UpdateChatPhoto>
     val chatLastMessageUpdates: Flow<UpdateChatLastMessage>
     val chatPositionUpdates: Flow<UpdateChatPosition>
     val chatReadInboxUpdates: Flow<UpdateChatReadInbox>
@@ -268,6 +306,12 @@ class TdlCoroutinesSessionDriver(
 
     override val newChatUpdates: Flow<UpdateNewChat>
         get() = client.newChatUpdates
+
+    override val chatTitleUpdates: Flow<UpdateChatTitle>
+        get() = client.chatTitleUpdates
+
+    override val chatPhotoUpdates: Flow<UpdateChatPhoto>
+        get() = client.chatPhotoUpdates
 
     override val chatLastMessageUpdates: Flow<UpdateChatLastMessage>
         get() = client.chatLastMessageUpdates

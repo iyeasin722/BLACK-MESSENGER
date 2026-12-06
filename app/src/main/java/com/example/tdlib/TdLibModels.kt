@@ -13,6 +13,19 @@ import com.example.upload.UploadTaskUi
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class TelegramAccountSummary(
+    val accountId: String,
+    val userId: Long = 0L,
+    val displayName: String = "Telegram Account",
+    val phoneMasked: String = "",
+    val username: String? = null,
+    val profilePhotoPath: String? = null,
+    val unreadCount: Int = 0,
+    val isActive: Boolean = false
+)
 
 enum class TdLibConnectionState(val label: String) {
     UNKNOWN("Initializing"),

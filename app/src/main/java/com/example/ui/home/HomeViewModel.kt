@@ -108,7 +108,7 @@ class HomeViewModel @Inject constructor(
         val refreshing = values[12] as Boolean
         val banner = values[13] as String?
 
-        val allChats = if (tdState is TdLibAuthState.Ready) {
+        val allChats = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
             tdChats.map { it.toChatSummary() }
         } else {
             emptyList()

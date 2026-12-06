@@ -359,6 +359,12 @@ class LoginViewModel @Inject constructor(
         }
     }
 
+    fun cancelPendingAddAccount() {
+        viewModelScope.launch {
+            telegramRepository.cancelPendingAddAccount()
+        }
+    }
+
     private fun startResendCountdown(seconds: Int) {
         countdownJob?.cancel()
         resendCountdown.value = seconds.coerceAtLeast(0)

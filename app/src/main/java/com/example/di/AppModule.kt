@@ -8,7 +8,12 @@ import androidx.room.Room
 import androidx.work.WorkManager
 import com.example.BuildConfig
 import com.example.core.data.local.BlackMessengerDatabase
+import com.example.core.data.local.BmCustomDao
+import com.example.core.data.local.RoomTelegramLocalCacheStore
+import com.example.core.data.local.TelegramLocalCacheStore
+import com.example.core.data.local.TgCacheDao
 import com.example.core.data.local.UploadDao
+import com.example.core.security.MultiAccountStore
 import com.example.core.security.SecureTokenStore
 import com.example.core.security.TdLibEncryptionKeyProvider
 import com.example.tdlib.AndroidTdLibEnvironmentProvider
@@ -64,10 +69,19 @@ object AppModule {
             context,
             BlackMessengerDatabase::class.java,
             "black_messenger.db"
-        ).fallbackToDestructiveMigration(dropAllTables = true).build()
+        )
+            .addMigrations(BlackMessengerDatabase.MIGRATION_3_4)
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .build()
 
     @Provides
     fun provideUploadDao(db: BlackMessengerDatabase): UploadDao = db.uploadDao()
+
+    @Provides
+    fun provideTgCacheDao(db: BlackMessengerDatabase): TgCacheDao = db.tgCacheDao()
+
+    @Provides
+    fun provideBmCustomDao(db: BlackMessengerDatabase): BmCustomDao = db.bmCustomDao()
 
     @Provides
     @Singleton
@@ -115,6 +129,14 @@ abstract class GatewayBindingsModule {
     @Binds
     @Singleton
     abstract fun bindTdLibEncryptionKeyProvider(impl: SecureTokenStore): TdLibEncryptionKeyProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindMultiAccountStore(impl: SecureTokenStore): MultiAccountStore
+
+    @Binds
+    @Singleton
+    abstract fun bindTelegramLocalCacheStore(impl: RoomTelegramLocalCacheStore): TelegramLocalCacheStore
 
     @Binds
     @Singleton

@@ -3,6 +3,8 @@ package com.example.ui.uploads
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibTransferDirection
 import com.example.tdlib.TelegramRepository
 import com.example.upload.UploadEngine
@@ -10,6 +12,7 @@ import com.example.upload.UploadPipeline
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -20,6 +23,9 @@ import javax.inject.Inject
 data class UploadManagerUiState(
     val pipeline: UploadPipeline = UploadPipeline.TELEGRAM_TDLIB,
     val isNetworkOnline: Boolean = true,
+    val isTelegramReady: Boolean = false,
+    val availableChats: List<TdLibChat> = emptyList(),
+    val selectedTargetChatId: Long? = null,
     val tasks: List<UploadTaskUi> = emptyList(),
     val activeCount: Int = 0,
     val queuedCount: Int = 0,
@@ -32,17 +38,35 @@ class UploadManagerViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository
 ) : ViewModel() {
 
+    private val selectedTargetChatId = MutableStateFlow<Long?>(null)
+
     val uiState: StateFlow<UploadManagerUiState> = combine(
         uploadEngine.isNetworkAvailable,
         uploadEngine.uploadsFlow,
-        telegramRepository.fileTransfers
-    ) { online, roomTasks, tdTransfers ->
+        telegramRepository.fileTransfers,
+        telegramRepository.chats,
+        telegramRepository.authState,
+        selectedTargetChatId
+    ) { values ->
+        val online = values[0] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val roomTasks = values[1] as List<UploadTaskUi>
+        @Suppress("UNCHECKED_CAST")
+        val tdTransfers = values[2] as List<com.example.tdlib.TdLibFileTransfer>
+        @Suppress("UNCHECKED_CAST")
+        val chats = values[3] as List<TdLibChat>
+        val authState = values[4] as TdLibAuthState
+        val targetChatId = values[5] as Long?
+
         val mappedTdTransfers = tdTransfers.map { it.toUploadTaskUi() }
-        val all = mappedTdTransfers + roomTasks
+        val all = mappedTdTransfers + roomTasks.filterNot { it.isDryRun }
 
         UploadManagerUiState(
             pipeline = UploadPipeline.TELEGRAM_TDLIB,
             isNetworkOnline = online,
+            isTelegramReady = authState is TdLibAuthState.Ready,
+            availableChats = chats.filterNot { it.isArchived },
+            selectedTargetChatId = targetChatId,
             tasks = all,
             activeCount = all.count { it.state == UploadState.UPLOADING },
             queuedCount = all.count { it.state == UploadState.QUEUED || it.state == UploadState.PAUSED },
@@ -54,16 +78,17 @@ class UploadManagerViewModel @Inject constructor(
         initialValue = UploadManagerUiState()
     )
 
-    fun enqueueRealFile(uri: Uri) {
-        uploadEngine.enqueueUriUpload(
-            uri = uri,
-            targetChatId = "upload_manager_direct",
-            isDryRun = false
-        )
+    fun selectTargetChat(chatId: Long?) {
+        selectedTargetChatId.value = chatId
     }
 
-    fun runLocalDryRunTest() {
-        uploadEngine.enqueueSimulatedDryRun()
+    fun enqueueRealFile(uri: Uri) {
+        val target = selectedTargetChatId.value?.toString() ?: "tdlib_preliminary"
+        uploadEngine.enqueueUriUpload(
+            uri = uri,
+            targetChatId = target,
+            isDryRun = false
+        )
     }
 
     fun pause(id: String) {

@@ -7,6 +7,8 @@ import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibEnvironmentProvider
+import com.example.tdlib.TelegramAccountSummary
 import com.example.tdlib.TelegramRepository
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
@@ -26,7 +28,9 @@ data class DrawerUiState(
     val profilePhotoPath: String? = null,
     val isTelegramReady: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
-    val activeUploads: Int = 0
+    val activeUploads: Int = 0,
+    val accounts: List<TelegramAccountSummary> = emptyList(),
+    val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
 )
 
 @HiltViewModel
@@ -41,7 +45,9 @@ class DrawerViewModel @Inject constructor(
         tokenStore.themePreferenceFlow,
         telegramRepository.authState,
         telegramRepository.connectionState,
-        uploadEngine.uploadsFlow
+        uploadEngine.uploadsFlow,
+        telegramRepository.accounts,
+        telegramRepository.activeAccountId
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
@@ -49,6 +55,9 @@ class DrawerViewModel @Inject constructor(
         val conn = values[3] as TdLibConnectionState
         @Suppress("UNCHECKED_CAST")
         val uploads = values[4] as List<UploadTaskUi>
+        @Suppress("UNCHECKED_CAST")
+        val accounts = values[5] as List<TelegramAccountSummary>
+        val activeAccountId = values[6] as String
 
         val ready = tdAuth as? TdLibAuthState.Ready
         val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
@@ -69,13 +78,34 @@ class DrawerViewModel @Inject constructor(
             themePreference = theme,
             activeUploads = uploads.count {
                 it.state == UploadState.UPLOADING || it.state == UploadState.QUEUED
-            }
+            },
+            accounts = accounts,
+            activeAccountId = activeAccountId
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DrawerUiState()
     )
+
+    fun switchAccount(accountId: String) {
+        viewModelScope.launch {
+            telegramRepository.switchAccount(accountId)
+        }
+    }
+
+    fun startAddAccount(onReadyToNavigate: () -> Unit) {
+        viewModelScope.launch {
+            telegramRepository.startAddAccount()
+            onReadyToNavigate()
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        viewModelScope.launch {
+            telegramRepository.removeAccount(accountId)
+        }
+    }
 
     fun toggleLightDark(isCurrentlyDark: Boolean) {
         viewModelScope.launch {

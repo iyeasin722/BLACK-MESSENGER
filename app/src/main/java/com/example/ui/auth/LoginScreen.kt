@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,9 +132,18 @@ fun LoginScreen(
         }
     }
 
+    val handleBack: () -> Unit = {
+        if (state.authState !is TdLibAuthState.Ready) {
+            viewModel.cancelPendingAddAccount()
+        }
+        onBack()
+    }
+
+    BackHandler(onBack = handleBack)
+
     LoginContent(
         state = state,
-        onBack = onBack,
+        onBack = handleBack,
         onOpenCountryPicker = { showCountryPicker = true },
         onSelectCountry = viewModel::selectCountry,
         onPhoneChange = viewModel::updatePhone,

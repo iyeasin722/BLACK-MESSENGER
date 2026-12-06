@@ -62,9 +62,11 @@ import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
 import dev.g000sha256.tdl.dto.UpdateChatNotificationSettings
+import dev.g000sha256.tdl.dto.UpdateChatPhoto
 import dev.g000sha256.tdl.dto.UpdateChatPosition
 import dev.g000sha256.tdl.dto.UpdateChatReadInbox
 import dev.g000sha256.tdl.dto.UpdateChatReadOutbox
+import dev.g000sha256.tdl.dto.UpdateChatTitle
 import dev.g000sha256.tdl.dto.UpdateConnectionState
 import dev.g000sha256.tdl.dto.UpdateDeleteMessages
 import dev.g000sha256.tdl.dto.UpdateFile
@@ -82,6 +84,7 @@ import dev.g000sha256.tdl.dto.UserFullInfo
 import dev.g000sha256.tdl.dto.UserPrivacySetting
 import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowContacts
 import dev.g000sha256.tdl.dto.UserPrivacySettingRules
+import dev.g000sha256.tdl.dto.UserStatus
 import dev.g000sha256.tdl.dto.UserStatusOnline
 import dev.g000sha256.tdl.dto.UserTypeRegular
 import dev.g000sha256.tdl.dto.Usernames
@@ -108,7 +111,7 @@ internal class FakeTdLibEnvironmentProvider(
     override var apiId: Int = 123456,
     override var apiHash: String = "0123456789abcdef0123456789abcdef",
     var nativeLoaded: Boolean = true,
-    rootDir: JavaFile = JavaFile(System.getProperty("java.io.tmpdir"), "black_messenger_td_test")
+    private val rootDir: JavaFile = JavaFile(System.getProperty("java.io.tmpdir"), "black_messenger_td_test")
 ) : TdLibEnvironmentProvider {
     override val databaseDir: JavaFile = JavaFile(rootDir, "db")
     override val filesDir: JavaFile = JavaFile(rootDir, "files")
@@ -117,6 +120,28 @@ internal class FakeTdLibEnvironmentProvider(
     override val systemVersion: String = "Android 15"
     override val applicationVersion: String = "1.0.1-test"
     override val systemLanguageCode: String = "en"
+
+    val deletedAccountIds = mutableListOf<String>()
+
+    override fun databaseDirFor(accountId: String): JavaFile {
+        return if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            databaseDir
+        } else {
+            JavaFile(JavaFile(rootDir, "accounts/$accountId"), "db")
+        }
+    }
+
+    override fun filesDirFor(accountId: String): JavaFile {
+        return if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            filesDir
+        } else {
+            JavaFile(JavaFile(rootDir, "accounts/$accountId"), "files")
+        }
+    }
+
+    override fun deleteAccountDirectories(accountId: String) {
+        deletedAccountIds.add(accountId)
+    }
 
     override fun ensureNativeLibraryLoaded(): Boolean = nativeLoaded
 }
@@ -164,6 +189,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     private val _authUpdates = MutableSharedFlow<UpdateAuthorizationState>(extraBufferCapacity = 64)
     private val _connUpdates = MutableSharedFlow<UpdateConnectionState>(extraBufferCapacity = 64)
     private val _newChatUpdates = MutableSharedFlow<UpdateNewChat>(extraBufferCapacity = 64)
+    private val _chatTitleUpdates = MutableSharedFlow<UpdateChatTitle>(extraBufferCapacity = 64)
+    private val _chatPhotoUpdates = MutableSharedFlow<UpdateChatPhoto>(extraBufferCapacity = 64)
     private val _chatLastMsgUpdates = MutableSharedFlow<UpdateChatLastMessage>(extraBufferCapacity = 64)
     private val _chatPositionUpdates = MutableSharedFlow<UpdateChatPosition>(extraBufferCapacity = 64)
     private val _chatReadInboxUpdates = MutableSharedFlow<UpdateChatReadInbox>(extraBufferCapacity = 64)
@@ -183,6 +210,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val authorizationStateUpdates: Flow<UpdateAuthorizationState> = _authUpdates
     override val connectionStateUpdates: Flow<UpdateConnectionState> = _connUpdates
     override val newChatUpdates: Flow<UpdateNewChat> = _newChatUpdates
+    override val chatTitleUpdates: Flow<UpdateChatTitle> = _chatTitleUpdates
+    override val chatPhotoUpdates: Flow<UpdateChatPhoto> = _chatPhotoUpdates
     override val chatLastMessageUpdates: Flow<UpdateChatLastMessage> = _chatLastMsgUpdates
     override val chatPositionUpdates: Flow<UpdateChatPosition> = _chatPositionUpdates
     override val chatReadInboxUpdates: Flow<UpdateChatReadInbox> = _chatReadInboxUpdates
@@ -200,6 +229,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val fileUpdates: Flow<UpdateFile> = _fileUpdates
 
     var logVerbosityLevel: Int? = null
+    var capturedDatabaseDir: String? = null
+    var capturedFilesDir: String? = null
     var capturedDbKey: ByteArray? = null
     var capturedApiId: Int? = null
     var capturedApiHash: String? = null
@@ -210,6 +241,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var registeredLastName: String? = null
     var submittedPassword: String? = null
     var logOutCount = 0
+    var closeCount = 0
 
     var meUser: User = TdLibTestFactories.makeUser(
         id = 1001L,
@@ -333,6 +365,19 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         _chatReadOutboxUpdates.tryEmit(UpdateChatReadOutbox(chatId, lastReadOutboxId))
     }
 
+    fun emitChatTitle(chatId: Long, title: String) {
+        _chatTitleUpdates.tryEmit(UpdateChatTitle(chatId, title))
+    }
+
+    fun emitChatPhoto(chatId: Long, photo: dev.g000sha256.tdl.dto.ChatPhotoInfo?) {
+        _chatPhotoUpdates.tryEmit(UpdateChatPhoto(chatId, photo))
+    }
+
+    fun emitUser(user: User) {
+        usersById[user.id] = user
+        _userUpdates.tryEmit(UpdateUser(user))
+    }
+
     fun emitFile(file: File) {
         _fileUpdates.tryEmit(UpdateFile(file))
     }
@@ -356,6 +401,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         systemVersion: String,
         applicationVersion: String
     ): TdlResult<Ok> {
+        capturedDatabaseDir = databaseDirectory
+        capturedFilesDir = filesDirectory
         capturedDbKey = databaseEncryptionKey.copyOf()
         capturedApiId = apiId
         capturedApiHash = apiHash
@@ -413,7 +460,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(Ok())
     }
 
-    override suspend fun close(): TdlResult<Ok> = tdlSuccess(Ok())
+    override suspend fun close(): TdlResult<Ok> {
+        closeCount++
+        return tdlSuccess(Ok())
+    }
 
     override suspend fun loadChats(chatList: ChatList, limit: Int): TdlResult<Ok> = tdlSuccess(Ok())
 
@@ -714,14 +764,15 @@ internal object TdLibTestFactories {
         firstName: String,
         lastName: String = "",
         username: String? = null,
-        phone: String = "8801700000000"
+        phone: String = "8801700000000",
+        status: UserStatus = UserStatusOnline(expires = Int.MAX_VALUE)
     ): User = User(
         id = id,
         firstName = firstName,
         lastName = lastName,
         usernames = username?.let { Usernames(arrayOf(it), emptyArray(), it, emptyArray(), "") },
         phoneNumber = phone,
-        status = UserStatusOnline(expires = Int.MAX_VALUE),
+        status = status,
         profilePhoto = null,
         accentColorId = 0,
         backgroundCustomEmojiId = 0L,

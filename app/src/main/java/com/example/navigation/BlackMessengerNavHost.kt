@@ -3,6 +3,7 @@ package com.example.navigation
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,16 +26,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -42,6 +48,9 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +60,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
@@ -86,6 +96,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.model.ChatSummary
+import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.TelegramAuthScreen
 import com.example.ui.calls.CallsScreen
@@ -271,6 +282,19 @@ fun BlackMessengerNavHost(
                         if (drawerTelemetry.isTelegramReady) ProfileRoute else LoginRoute
                     )
                 },
+                onSwitchAccount = { accountId ->
+                    drawerScope.launch { drawerState.close() }
+                    drawerViewModel.switchAccount(accountId)
+                },
+                onAddAccount = {
+                    drawerScope.launch { drawerState.close() }
+                    drawerViewModel.startAddAccount {
+                        navController.navigate(LoginRoute) { launchSingleTop = true }
+                    }
+                },
+                onRemoveAccount = { accountId ->
+                    drawerViewModel.removeAccount(accountId)
+                },
                 onNavigate = ::navigateFromDrawer
             )
         }
@@ -372,7 +396,7 @@ fun BlackMessengerNavHost(
                             BlackProfileScreen(
                                 onBack = { navController.popBackStack() },
                                 onOpenSettings = { navController.navigate(SettingsRoute) },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
                                 onOpenStorage = { navController.navigate(StorageRoute) },
                                 onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
@@ -389,7 +413,7 @@ fun BlackMessengerNavHost(
                         composable<SettingsRoute> {
                             SettingsScreen(
                                 onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) },
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
                                 onOpenStorage = { navController.navigate(StorageRoute) },
                                 onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
@@ -405,7 +429,7 @@ fun BlackMessengerNavHost(
                         composable<PrivacySecurityRoute> {
                             PrivacySecurityScreen(
                                 onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(TelegramAuthRoute) }
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) }
                             )
                         }
                         composable<StorageRoute> {
@@ -498,9 +522,15 @@ private fun TelegramNavigationDrawerSheet(
     hasUpdateAvailable: Boolean,
     onToggleTheme: () -> Unit,
     onHeaderClick: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
+    onRemoveAccount: (String) -> Unit,
     onNavigate: (Any) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
+    var isAccountsExpanded by remember { mutableStateOf(false) }
+    var accountPendingRemoval by remember { mutableStateOf<TelegramAccountSummary?>(null) }
+
     ModalDrawerSheet(
         modifier = Modifier.width(304.dp),
         drawerContainerColor = ext.cardSurface,
@@ -512,7 +542,7 @@ private fun TelegramNavigationDrawerSheet(
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
         ) {
-            // Classic Telegram Drawer Header
+            // Classic Telegram Drawer Header with expandable Multi-Account Switcher
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -546,21 +576,181 @@ private fun TelegramNavigationDrawerSheet(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = drawerTelemetry.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { isAccountsExpanded = !isAccountsExpanded }
+                        .testTag("drawer_accounts_toggle_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = drawerTelemetry.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (drawerTelemetry.accounts.size > 1) {
+                                "${drawerTelemetry.secondaryLine} · ${drawerTelemetry.accounts.size} accounts"
+                            } else {
+                                drawerTelemetry.secondaryLine
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Icon(
+                        imageVector = if (isAccountsExpanded) {
+                            Icons.Filled.KeyboardArrowUp
+                        } else {
+                            Icons.Filled.KeyboardArrowDown
+                        },
+                        contentDescription = if (isAccountsExpanded) {
+                            "Collapse accounts"
+                        } else {
+                            "Switch Telegram account"
+                        },
+                        tint = Color.White
                     )
-                    Text(
-                        text = drawerTelemetry.secondaryLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.80f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                }
+            }
+
+            AnimatedVisibility(visible = isAccountsExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ext.elevatedSurface.copy(alpha = 0.65f))
+                ) {
+                    drawerTelemetry.accounts.forEach { account ->
+                        val isActive = account.accountId == drawerTelemetry.activeAccountId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("drawer_account_row_${account.accountId}")
+                                .clickable {
+                                    isAccountsExpanded = false
+                                    onSwitchAccount(account.accountId)
+                                }
+                                .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                BlackMonogramTile(
+                                    name = account.displayName,
+                                    sizeDp = 38,
+                                    photoPath = account.profilePhotoPath
+                                )
+                                if (isActive) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Active account",
+                                        tint = ext.success,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(ext.cardSurface)
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = account.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isActive) ext.cyanAccent else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        account.phoneMasked.takeIf { it.isNotBlank() },
+                                        account.username?.let { "@$it" }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (account.unreadCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ext.cyanAccent
+                                ) {
+                                    Text(
+                                        text = account.unreadCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (ext.isDark) Color(0xFF061018) else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { accountPendingRemoval = account },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("drawer_remove_account_${account.accountId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = "Sign out ${account.displayName}",
+                                    tint = ext.subtleText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("drawer_add_account_btn")
+                            .clickable {
+                                isAccountsExpanded = false
+                                onAddAccount()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PersonAdd,
+                            contentDescription = "Add Account",
+                            tint = ext.cyanAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Add Account",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ext.cyanAccent,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.6.dp,
+                        color = ext.divider
                     )
                 }
             }
@@ -648,6 +838,41 @@ private fun TelegramNavigationDrawerSheet(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
         }
+    }
+
+    val pendingRemoval = accountPendingRemoval
+    if (pendingRemoval != null) {
+        AlertDialog(
+            onDismissRequest = { accountPendingRemoval = null },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Sign Out Account?") },
+            text = {
+                Text(
+                    "Remove ${pendingRemoval.displayName} (${pendingRemoval.phoneMasked}) from BLACK MESSENGER? " +
+                        "Other signed-in accounts remain active."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = pendingRemoval.accountId
+                        accountPendingRemoval = null
+                        onRemoveAccount(id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { accountPendingRemoval = null }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
     }
 }
 

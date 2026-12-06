@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Cancel
@@ -28,9 +30,10 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -92,13 +95,13 @@ fun UploadManagerScreen(
         showBackButton = showBackButton,
         onBack = onBack,
         onClearFinished = viewModel::clearFinished,
+        onSelectTargetChat = viewModel::selectTargetChat,
         onPickMedia = {
             mediaPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
             )
         },
         onPickFile = { filePicker.launch(arrayOf("*/*")) },
-        onRunDryRun = viewModel::runLocalDryRunTest,
         onPause = viewModel::pause,
         onResume = viewModel::resume,
         onCancel = viewModel::cancel
@@ -111,9 +114,9 @@ fun UploadManagerContent(
     showBackButton: Boolean = true,
     onBack: () -> Unit = {},
     onClearFinished: () -> Unit,
+    onSelectTargetChat: (Long?) -> Unit = {},
     onPickMedia: () -> Unit,
     onPickFile: () -> Unit,
-    onRunDryRun: () -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit
@@ -164,7 +167,7 @@ fun UploadManagerContent(
                 item {
                     IntegrationBanner(
                         title = if (state.isNetworkOnline) "Telegram TDLib Transfer Queue (Online)" else "Offline — WorkManager Recovery Armed",
-                        body = "Live TDLib uploads/downloads report real MTProto progress, EMA speed, and ETA. UI Dry-Runs are tagged separately.",
+                        body = "All uploads and downloads run directly over official Telegram TDLib MTProto with real speed and ETA.",
                         tone = if (state.isNetworkOnline) BannerTone.SECURITY else BannerTone.WARNING
                     )
                 }
@@ -220,9 +223,45 @@ fun UploadManagerContent(
                                 HonestStatusChip(label = "MTPROTO", accentColor = ext.telegramAccent)
                             }
 
+                            if (state.availableChats.isNotEmpty()) {
+                                Text(
+                                    text = "Target Telegram Chat",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.subtleText
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = state.selectedTargetChatId == null,
+                                        onClick = { onSelectTargetChat(null) },
+                                        label = { Text("Cloud Pre-Upload") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ext.cyanAccent.copy(alpha = 0.2f),
+                                            selectedLabelColor = ext.cyanAccent
+                                        )
+                                    )
+                                    state.availableChats.take(10).forEach { chat ->
+                                        FilterChip(
+                                            selected = state.selectedTargetChatId == chat.id,
+                                            onClick = { onSelectTargetChat(chat.id) },
+                                            label = { Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ext.cyanAccent.copy(alpha = 0.2f),
+                                                selectedLabelColor = ext.cyanAccent
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = onPickMedia,
+                                    enabled = state.isTelegramReady,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -239,6 +278,7 @@ fun UploadManagerContent(
                                 }
                                 OutlinedButton(
                                     onClick = onPickFile,
+                                    enabled = state.isTelegramReady,
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, ext.cardBorder),
                                     modifier = Modifier
@@ -252,16 +292,12 @@ fun UploadManagerContent(
                                 }
                             }
 
-                            TextButton(
-                                onClick = onRunDryRun,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("upload_dry_run_btn")
-                            ) {
-                                Icon(Icons.Filled.Science, contentDescription = null, tint = ext.warning)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Add UI Dry-Run Preview (Simulated Local Speed/ETA)", color = ext.warning)
+                            if (!state.isTelegramReady) {
+                                Text(
+                                    text = "Sign in to Telegram to upload media and documents via MTProto.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.warning
+                                )
                             }
                         }
                     }
@@ -277,7 +313,7 @@ fun UploadManagerContent(
                 if (state.tasks.isEmpty()) {
                     item {
                         EmptyPipelineCard(
-                            text = "No Telegram transfer tasks queued. Send media in a chat, pick a file above, or run a UI Dry-Run."
+                            text = "No Telegram transfer tasks queued. Send media in a chat or select a file above."
                         )
                     }
                 } else {
@@ -394,8 +430,8 @@ private fun UploadTaskCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HonestStatusChip(
-                        label = if (task.isDryRun) "UI DRY-RUN PREVIEW" else "ACTUAL TRANSFER",
-                        accentColor = if (task.isDryRun) ext.warning else ext.success
+                        label = "TDLIB MTPROTO",
+                        accentColor = ext.success
                     )
                     HonestStatusChip(label = task.state.label.uppercase(), accentColor = stateColor)
                 }
@@ -485,24 +521,25 @@ private fun UploadDashboardDarkPreview() {
         UploadManagerContent(
             state = UploadManagerUiState(
                 isNetworkOnline = true,
+                isTelegramReady = true,
                 activeCount = 1,
-                queuedCount = 1,
+                queuedCount = 0,
                 completedCount = 0,
                 tasks = listOf(
                     UploadTaskUi(
-                        id = "prev_tg",
+                        id = "tdlib_101",
                         pipeline = UploadPipeline.TELEGRAM_TDLIB,
-                        targetChatId = "dry_run",
-                        fileUri = "memory://dry-run/tg",
-                        fileName = "tdlib_dryrun_media.mp4",
+                        targetChatId = "777000",
+                        fileUri = "content://media/external/video/101",
+                        fileName = "telegram_release_clip.mp4",
                         mimeType = "video/mp4",
                         totalBytes = 18L * 1024 * 1024,
                         uploadedBytes = 6L * 1024 * 1024,
                         speedBytesPerSec = 1_450_000.0,
                         etaSeconds = 9L,
-                        state = UploadState.PAUSED,
+                        state = UploadState.UPLOADING,
                         attemptCount = 1,
-                        isDryRun = true,
+                        isDryRun = false,
                         errorMessage = null
                     )
                 )
@@ -511,7 +548,6 @@ private fun UploadDashboardDarkPreview() {
             onClearFinished = {},
             onPickMedia = {},
             onPickFile = {},
-            onRunDryRun = {},
             onPause = {},
             onResume = {},
             onCancel = {}
