@@ -33,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddAPhoto
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -824,7 +823,6 @@ private fun PermissionsStepContent(
     }
     val contactsGranted = remember(tick) { hasPerm(Manifest.permission.READ_CONTACTS) }
     val micGranted = remember(tick) { hasPerm(Manifest.permission.RECORD_AUDIO) }
-    val cameraGranted = remember(tick) { hasPerm(Manifest.permission.CAMERA) }
 
     Column(
         modifier = Modifier
@@ -867,15 +865,8 @@ private fun PermissionsStepContent(
                 title = "Microphone",
                 description = "Record encrypted voice notes directly inside chats.",
                 granted = micGranted,
-                onAllow = { singlePermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-            )
-            PermissionRowItem(
-                icon = Icons.Filled.CameraAlt,
-                title = "Camera",
-                description = "Capture photos when sharing media from your device.",
-                granted = cameraGranted,
                 showDivider = false,
-                onAllow = { singlePermLauncher.launch(Manifest.permission.CAMERA) }
+                onAllow = { singlePermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
             )
         }
 
