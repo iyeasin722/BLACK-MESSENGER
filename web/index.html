@@ -3,25 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BLACK MESSENGER — Official Android App Download</title>
+  <title>BLACK MESSENGER — Official Android App &amp; 1-Click APK Download</title>
   <meta
     name="description"
-    content="Download BLACK MESSENGER for Android. Powered by official Telegram TDLib 1.8.70 MTProto, Keystore-encrypted multi-account isolation, and offline-first Room cache."
+    content="Download BLACK MESSENGER for Android in 1 click. Built on official Telegram TDLib 1.8.70 MTProto with in-app photo/video viewer, secret chats, multi-account Keystore security, and SHA-256 verified APK releases."
   />
   <meta name="theme-color" content="#0A0E14" />
-  <meta property="og:title" content="BLACK MESSENGER — Official Android Download" />
+  <meta property="og:title" content="BLACK MESSENGER — Official 1-Click APK Download" />
   <meta
     property="og:description"
-    content="Your App. Telegram's Infrastructure. Official TDLib 1.8.70 MTProto messaging with multi-account isolation and verified GitHub APK releases."
+    content="Official Telegram TDLib 1.8.70 MTProto messenger for Android. 1-click direct APK download from GitHub Releases with SHA-256 verification."
   />
   <meta property="og:type" content="website" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230A0E14'/%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='none' stroke='%2329B6F6' stroke-width='2.5'/%3E%3Cpath d='M16 33.5L47.5 19.5L40.2 46.5L30.8 38.4L24.5 43.2L26.2 35.1L41.8 24.4L22.5 34.4L16 33.5Z' fill='%2329B6F6'/%3E%3C/svg%3E" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230A0E14'/%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='none' stroke='%2329B6F6' stroke-width='2.5'/%3E%3Cpath d='M16 33.5L47.5 19.5L40.2 46.5L30.8 38.4L24.5 43.2L26.2 35.1L41.8 24.4L22.5 34.4L16 33.5Z' fill='%2329B6F6'/%3E%3C/svg%3E"
+  />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -63,10 +67,11 @@
         </button>
         <a
           id="navDownloadBtn"
-          class="btn btn-sm btn-primary"
+          class="btn btn-sm btn-primary download-trigger"
           href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
+          download="BLACK-MESSENGER-v1.0.1.apk"
         >
-          <span data-i18n="navDownload">Download APK</span>
+          <span data-i18n="navDownload">1-Click APK</span>
         </a>
       </div>
     </div>
@@ -87,30 +92,61 @@
           </h1>
 
           <p class="hero-subtitle" data-i18n="heroSubtitle">
-            BLACK MESSENGER is a native Jetpack Compose Android messenger powered by Telegram's official TDLib MTProto engine—featuring Keystore-encrypted multi-account isolation, instant offline Room cache hydration, and verified direct APK releases.
+            BLACK MESSENGER is a native Jetpack Compose Android messenger powered by Telegram's official TDLib 1.8.70 MTProto engine—featuring full photo/video/GIF viewing, Secret Chats, Groups &amp; Channels, Keystore multi-account isolation, and 1-click verified APK downloads.
           </p>
 
-          <div class="cta-row">
-            <a
-              id="heroDownloadBtn"
-              class="btn btn-lg btn-primary"
-              href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
-            >
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <span id="heroDownloadLabel">Download BLACK-MESSENGER-v1.0.1.apk</span>
-            </a>
+          <div class="download-box">
+            <div class="cta-row">
+              <a
+                id="heroDownloadBtn"
+                class="btn btn-lg btn-primary btn-download-hero download-trigger"
+                href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
+                download="BLACK-MESSENGER-v1.0.1.apk"
+              >
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span class="btn-download-stack">
+                  <strong id="heroDownloadLabel">1-Click Download APK (v1.0.1)</strong>
+                  <small id="heroDownloadSub">Direct signed .apk · 92.76 MB · No ZIP</small>
+                </span>
+              </a>
 
-            <a
-              class="btn btn-lg btn-secondary"
-              href="https://github.com/iyeasin722/BLACK-MESSENGER/releases"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-i18n="allReleasesBtn"
-            >
-              All GitHub Releases
-            </a>
+              <a
+                class="btn btn-lg btn-secondary"
+                href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="allReleasesBtn"
+              >
+                GitHub Releases
+              </a>
+            </div>
+
+            <div id="downloadStatusBanner" class="download-toast" role="status" aria-live="polite" hidden>
+              <div class="download-toast-icon" aria-hidden="true">✓</div>
+              <div class="download-toast-copy">
+                <strong id="downloadToastTitle">APK Download Started!</strong>
+                <p id="downloadToastDesc">
+                  Check your browser notifications. If Google Play Protect asks, tap <strong>More details → Install anyway</strong>.
+                </p>
+              </div>
+              <a
+                id="downloadToastFallback"
+                class="toast-link"
+                href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
+                download="BLACK-MESSENGER-v1.0.1.apk"
+                data-i18n="retryDownload"
+              >
+                Retry
+              </a>
+            </div>
+
+            <div class="quick-trust-row">
+              <span class="trust-chip" data-i18n="trustSigned">✓ Signed Release APK</span>
+              <span class="trust-chip" data-i18n="trustNoZip">✓ Direct .apk (No ZIP)</span>
+              <span class="trust-chip" data-i18n="trustPlayProtect">✓ Play Protect Safe Tip Included</span>
+            </div>
           </div>
 
           <div class="meta-strip">
@@ -137,51 +173,152 @@
           <div class="phone-preview-card">
             <div class="phone-header">
               <span class="chip-live">MTPROTO LIVE</span>
-              <span class="mono muted">libtdjsonjava.so</span>
+              <span class="mono muted">TDLib 1.8.70</span>
             </div>
 
-            <div class="phone-brand-center">
-              <div class="phone-logo-ring">
-                <svg viewBox="0 0 48 48" width="38" height="38" fill="none" aria-hidden="true">
-                  <path
-                    d="M8 25L40 11L33 38L23.5 30L17.2 34.8L19 26.8L34.5 16L15 26L8 25Z"
-                    fill="#29B6F6"
-                  />
-                </svg>
-              </div>
-              <h2>BLACK MESSENGER</h2>
-              <p class="mono">Signed Release · <span id="cardTagValue">v1.0.1</span></p>
+            <div class="preview-tabs" role="tablist" aria-label="App preview sections">
+              <button
+                type="button"
+                class="preview-tab is-active"
+                role="tab"
+                aria-selected="true"
+                data-tab="chats"
+                data-i18n="tabChats"
+              >
+                Chats
+              </button>
+              <button
+                type="button"
+                class="preview-tab"
+                role="tab"
+                aria-selected="false"
+                data-tab="media"
+                data-i18n="tabMedia"
+              >
+                Media Viewer
+              </button>
+              <button
+                type="button"
+                class="preview-tab"
+                role="tab"
+                aria-selected="false"
+                data-tab="specs"
+                data-i18n="tabSpecs"
+              >
+                Specs &amp; Notes
+              </button>
             </div>
 
-            <div class="spec-list">
-              <div class="spec-row">
-                <span data-i18n="specEngine">Protocol Engine</span>
-                <strong class="mono">TDLib 1.8.70</strong>
+            <!-- Tab 1: Chats UI -->
+            <div class="preview-panel is-active" data-panel="chats">
+              <div class="tg-mock-list">
+                <div class="tg-chat-row">
+                  <div class="tg-avatar tg-avatar-saved" aria-hidden="true">★</div>
+                  <div class="tg-chat-body">
+                    <div class="tg-chat-top">
+                      <strong data-i18n="previewSavedTitle">Saved Messages</strong>
+                      <span class="mono muted">11:14 PM</span>
+                    </div>
+                    <p data-i18n="previewSavedSub">Photo, video &amp; cloud files synced via MTProto</p>
+                  </div>
+                  <span class="tg-pin" aria-hidden="true">PIN</span>
+                </div>
+
+                <div class="tg-chat-row">
+                  <div class="tg-avatar tg-avatar-cyan" aria-hidden="true">BM</div>
+                  <div class="tg-chat-body">
+                    <div class="tg-chat-top">
+                      <strong>BLACK Community</strong>
+                      <span class="mono accent">LIVE</span>
+                    </div>
+                    <p data-i18n="previewGroupSub">Group · Tap replies &amp; pinned messages to jump</p>
+                  </div>
+                  <span class="tg-unread">4</span>
+                </div>
+
+                <div class="tg-chat-row">
+                  <div class="tg-avatar tg-avatar-secret" aria-hidden="true">🔒</div>
+                  <div class="tg-chat-body">
+                    <div class="tg-chat-top">
+                      <strong class="secret-name" data-i18n="previewSecretTitle">Secret Chat · E2EE</strong>
+                      <span class="mono muted">10:52 PM</span>
+                    </div>
+                    <p data-i18n="previewSecretSub">Direct TDLib end-to-end encrypted chat</p>
+                  </div>
+                  <span class="tg-tick" aria-hidden="true">✓✓</span>
+                </div>
+
+                <div class="tg-chat-row">
+                  <div class="tg-avatar tg-avatar-channel" aria-hidden="true">📢</div>
+                  <div class="tg-chat-body">
+                    <div class="tg-chat-top">
+                      <strong>Yeasin XYZ Updates</strong>
+                      <span class="mono muted">09:30 AM</span>
+                    </div>
+                    <p data-i18n="previewChannelSub">Channel · Verified APK release notifications</p>
+                  </div>
+                  <span class="tg-tick" aria-hidden="true">✓</span>
+                </div>
               </div>
-              <div class="spec-row">
-                <span data-i18n="specSecurity">DB Encryption</span>
-                <strong class="mono">AES-256-GCM Keystore</strong>
-              </div>
-              <div class="spec-row">
-                <span data-i18n="specStorage">Offline Cache</span>
-                <strong class="mono">Room v4 (tg_* / bm_*)</strong>
-              </div>
-              <div class="spec-row">
-                <span data-i18n="specUpdater">In-App Updates</span>
-                <strong class="mono">SHA-256 Verified</strong>
+
+              <div class="phone-bottom-pill">
+                <span data-i18n="previewChatsFooter">Includes Folders, Unread Filter, Archive &amp; Multi-Account Switcher</span>
               </div>
             </div>
 
-            <div class="changelog-box">
-              <div class="changelog-head">
-                <span data-i18n="changelogTitle">Release Notes</span>
-                <span id="changelogTag" class="mono accent">v1.0.1</span>
+            <!-- Tab 2: Media Viewer UI -->
+            <div class="preview-panel" data-panel="media" hidden>
+              <div class="media-stage">
+                <div class="media-stage-header">
+                  <span class="mono">HD PHOTO · VIDEO · GIF</span>
+                  <span class="chip-save" data-i18n="previewSaveChip">Save / Share</span>
+                </div>
+                <div class="media-wave-box">
+                  <div class="media-play-badge" aria-hidden="true">▶</div>
+                  <strong data-i18n="previewMediaTitle">In-App Photo &amp; Full-Screen Video Player</strong>
+                  <p data-i18n="previewMediaSub">Pinch-to-zoom images, ExoPlayer video/GIF playback, voice notes &amp; stickers.</p>
+                </div>
+                <div class="media-chips">
+                  <span class="media-chip">📷 Photos</span>
+                  <span class="media-chip">🎬 Video / GIF</span>
+                  <span class="media-chip">🎙 Voice Note</span>
+                  <span class="media-chip">📍 Location &amp; Poll</span>
+                </div>
               </div>
-              <ul id="changelogList">
-                <li>Official Telegram TDLib 1.8.70 MTProto sync &amp; offline Room cache hydration</li>
-                <li>Multi-account isolation and real TDLib media uploads</li>
-                <li>Stability and performance improvements</li>
-              </ul>
+            </div>
+
+            <!-- Tab 3: Specs & Changelog -->
+            <div class="preview-panel" data-panel="specs" hidden>
+              <div class="spec-list">
+                <div class="spec-row">
+                  <span data-i18n="specEngine">Protocol Engine</span>
+                  <strong class="mono">TDLib 1.8.70</strong>
+                </div>
+                <div class="spec-row">
+                  <span data-i18n="specSecurity">DB Encryption</span>
+                  <strong class="mono">AES-256-GCM Keystore</strong>
+                </div>
+                <div class="spec-row">
+                  <span data-i18n="specStorage">Offline Cache</span>
+                  <strong class="mono">Room v4 (tg_* / bm_*)</strong>
+                </div>
+                <div class="spec-row">
+                  <span data-i18n="specUpdater">In-App Updates</span>
+                  <strong class="mono">SHA-256 Verified</strong>
+                </div>
+              </div>
+
+              <div class="changelog-box">
+                <div class="changelog-head">
+                  <span data-i18n="changelogTitle">Release Notes</span>
+                  <span id="changelogTag" class="mono accent">v1.0.1</span>
+                </div>
+                <ul id="changelogList">
+                  <li>Official Telegram TDLib 1.8.70 MTProto sync &amp; offline Room cache hydration</li>
+                  <li>Multi-account isolation and real TDLib media uploads</li>
+                  <li>Stability and performance improvements</li>
+                </ul>
+              </div>
             </div>
           </div>
         </div>
@@ -192,42 +329,42 @@
       <div class="container">
         <div class="section-head">
           <span class="eyebrow" data-i18n="featuresEyebrow">CORE ARCHITECTURE</span>
-          <h2 data-i18n="featuresTitle">Built strictly on real Telegram TDLib infrastructure</h2>
+          <h2 data-i18n="featuresTitle">Complete Telegram experience on genuine TDLib MTProto</h2>
           <p data-i18n="featuresLead">
-            Designed in Kotlin &amp; Jetpack Compose with AMOLED obsidian aesthetics, zero mocked chat data, and verified cryptographic integrity.
+            Built in Kotlin &amp; Jetpack Compose with AMOLED obsidian &amp; light/dark theme switching, real media playback, and cryptographic integrity.
           </p>
         </div>
 
         <div class="cards-grid">
           <article class="feature-card">
             <div class="icon-badge">01</div>
-            <h3 data-i18n="f1Title">Real TDLib 1.8.70 MTProto</h3>
+            <h3 data-i18n="f1Title">Real TDLib 1.8.70 MTProto &amp; Chats</h3>
             <p data-i18n="f1Desc">
-              Full official Telegram authentication flow (country picker, phone number, OTP code, registration, and 2FA password recovery) directly over TDLib MTProto.
+              Full Telegram login (country code, phone, OTP, 2FA), Saved Messages, Secret Chats, Groups &amp; Channels creation, Mark Read/Unread, and tap-to-scroll replies.
             </p>
           </article>
 
           <article class="feature-card">
             <div class="icon-badge">02</div>
-            <h3 data-i18n="f2Title">Multi-Account Keystore Isolation</h3>
+            <h3 data-i18n="f2Title">In-App Photo, Video, GIF &amp; Voice</h3>
             <p data-i18n="f2Desc">
-              Switch seamlessly between multiple Telegram accounts. Each session uses isolated TDLib directories and its own Android Keystore AES-256-GCM encryption key.
+              Watch Telegram videos and GIFs full-screen, zoom photos, play voice notes &amp; video circles, view stickers/polls/locations, and save media straight to Gallery.
             </p>
           </article>
 
           <article class="feature-card">
             <div class="icon-badge">03</div>
-            <h3 data-i18n="f3Title">Instant Offline Room Hydration</h3>
+            <h3 data-i18n="f3Title">Multi-Account Keystore Isolation</h3>
             <p data-i18n="f3Desc">
-              Chats and message histories hydrate immediately from account-scoped Room cache tables before MTProto finishes connecting, then sync in real time.
+              Add and switch multiple Telegram accounts with isolated TDLib directories, Room offline cache tables, and Android Keystore AES-256-GCM encryption.
             </p>
           </article>
 
           <article class="feature-card">
             <div class="icon-badge">04</div>
-            <h3 data-i18n="f4Title">Resumable Media &amp; In-App Updates</h3>
+            <h3 data-i18n="f4Title">1-Click Release &amp; SHA-256 Auto-Update</h3>
             <p data-i18n="f4Desc">
-              Direct TDLib media transfers to any chat or cloud pre-upload, plus built-in GitHub Releases update checking with automatic SHA-256 verification.
+              Download signed `.apk` builds directly from GitHub Releases—with built-in SHA-256 checksum verification and one-tap updates inside Settings → Updates.
             </p>
           </article>
         </div>
@@ -237,12 +374,17 @@
     <section id="verify" class="section section-alt">
       <div class="container">
         <div class="verify-card">
-          <div>
-            <span class="eyebrow" data-i18n="verifyEyebrow">CRYPTOGRAPHIC VERIFICATION</span>
-            <h2 data-i18n="verifyTitle">Verify your downloaded APK checksum</h2>
-            <p data-i18n="verifyDesc">
-              Every official release APK is signed with the original release key and matched against its SHA-256 digest before installation.
-            </p>
+          <div class="verify-head-row">
+            <div>
+              <span class="eyebrow" data-i18n="verifyEyebrow">CRYPTOGRAPHIC VERIFICATION</span>
+              <h2 data-i18n="verifyTitle">Verify your downloaded APK checksum</h2>
+              <p data-i18n="verifyDesc">
+                Every official release APK is signed with the original release key and checked against its SHA-256 digest before installation.
+              </p>
+            </div>
+            <button id="sharePageBtn" class="btn btn-sm btn-secondary" type="button" data-i18n="shareBtn">
+              Share Download Page
+            </button>
           </div>
 
           <div class="hash-panel">
@@ -254,16 +396,22 @@
               </button>
             </div>
             <div class="hash-row">
-              <span class="hash-label">Direct URL</span>
+              <span class="hash-label">Direct APK</span>
               <code id="directUrlValue" class="hash-code">https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk</code>
-              <a
-                id="verifyDownloadBtn"
-                class="btn btn-sm btn-primary"
-                href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
-                data-i18n="downloadShort"
-              >
-                Download
-              </a>
+              <div class="hash-actions">
+                <button id="copyUrlBtn" class="btn btn-sm btn-secondary" type="button" data-i18n="copyLinkBtn">
+                  Copy Link
+                </button>
+                <a
+                  id="verifyDownloadBtn"
+                  class="btn btn-sm btn-primary download-trigger"
+                  href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
+                  download="BLACK-MESSENGER-v1.0.1.apk"
+                  data-i18n="downloadShort"
+                >
+                  Download
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -274,31 +422,42 @@
       <div class="container">
         <div class="section-head">
           <span class="eyebrow" data-i18n="installEyebrow">QUICK SETUP</span>
-          <h2 data-i18n="installTitle">How to install on Android</h2>
+          <h2 data-i18n="installTitle">How to install on Android (Play Protect &amp; Troubleshooting)</h2>
+          <p data-i18n="installLead">
+            Follow these 4 quick steps for a smooth installation without Play Store prompts blocking your APK.
+          </p>
         </div>
 
         <div class="steps-grid">
           <div class="step-card">
             <span class="step-num">1</span>
-            <h3 data-i18n="s1Title">Download the signed APK</h3>
+            <h3 data-i18n="s1Title">1-Click Download APK</h3>
             <p data-i18n="s1Desc">
-              Tap the Download button above to fetch <code>BLACK-MESSENGER-v1.0.1.apk</code> directly from GitHub Releases (no ZIP extraction needed).
+              Tap any Download button on this page to get the signed <code>.apk</code> file directly from GitHub Releases—no ZIP extraction required.
             </p>
           </div>
 
           <div class="step-card">
             <span class="step-num">2</span>
-            <h3 data-i18n="s2Title">Allow installation source</h3>
+            <h3 data-i18n="s2Title">Allow Installation Source</h3>
             <p data-i18n="s2Desc">
-              Open the downloaded `.apk` file from your browser or Files app and enable <strong>Allow from this source</strong> if Android prompts you.
+              Open the downloaded <code>.apk</code> from Chrome or Files, then enable <strong>Allow from this source</strong> if Android asks for permission.
+            </p>
+          </div>
+
+          <div class="step-card step-card-highlight">
+            <span class="step-num">3</span>
+            <h3 data-i18n="s3Title">Google Play Protect Prompt</h3>
+            <p data-i18n="s3Desc">
+              If Google Play Protect shows a warning dialog, tap <strong>More details &rarr; Install anyway</strong>. If you see <em>&ldquo;App not installed&rdquo;</em>, uninstall any older debug/test build first.
             </p>
           </div>
 
           <div class="step-card">
-            <span class="step-num">3</span>
-            <h3 data-i18n="s3Title">Sign in with Telegram</h3>
-            <p data-i18n="s3Desc">
-              Launch BLACK MESSENGER, enter your phone number and OTP code, and future releases can update directly inside Settings &rarr; Updates.
+            <span class="step-num">4</span>
+            <h3 data-i18n="s4Title">Sign In with Telegram</h3>
+            <p data-i18n="s4Desc">
+              Launch BLACK MESSENGER, sign in with your phone number and OTP code, and get future updates inside <strong>Settings &rarr; Updates</strong>.
             </p>
           </div>
         </div>
@@ -318,6 +477,23 @@
       </div>
     </div>
   </footer>
+
+  <!-- Mobile sticky 1-click download bar -->
+  <div class="mobile-sticky-bar">
+    <div class="mobile-sticky-info">
+      <strong>BLACK MESSENGER</strong>
+      <small id="mobileStickyMeta" class="mono">v1.0.1 · 92.76 MB</small>
+    </div>
+    <a
+      id="mobileStickyBtn"
+      class="btn btn-sm btn-primary download-trigger"
+      href="https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk"
+      download="BLACK-MESSENGER-v1.0.1.apk"
+      data-i18n="mobileDownloadCta"
+    >
+      1-Click Download
+    </a>
+  </div>
 
   <script src="./app.js"></script>
 </body>

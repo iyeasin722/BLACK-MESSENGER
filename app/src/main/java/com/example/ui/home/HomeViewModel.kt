@@ -228,6 +228,49 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun toggleChatMarkedUnread(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        val markAsUnread = chat.unreadCount == 0
+        viewModelScope.launch {
+            telegramRepository.toggleChatMarkedUnread(id, markAsUnread).onFailure {
+                actionBanner.value = it.message ?: "Could not update read state."
+            }
+        }
+    }
+
+    fun leaveChat(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.leaveChat(id).onFailure {
+                actionBanner.value = it.message ?: "Could not leave chat."
+            }
+        }
+    }
+
+    fun openSavedMessages(onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            telegramRepository.openSavedMessages()
+                .onSuccess { onChatReady(it.toChatSummary()) }
+                .onFailure { actionBanner.value = it.message ?: "Sign in to Telegram to open Saved Messages." }
+        }
+    }
+
+    fun createGroupChat(title: String, onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            telegramRepository.createGroupChat(title)
+                .onSuccess { onChatReady(it.toChatSummary()) }
+                .onFailure { actionBanner.value = it.message ?: "Could not create Telegram group." }
+        }
+    }
+
+    fun createChannel(title: String, description: String, onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            telegramRepository.createChannel(title, description)
+                .onSuccess { onChatReady(it.toChatSummary()) }
+                .onFailure { actionBanner.value = it.message ?: "Could not create Telegram channel." }
+        }
+    }
+
     fun dismissBanner() {
         actionBanner.value = null
     }

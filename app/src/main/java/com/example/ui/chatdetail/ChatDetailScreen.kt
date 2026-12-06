@@ -2,6 +2,7 @@ package com.example.ui.chatdetail
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,11 +27,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.AttachFile
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -58,15 +62,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +82,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,14 +98,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
-import com.example.core.designsystem.ChatTypeBadge
 import com.example.core.designsystem.IntegrationBanner
+import com.example.core.model.AttachmentKind
 import com.example.core.model.ChatMessage
 import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAdminAction
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
+import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 @Composable
@@ -183,11 +194,16 @@ fun ChatDetailScreen(
         onToggleAudioPlayback = viewModel::toggleAudioPlayback,
         onToggleMuteChat = viewModel::toggleMuteChat,
         onCloseSecretChat = viewModel::closeSecretChat,
+        onLeaveChat = { viewModel.leaveCurrentChat(onBack) },
         onBlockPeer = viewModel::blockPeerUser,
         onOpenGroupInfo = viewModel::openGroupInfoSheet,
         onDismissGroupInfo = viewModel::dismissGroupInfoSheet,
         onUpdateGroupInfo = viewModel::updateGroupInfo,
         onApplyAdminAction = viewModel::applyMemberAdminAction,
+        onDismissFeedback = {
+            micDeniedBanner = null
+            viewModel.dismissFeedbackBanner()
+        },
         onRetryLoad = viewModel::retryLoad
     )
 }
@@ -221,22 +237,60 @@ fun ChatDetailContent(
     onToggleAudioPlayback: (ChatMessage) -> Unit = {},
     onToggleMuteChat: () -> Unit = {},
     onCloseSecretChat: () -> Unit = {},
+    onLeaveChat: () -> Unit = {},
     onBlockPeer: () -> Unit = {},
     onOpenGroupInfo: () -> Unit = {},
     onDismissGroupInfo: () -> Unit = {},
     onUpdateGroupInfo: (String, String) -> Unit = { _, _ -> },
     onApplyAdminAction: (Long, TdLibAdminAction) -> Unit = { _, _ -> },
+    onDismissFeedback: () -> Unit = {},
     onRetryLoad: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val chatMeta = state.chatMeta
     val accent = if (chatMeta?.isSecret == true) ext.success else ext.cyanAccent
     var menuExpanded by remember { mutableStateOf(false) }
+    var activeMediaMessageId by remember { mutableStateOf<String?>(null) }
 
     val displayedMessages = if (state.isInChatSearchActive && state.inChatSearchQuery.trim().length >= 2) {
         state.inChatSearchResults
     } else {
         state.messages
+    }
+    val activeMediaMessage = activeMediaMessageId?.let { id ->
+        state.messages.firstOrNull { it.id == id }
+    }
+    val headerOffset = if (state.canLoadOlder && !state.isInChatSearchActive) 1 else 0
+    val showScrollToBottom by remember {
+        derivedStateOf { listState.canScrollForward }
+    }
+
+    var hasScrolledInitial by remember(state.chatId) { mutableStateOf(false) }
+    LaunchedEffect(state.chatId, displayedMessages.size) {
+        if (displayedMessages.isNotEmpty()) {
+            val lastIndex = (displayedMessages.size - 1 + headerOffset).coerceAtLeast(0)
+            if (!hasScrolledInitial) {
+                listState.scrollToItem(lastIndex)
+                hasScrolledInitial = true
+            } else if (!listState.canScrollForward) {
+                listState.animateScrollToItem(lastIndex)
+            }
+        }
+    }
+
+    fun scrollToNumericMessage(targetId: Long) {
+        val idx = displayedMessages.indexOfFirst { it.numericId == targetId }
+        if (idx >= 0) {
+            coroutineScope.launch {
+                listState.animateScrollToItem(idx + headerOffset)
+            }
+        } else {
+            Toast.makeText(context, "Load older messages to jump to this message.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     Scaffold(
@@ -292,6 +346,7 @@ fun ChatDetailContent(
                                 BlackMonogramTile(
                                     name = state.title,
                                     sizeDp = 40,
+                                    photoPath = chatMeta?.photoPath,
                                     isSecret = chatMeta?.isSecret == true
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -376,6 +431,22 @@ fun ChatDetailContent(
                                             }
                                         )
                                     }
+                                    if (chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
+                                        DropdownMenuItem(
+                                            text = { Text("Leave ${chatMeta.chatType.label}", color = ext.danger) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                                    contentDescription = null,
+                                                    tint = ext.danger
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onLeaveChat()
+                                            }
+                                        )
+                                    }
                                     if (chatMeta?.privateUserId != null) {
                                         DropdownMenuItem(
                                             text = { Text("Block User on Telegram", color = ext.danger) },
@@ -419,14 +490,18 @@ fun ChatDetailContent(
         ) {
             if (state.pinnedMessage != null) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            state.pinnedMessage.numericId?.let { scrollToNumericMessage(it) }
+                        },
                     color = ext.topBarSurface
                 ) {
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -437,6 +512,7 @@ fun ChatDetailContent(
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(accent)
                             )
+                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = accent, modifier = Modifier.size(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Pinned Message", style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.Bold)
                                 Text(
@@ -447,7 +523,14 @@ fun ChatDetailContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = accent, modifier = Modifier.size(16.dp))
+                            IconButton(
+                                onClick = { onTogglePinMessage(state.pinnedMessage) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("unpin_pinned_banner_btn")
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Unpin message", tint = ext.subtleText, modifier = Modifier.size(18.dp))
+                            }
                         }
                         HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                     }
@@ -459,7 +542,8 @@ fun ChatDetailContent(
                     IntegrationBanner(
                         title = "Telegram Notice",
                         body = state.feedbackBanner,
-                        tone = BannerTone.INFO
+                        tone = BannerTone.INFO,
+                        onDismiss = onDismissFeedback
                     )
                 }
             }
@@ -545,6 +629,7 @@ fun ChatDetailContent(
 
                     ChatDetailLoadState.Content -> {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -577,6 +662,39 @@ fun ChatDetailContent(
                                     accent = accent,
                                     isPlayingAudio = isPlaying,
                                     onToggleAudio = { onToggleAudioPlayback(message) },
+                                    onOpenMedia = {
+                                        when (message.attachmentKind) {
+                                            AttachmentKind.DOCUMENT -> {
+                                                val local = message.localFilePath?.let { File(it) }?.takeIf { it.exists() }
+                                                if (local != null) {
+                                                    openLocalDocumentFile(
+                                                        context = context,
+                                                        file = local,
+                                                        mimeType = message.attachmentMimeType ?: "application/octet-stream"
+                                                    )
+                                                } else if (message.tdFileId != null) {
+                                                    onDownloadAttachment(message)
+                                                    Toast.makeText(context, "Downloading document from Telegram...", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                            AttachmentKind.IMAGE, AttachmentKind.VIDEO -> {
+                                                val localExists = !message.localFilePath.isNullOrBlank() && File(message.localFilePath).exists()
+                                                if (!localExists && message.tdFileId != null && !message.isUploading) {
+                                                    onDownloadAttachment(message)
+                                                }
+                                                activeMediaMessageId = message.id
+                                            }
+                                            AttachmentKind.AUDIO, AttachmentKind.VOICE -> {
+                                                onToggleAudioPlayback(message)
+                                            }
+                                            null -> Unit
+                                        }
+                                    },
+                                    onJumpToMessage = { replyId -> scrollToNumericMessage(replyId) },
+                                    onCopyText = { textToCopy ->
+                                        clipboardManager.setText(AnnotatedString(textToCopy))
+                                        Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                                    },
                                     onReply = { onSelectReply(message) },
                                     onForward = { onRequestForward(message) },
                                     onEdit = if (message.isOutgoing && message.text.isNotBlank()) {
@@ -587,6 +705,29 @@ fun ChatDetailContent(
                                     onToggleReaction = { emoji -> onToggleReaction(message, emoji) },
                                     onDownloadAttachment = { onDownloadAttachment(message) },
                                     onCancelTransfer = { onCancelTransfer(message) }
+                                )
+                            }
+                        }
+
+                        if (showScrollToBottom) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    val lastIndex = (displayedMessages.size - 1 + headerOffset).coerceAtLeast(0)
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(lastIndex)
+                                    }
+                                },
+                                shape = CircleShape,
+                                containerColor = ext.cardSurface,
+                                contentColor = accent,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 14.dp, bottom = 14.dp)
+                                    .testTag("scroll_to_bottom_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Scroll to latest messages"
                                 )
                             }
                         }
@@ -758,32 +899,37 @@ fun ChatDetailContent(
                                         }
                                     )
                                 }
-                                IconButton(
-                                    onClick = onMicToggle,
-                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("voice_message_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.isRecordingVoice) Icons.Filled.Stop else Icons.Filled.Mic,
-                                        contentDescription = if (state.isRecordingVoice) "Stop & send voice note" else "Record voice note",
-                                        tint = if (state.isRecordingVoice) ext.danger else ext.subtleText
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(if (state.composerText.isNotBlank()) accent else accent.copy(alpha = 0.85f))
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("send_message_btn"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    IconButton(onClick = onSendMessage) {
+                                val showSendAction = state.composerText.isNotBlank() || state.editingTarget != null
+                                if (showSendAction) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                            .clickable { onSendMessage() }
+                                            .testTag("send_message_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.Send,
                                             contentDescription = "Send message",
                                             tint = if (ext.isDark) Color(0xFF061018) else Color.White,
                                             modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = onMicToggle,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("voice_message_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.isRecordingVoice) Icons.Filled.Stop else Icons.Filled.Mic,
+                                            contentDescription = if (state.isRecordingVoice) "Stop & send voice note" else "Record voice note",
+                                            tint = if (state.isRecordingVoice) ext.danger else accent
                                         )
                                     }
                                 }
@@ -793,6 +939,14 @@ fun ChatDetailContent(
                 }
             }
         }
+    }
+
+    if (activeMediaMessage != null) {
+        MediaViewerDialog(
+            message = activeMediaMessage,
+            onDismiss = { activeMediaMessageId = null },
+            onRequestDownload = onDownloadAttachment
+        )
     }
 
     if (state.forwardSourceMessage != null) {

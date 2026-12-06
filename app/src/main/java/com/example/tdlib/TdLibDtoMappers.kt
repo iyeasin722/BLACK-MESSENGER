@@ -34,26 +34,34 @@ import dev.g000sha256.tdl.dto.ConnectionStateUpdating
 import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageAnimation
 import dev.g000sha256.tdl.dto.MessageAudio
+import dev.g000sha256.tdl.dto.MessageContact
 import dev.g000sha256.tdl.dto.MessageContent
 import dev.g000sha256.tdl.dto.MessageDocument
+import dev.g000sha256.tdl.dto.MessageLocation
 import dev.g000sha256.tdl.dto.MessageOriginChannel
 import dev.g000sha256.tdl.dto.MessageOriginChat
 import dev.g000sha256.tdl.dto.MessageOriginHiddenUser
 import dev.g000sha256.tdl.dto.MessageOriginUser
 import dev.g000sha256.tdl.dto.MessagePhoto
+import dev.g000sha256.tdl.dto.MessagePoll
 import dev.g000sha256.tdl.dto.MessageReplyToMessage
 import dev.g000sha256.tdl.dto.MessageSender
 import dev.g000sha256.tdl.dto.MessageSenderChat
 import dev.g000sha256.tdl.dto.MessageSenderUser
 import dev.g000sha256.tdl.dto.MessageSendingStateFailed
 import dev.g000sha256.tdl.dto.MessageSendingStatePending
+import dev.g000sha256.tdl.dto.MessageSticker
 import dev.g000sha256.tdl.dto.MessageText
 import dev.g000sha256.tdl.dto.MessageVideo
+import dev.g000sha256.tdl.dto.MessageVideoNote
 import dev.g000sha256.tdl.dto.MessageVoiceNote
 import dev.g000sha256.tdl.dto.ReactionTypeEmoji
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.Session
+import dev.g000sha256.tdl.dto.StickerFormatTgs
+import dev.g000sha256.tdl.dto.StickerFormatWebm
 import dev.g000sha256.tdl.dto.User
 import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowAll
 import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowContacts
@@ -140,6 +148,9 @@ internal object TdLibDtoMappers {
         val isMuted = chat.notificationSettings.muteFor > 0
         val isChannel = (chat.type as? ChatTypeSupergroup)?.isChannel == true
 
+        val chatPhotoPath = chat.photo?.small?.local?.path?.takeIf { it.isNotBlank() }
+            ?: peerUser?.profilePhoto?.small?.local?.path?.takeIf { it.isNotBlank() }
+
         return TdLibChat(
             id = chat.id,
             title = chat.title,
@@ -147,7 +158,7 @@ internal object TdLibDtoMappers {
             subtitle = subtitle,
             lastMessagePreview = previewText,
             lastMessageDateSec = lastMsg?.date ?: 0,
-            unreadCount = chat.unreadCount,
+            unreadCount = if (chat.unreadCount > 0) chat.unreadCount else if (chat.isMarkedAsUnread) 1 else 0,
             lastReadInboxMessageId = chat.lastReadInboxMessageId,
             lastReadOutboxMessageId = chat.lastReadOutboxMessageId,
             isPinned = mainPos?.isPinned == true,
@@ -161,7 +172,8 @@ internal object TdLibDtoMappers {
             isChannel = isChannel,
             canPostMessages = canPostChannelOverride ?: (!isChannel || chat.permissions.canSendBasicMessages),
             order = mainPos?.order ?: 0L,
-            privateUserId = rawPrivateUserId
+            privateUserId = rawPrivateUserId,
+            photoPath = chatPhotoPath
         )
     }
 
@@ -258,7 +270,8 @@ internal object TdLibDtoMappers {
             phoneNumber = user.phoneNumber,
             statusLabel = statusLabel,
             isBot = user.type is UserTypeBot,
-            isBlocked = blockedUserIds.contains(user.id)
+            isBlocked = blockedUserIds.contains(user.id),
+            photoPath = user.profilePhoto?.small?.local?.path?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -340,6 +353,11 @@ internal object TdLibDtoMappers {
     )
 
     fun mapFileToMedia(file: File, previous: TdLibMediaAttachment): TdLibMediaAttachment {
+        if (previous.thumbnailFileId == file.id) {
+            return previous.copy(
+                thumbnailLocalPath = file.local.path.takeIf { it.isNotBlank() } ?: previous.thumbnailLocalPath
+            )
+        }
         val total = maxOf(file.expectedSize, file.size, previous.expectedSizeBytes)
         return previous.copy(
             expectedSizeBytes = total,
@@ -375,9 +393,15 @@ internal object TdLibDtoMappers {
         is MessageText -> content.text.text
         is MessagePhoto -> content.caption.text.ifBlank { "[Photo]" }
         is MessageVideo -> content.caption.text.ifBlank { "[Video] ${content.video.fileName}".trim() }
+        is MessageAnimation -> content.caption.text.ifBlank { "[GIF]" }
+        is MessageVideoNote -> "[Video message · ${content.videoNote.duration}s]"
+        is MessageSticker -> "${content.sticker.emoji} [Sticker]".trim()
         is MessageAudio -> content.caption.text.ifBlank { "[Audio] ${content.audio.fileName}".trim() }
         is MessageDocument -> content.caption.text.ifBlank { "[Document] ${content.document.fileName}".trim() }
         is MessageVoiceNote -> content.caption.text.ifBlank { "[Voice message · ${content.voiceNote.duration}s]" }
+        is MessageLocation -> "[Location: ${content.location.latitude}, ${content.location.longitude}]"
+        is MessageContact -> "[Contact: ${content.contact.firstName} ${content.contact.lastName}]".trim()
+        is MessagePoll -> "[Poll] ${content.poll.question.text}"
         else -> "[${content::class.simpleName?.removePrefix("Message") ?: "Message"}]"
     }
 
@@ -385,15 +409,17 @@ internal object TdLibDtoMappers {
         is MessageText -> content.text.text to null
         is MessagePhoto -> {
             val bestSize = content.photo.sizes.lastOrNull()
+            val previewThumb = content.photo.sizes.firstOrNull()?.photo
             val media = bestSize?.photo?.let { f ->
                 fromFile(
                     file = f,
                     kind = AttachmentKind.IMAGE,
                     name = "photo_${f.id}.jpg",
-                    mime = "image/jpeg"
+                    mime = "image/jpeg",
+                    thumbFile = previewThumb
                 )
             }
-            content.caption.text.ifBlank { "Photo" } to media
+            content.caption.text to media
         }
         is MessageVideo -> {
             val v = content.video
@@ -401,9 +427,67 @@ internal object TdLibDtoMappers {
                 file = v.video,
                 kind = AttachmentKind.VIDEO,
                 name = v.fileName.ifBlank { "video_${v.video.id}.mp4" },
-                mime = v.mimeType.ifBlank { "video/mp4" }
+                mime = v.mimeType.ifBlank { "video/mp4" },
+                voiceDuration = v.duration.takeIf { it > 0 },
+                thumbFile = v.thumbnail?.file
             )
-            content.caption.text.ifBlank { v.fileName.ifBlank { "Video" } } to media
+            content.caption.text to media
+        }
+        is MessageAnimation -> {
+            val anim = content.animation
+            val media = fromFile(
+                file = anim.animation,
+                kind = AttachmentKind.VIDEO,
+                name = anim.fileName.ifBlank { "gif_${anim.animation.id}.mp4" },
+                mime = anim.mimeType.ifBlank { "video/mp4" },
+                voiceDuration = anim.duration.takeIf { it > 0 },
+                thumbFile = anim.thumbnail?.file,
+                isAnimation = true
+            )
+            content.caption.text to media
+        }
+        is MessageVideoNote -> {
+            val vn = content.videoNote
+            val media = fromFile(
+                file = vn.video,
+                kind = AttachmentKind.VIDEO,
+                name = "videonote_${vn.video.id}.mp4",
+                mime = "video/mp4",
+                voiceDuration = vn.duration.takeIf { it > 0 },
+                thumbFile = vn.thumbnail?.file
+            )
+            "" to media
+        }
+        is MessageSticker -> {
+            val st = content.sticker
+            val format = st.format
+            val media = when (format) {
+                is StickerFormatWebm -> fromFile(
+                    file = st.sticker,
+                    kind = AttachmentKind.VIDEO,
+                    name = "sticker_${st.sticker.id}.webm",
+                    mime = "video/webm",
+                    thumbFile = st.thumbnail?.file,
+                    isSticker = true
+                )
+                is StickerFormatTgs -> fromFile(
+                    file = st.thumbnail?.file ?: st.sticker,
+                    kind = AttachmentKind.IMAGE,
+                    name = "sticker_${st.sticker.id}.webp",
+                    mime = "image/webp",
+                    thumbFile = st.thumbnail?.file,
+                    isSticker = true
+                )
+                else -> fromFile(
+                    file = st.sticker,
+                    kind = AttachmentKind.IMAGE,
+                    name = "sticker_${st.sticker.id}.webp",
+                    mime = "image/webp",
+                    thumbFile = st.thumbnail?.file,
+                    isSticker = true
+                )
+            }
+            st.emoji to media
         }
         is MessageAudio -> {
             val a = content.audio
@@ -414,7 +498,7 @@ internal object TdLibDtoMappers {
                 mime = a.mimeType.ifBlank { "audio/mpeg" },
                 voiceDuration = a.duration
             )
-            content.caption.text.ifBlank { a.title.ifBlank { "Audio" } } to media
+            content.caption.text to media
         }
         is MessageDocument -> {
             val d = content.document
@@ -424,7 +508,7 @@ internal object TdLibDtoMappers {
                 name = d.fileName.ifBlank { "document_${d.document.id}" },
                 mime = d.mimeType.ifBlank { "application/octet-stream" }
             )
-            content.caption.text.ifBlank { d.fileName.ifBlank { "Document" } } to media
+            content.caption.text to media
         }
         is MessageVoiceNote -> {
             val vn = content.voiceNote
@@ -435,8 +519,18 @@ internal object TdLibDtoMappers {
                 mime = vn.mimeType.ifBlank { "audio/ogg" },
                 voiceDuration = vn.duration
             )
-            content.caption.text.ifBlank { "Voice Note (${vn.duration}s)" } to media
+            content.caption.text to media
         }
+        is MessageLocation -> "Location: ${content.location.latitude}, ${content.location.longitude}" to null
+        is MessageContact -> "Contact: ${content.contact.firstName} ${content.contact.lastName} (${content.contact.phoneNumber})".trim() to null
+        is MessagePoll -> buildString {
+            append("Poll: ")
+            append(content.poll.question.text)
+            if (content.poll.options.isNotEmpty()) {
+                append('\n')
+                append(content.poll.options.joinToString("\n") { opt -> "• ${opt.text.text} (${opt.voterCount})" })
+            }
+        } to null
         else -> describeMessageContent(content) to null
     }
 
@@ -445,7 +539,10 @@ internal object TdLibDtoMappers {
         kind: AttachmentKind,
         name: String,
         mime: String,
-        voiceDuration: Int? = null
+        voiceDuration: Int? = null,
+        thumbFile: File? = null,
+        isSticker: Boolean = false,
+        isAnimation: Boolean = false
     ): TdLibMediaAttachment {
         val total = maxOf(file.expectedSize, file.size)
         return TdLibMediaAttachment(
@@ -461,7 +558,11 @@ internal object TdLibDtoMappers {
             isUploadingActive = file.remote.isUploadingActive,
             isUploadingCompleted = file.remote.isUploadingCompleted,
             uploadedBytes = file.remote.uploadedSize,
-            voiceDurationSec = voiceDuration
+            voiceDurationSec = voiceDuration,
+            thumbnailFileId = thumbFile?.id,
+            thumbnailLocalPath = thumbFile?.local?.path?.takeIf { it.isNotBlank() },
+            isSticker = isSticker,
+            isAnimation = isAnimation
         )
     }
 }

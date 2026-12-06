@@ -8,8 +8,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -305,11 +307,13 @@ fun HonestStatusChip(
  * Classic Telegram Android flat chat list row with circular avatar, two-line layout,
  * right-aligned timestamp, unread badge, pin/mute indicators, and inset divider.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BlackSignalCard(
     chat: ChatSummary,
     showTypeTag: Boolean = true,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -326,7 +330,10 @@ fun BlackSignalCard(
         modifier = modifier
             .fillMaxWidth()
             .background(ext.voidBackground)
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -337,6 +344,7 @@ fun BlackSignalCard(
             BlackMonogramTile(
                 name = chat.title,
                 sizeDp = 54,
+                photoPath = chat.photoPath,
                 isSecret = chat.isSecret
             )
             Spacer(modifier = Modifier.width(13.dp))
@@ -616,6 +624,7 @@ fun IntegrationBanner(
     title: String,
     body: String,
     tone: BannerTone = BannerTone.INFO,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -631,7 +640,7 @@ fun IntegrationBanner(
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.30f))
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = if (onDismiss != null) 4.dp else 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -639,9 +648,12 @@ fun IntegrationBanner(
                 imageVector = icon,
                 contentDescription = title,
                 tint = accent,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.padding(top = 2.dp).size(18.dp)
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
@@ -652,6 +664,19 @@ fun IntegrationBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.subtleText
                 )
+            }
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Dismiss",
+                        tint = ext.subtleText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }

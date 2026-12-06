@@ -255,6 +255,10 @@ interface TdLibSessionDriver {
     suspend fun searchContacts(query: String, limit: Int): TdlResult<Users>
     suspend fun createPrivateChat(userId: Long): TdlResult<Chat>
     suspend fun createNewSecretChat(userId: Long): TdlResult<Chat>
+    suspend fun createNewBasicGroupChat(userIds: LongArray, title: String): TdlResult<Chat>
+    suspend fun createNewSupergroupChat(title: String, isChannel: Boolean, description: String): TdlResult<Chat>
+    suspend fun toggleChatIsMarkedAsUnread(chatId: Long, isMarkedAsUnread: Boolean): TdlResult<Ok>
+    suspend fun leaveChat(chatId: Long): TdlResult<Ok>
     suspend fun closeSecretChat(secretChatId: Int): TdlResult<Ok>
     suspend fun openChat(chatId: Long): TdlResult<Ok>
     suspend fun closeChat(chatId: Long): TdlResult<Ok>
@@ -617,6 +621,39 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun createNewSecretChat(userId: Long): TdlResult<Chat> =
         client.createNewSecretChat(userId = userId)
+
+    override suspend fun createNewBasicGroupChat(userIds: LongArray, title: String): TdlResult<Chat> {
+        return when (
+            val created = client.createNewBasicGroupChat(
+                userIds = userIds,
+                title = title,
+                messageAutoDeleteTime = 0
+            )
+        ) {
+            is TdlResult.Success -> client.getChat(chatId = created.result.chatId)
+            is TdlResult.Failure -> created
+        }
+    }
+
+    override suspend fun createNewSupergroupChat(
+        title: String,
+        isChannel: Boolean,
+        description: String
+    ): TdlResult<Chat> = client.createNewSupergroupChat(
+        title = title,
+        isForum = false,
+        isChannel = isChannel,
+        description = description,
+        location = null,
+        messageAutoDeleteTime = 0,
+        forImport = false
+    )
+
+    override suspend fun toggleChatIsMarkedAsUnread(chatId: Long, isMarkedAsUnread: Boolean): TdlResult<Ok> =
+        client.toggleChatIsMarkedAsUnread(chatId = chatId, isMarkedAsUnread = isMarkedAsUnread)
+
+    override suspend fun leaveChat(chatId: Long): TdlResult<Ok> =
+        client.leaveChat(chatId = chatId)
 
     override suspend fun closeSecretChat(secretChatId: Int): TdlResult<Ok> =
         client.closeSecretChat(secretChatId = secretChatId)

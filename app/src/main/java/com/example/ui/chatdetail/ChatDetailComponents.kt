@@ -1,6 +1,8 @@
 package com.example.ui.chatdetail
 
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
@@ -73,7 +78,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +107,9 @@ internal fun MessageBubble(
     accent: Color,
     isPlayingAudio: Boolean,
     onToggleAudio: () -> Unit,
+    onOpenMedia: () -> Unit = {},
+    onJumpToMessage: (Long) -> Unit = {},
+    onCopyText: (String) -> Unit = {},
     onReply: () -> Unit,
     onForward: () -> Unit,
     onEdit: (() -> Unit)?,
@@ -158,6 +169,11 @@ internal fun MessageBubble(
 
                         if (message.replyToSender != null && message.replyToSnippet != null) {
                             Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = message.replyToMessageId != null) {
+                                        message.replyToMessageId?.let(onJumpToMessage)
+                                    },
                                 shape = RoundedCornerShape(10.dp),
                                 color = ext.voidBackground.copy(alpha = if (ext.isDark) 0.45f else 0.7f),
                                 border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
@@ -202,6 +218,7 @@ internal fun MessageBubble(
                                 accent = accent,
                                 isPlayingAudio = isPlayingAudio,
                                 onToggleAudio = onToggleAudio,
+                                onOpenMedia = onOpenMedia,
                                 onDownloadAttachment = onDownloadAttachment,
                                 onCancelTransfer = onCancelTransfer
                             )
@@ -324,6 +341,29 @@ internal fun MessageBubble(
                         onReply()
                     }
                 )
+                if (message.text.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("Copy Text") },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            onCopyText(message.text)
+                        }
+                    )
+                }
+                if (message.attachmentKind == AttachmentKind.IMAGE ||
+                    message.attachmentKind == AttachmentKind.VIDEO ||
+                    message.attachmentKind == AttachmentKind.DOCUMENT
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (message.attachmentKind == AttachmentKind.VIDEO) "Play Video" else "Open Media") },
+                        leadingIcon = { Icon(Icons.Filled.OpenInNew, contentDescription = null) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            onOpenMedia()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Forward") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
@@ -370,6 +410,7 @@ private fun AttachmentPreviewCard(
     accent: Color,
     isPlayingAudio: Boolean,
     onToggleAudio: () -> Unit,
+    onOpenMedia: () -> Unit,
     onDownloadAttachment: () -> Unit,
     onCancelTransfer: () -> Unit
 ) {
@@ -379,23 +420,51 @@ private fun AttachmentPreviewCard(
     val sizeBytes = message.attachmentSizeBytes
     val sizeLabel = sizeBytes?.let { formatByteSize(it) } ?: ""
 
-    val localBitmap by produceState<ImageBitmap?>(
+    val previewBitmap by produceState<ImageBitmap?>(
         initialValue = null,
         key1 = message.localFilePath,
-        key2 = kind
+        key2 = message.thumbnailLocalPath,
+        key3 = kind
     ) {
-        val path = message.localFilePath
-        value = if (kind == AttachmentKind.IMAGE && !path.isNullOrBlank()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = File(path)
-                    if (file.exists()) {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+        val localPath = message.localFilePath
+        val thumbPath = message.thumbnailLocalPath
+        value = withContext(Dispatchers.IO) {
+            when (kind) {
+                AttachmentKind.IMAGE -> {
+                    val chosenPath = listOfNotNull(localPath, thumbPath)
+                        .firstOrNull { File(it).exists() }
+                    chosenPath?.let { path ->
+                        runCatching {
+                            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+                        }.getOrNull()
+                    }
+                }
+                AttachmentKind.VIDEO -> {
+                    val thumbBitmap = thumbPath?.let { p ->
+                        if (File(p).exists()) {
+                            runCatching {
+                                BitmapFactory.decodeFile(p)?.asImageBitmap()
+                            }.getOrNull()
+                        } else null
+                    }
+                    if (thumbBitmap != null) {
+                        thumbBitmap
+                    } else if (!localPath.isNullOrBlank() && File(localPath).exists()) {
+                        runCatching {
+                            val retriever = MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(localPath)
+                                retriever.getFrameAtTime(0L)?.asImageBitmap()
+                            } finally {
+                                runCatching { retriever.release() }
+                            }
+                        }.getOrNull()
                     } else null
-                }.getOrNull()
+                }
+                else -> null
             }
-        } else null
+        }
     }
 
     val isTransferActive = message.isDownloading || message.isUploading
@@ -406,63 +475,141 @@ private fun AttachmentPreviewCard(
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         when (kind) {
             AttachmentKind.IMAGE -> {
-                Column(modifier = Modifier.clip(RoundedCornerShape(12.dp))) {
-                    if (localBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenMedia() }
+                        .testTag("media_photo_card_${message.id}")
+                ) {
+                    if (previewBitmap != null) {
                         Image(
-                            bitmap = localBitmap!!,
+                            bitmap = previewBitmap!!,
                             contentDescription = "Photo $name",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(168.dp)
+                                .height(if (message.isSticker) 156.dp else 196.dp)
                         )
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(104.dp)
+                                .height(132.dp)
                                 .background(accent.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Image,
-                                contentDescription = "Telegram photo",
-                                tint = accent,
-                                modifier = Modifier.size(32.dp)
-                            )
+                            if (isTransferActive) {
+                                CircularProgressIndicator(color = accent, modifier = Modifier.size(30.dp))
+                            } else {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Image,
+                                        contentDescription = "Telegram photo",
+                                        tint = accent,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Text("Tap to view photo", style = MaterialTheme.typography.labelSmall, color = accent)
+                                }
+                            }
                         }
                     }
-                    if (sizeLabel.isNotBlank()) {
-                        Text(
-                            text = "$name · $sizeLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.subtleText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                    if (!message.isSticker && sizeLabel.isNotBlank()) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = 0.56f)
+                        ) {
+                            Text(
+                                text = sizeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
 
             AttachmentKind.VIDEO -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(188.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (ext.isDark) Color(0xFF0A111A) else Color(0xFF1A2530))
+                        .clickable { onOpenMedia() }
+                        .testTag("media_video_card_${message.id}"),
+                    contentAlignment = Alignment.Center
                 ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap!!,
+                            contentDescription = "Video preview $name",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.16f)),
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = accent, modifier = Modifier.size(20.dp))
+                        if (isTransferActive) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Play video",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Video · $sizeLabel", style = MaterialTheme.typography.labelSmall, color = ext.subtleText)
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.62f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Videocam,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            val dur = message.voiceDurationSec?.takeIf { it > 0 }?.let {
+                                String.format(Locale.US, "%d:%02d", it / 60, it % 60)
+                            }
+                            val badgeText = buildString {
+                                if (message.isAnimation) append("GIF")
+                                else if (dur != null) append(dur)
+                                else append("Video")
+                                if (sizeLabel.isNotBlank()) {
+                                    append(" · ")
+                                    append(sizeLabel)
+                                }
+                            }
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -526,24 +673,30 @@ private fun AttachmentPreviewCard(
 
             AttachmentKind.DOCUMENT -> {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenMedia() }
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(42.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Description, contentDescription = "Document", tint = accent, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Description, contentDescription = "Document", tint = accent, modifier = Modifier.size(22.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (sizeLabel.isNotBlank()) {
-                            Text(sizeLabel, style = MaterialTheme.typography.labelSmall, color = ext.subtleText)
-                        }
+                        Text(
+                            text = if (sizeLabel.isNotBlank()) "$sizeLabel · Tap to open" else "Tap to open",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.subtleText
+                        )
                     }
                 }
             }
@@ -737,7 +890,34 @@ internal fun GroupInfoBottomSheet(
                         Text(groupInfo.description, style = MaterialTheme.typography.bodySmall, color = ext.subtleText)
                     }
                     if (!groupInfo.inviteLink.isNullOrBlank()) {
-                        Text("Invite: ${groupInfo.inviteLink}", style = MaterialTheme.typography.labelSmall, color = ext.cyanAccent)
+                        val clipboard = LocalClipboardManager.current
+                        val context = LocalContext.current
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(groupInfo.inviteLink))
+                                    Toast.makeText(context, "Invite link copied", Toast.LENGTH_SHORT).show()
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.cyanAccent.copy(alpha = 0.10f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy invite link", tint = ext.cyanAccent, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = groupInfo.inviteLink,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.cyanAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 

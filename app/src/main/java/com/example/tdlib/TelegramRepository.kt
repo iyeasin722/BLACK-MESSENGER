@@ -150,6 +150,8 @@ class TelegramRepository private constructor(
     private val stagedPathsByFileId = ConcurrentHashMap<Int, String>()
     private val activeUploadUriKeys = ConcurrentHashMap.newKeySet<String>()
     private val activeDownloadFileIds = ConcurrentHashMap.newKeySet<Int>()
+    private val autoDownloadAttemptedIds = ConcurrentHashMap.newKeySet<Int>()
+    private val downloadedAvatarPathsByFileId = ConcurrentHashMap<Int, String>()
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -592,11 +594,12 @@ class TelegramRepository private constructor(
     }
 
     private suspend fun hydrateChatPeerMetadata(driver: TdLibSessionDriver, chat: Chat) {
+        scheduleAvatarDownloadIfNeeded(driver, chat.photo?.small)
         when (val t = chat.type) {
             is dev.g000sha256.tdl.dto.ChatTypePrivate -> {
-                if (!rawUsers.containsKey(t.userId)) {
-                    (driver.getUser(t.userId) as? TdlResult.Success)?.result?.let { rawUsers[t.userId] = it }
-                }
+                val user = rawUsers[t.userId]
+                    ?: (driver.getUser(t.userId) as? TdlResult.Success)?.result?.also { rawUsers[t.userId] = it }
+                scheduleAvatarDownloadIfNeeded(driver, user?.profilePhoto?.small)
             }
             is ChatTypeSupergroup -> {
                 if (t.isChannel) {
@@ -680,6 +683,7 @@ class TelegramRepository private constructor(
                     if (msg != null) {
                         map[msg.id] = msg
                         ensureSenderLoaded(msg)
+                        scheduleMessageMediaAutoDownloadIfNeeded(driver, msg)
                     }
                 }
                 publishChatMessages(chatId)
@@ -1113,7 +1117,10 @@ class TelegramRepository private constructor(
                     for (uid in res.result.userIds) {
                         val cached = rawUsers[uid]
                         val user = cached ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
-                        user?.let { add(TdLibDtoMappers.mapContact(it, blockedUserIds)) }
+                        if (user != null) {
+                            scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small)
+                            add(mapUserToContact(user))
+                        }
                     }
                 }
                 _contacts.value = mapped
@@ -1141,7 +1148,10 @@ class TelegramRepository private constructor(
             return buildList {
                 for (uid in res.result.userIds) {
                     val user = rawUsers[uid] ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
-                    user?.let { add(TdLibDtoMappers.mapContact(it, blockedUserIds)) }
+                    if (user != null) {
+                        scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small)
+                        add(mapUserToContact(user))
+                    }
                 }
             }
         }
@@ -1152,6 +1162,77 @@ class TelegramRepository private constructor(
         }
     }
 
+    suspend fun openSavedMessages(): Result<TdLibChat> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val cachedUserId = (_authState.value as? TdLibAuthState.Ready)?.userId?.takeIf { it != 0L }
+        val userId = cachedUserId ?: (driver.getMe() as? TdlResult.Success)?.result?.id
+            ?: return Result.failure(IllegalStateException("Sign in to Telegram to open Saved Messages."))
+        return openOrCreatePrivateChat(userId)
+    }
+
+    suspend fun createGroupChat(title: String, memberUserIds: List<Long> = emptyList()): Result<TdLibChat> {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a group title."))
+        }
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val res = if (memberUserIds.isNotEmpty()) {
+            driver.createNewBasicGroupChat(memberUserIds.toLongArray(), cleanTitle)
+        } else {
+            driver.createNewSupergroupChat(cleanTitle, isChannel = false, description = "")
+        }
+        return when (res) {
+            is TdlResult.Success -> {
+                val chat = res.result
+                rawChats[chat.id] = chat
+                hydrateChatPeerMetadata(driver, chat)
+                publishSortedChats()
+                Result.success(mapChatWithAvatars(chat))
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun createChannel(title: String, description: String = ""): Result<TdLibChat> {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a channel name."))
+        }
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        return when (val res = driver.createNewSupergroupChat(cleanTitle, isChannel = true, description = description.trim())) {
+            is TdlResult.Success -> {
+                val chat = res.result
+                rawChats[chat.id] = chat
+                hydrateChatPeerMetadata(driver, chat)
+                publishSortedChats()
+                Result.success(mapChatWithAvatars(chat))
+            }
+            is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun toggleChatMarkedUnread(chatId: Long, markAsUnread: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val res = driver.toggleChatIsMarkedAsUnread(chatId, markAsUnread)
+        if (res is TdlResult.Success) {
+            (driver.getChat(chatId) as? TdlResult.Success)?.result?.let {
+                rawChats[chatId] = it
+                publishSortedChats()
+            }
+        }
+        return res.toUnitResult()
+    }
+
+    suspend fun leaveChat(chatId: Long): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val res = driver.leaveChat(chatId)
+        if (res is TdlResult.Success) {
+            rawChats.remove(chatId)
+            publishSortedChats()
+        }
+        return res.toUnitResult()
+    }
+
     suspend fun openOrCreatePrivateChat(userId: Long): Result<TdLibChat> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         return when (val res = driver.createPrivateChat(userId)) {
@@ -1160,7 +1241,7 @@ class TelegramRepository private constructor(
                 rawChats[chat.id] = chat
                 hydrateChatPeerMetadata(driver, chat)
                 publishSortedChats()
-                Result.success(TdLibDtoMappers.mapChat(chat, rawUsers, archivedChatIds, channelCanPostMap[chat.id]))
+                Result.success(mapChatWithAvatars(chat))
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
         }
@@ -1173,7 +1254,7 @@ class TelegramRepository private constructor(
                 val chat = res.result
                 rawChats[chat.id] = chat
                 publishSortedChats()
-                Result.success(TdLibDtoMappers.mapChat(chat, rawUsers, archivedChatIds, channelCanPostMap[chat.id]))
+                Result.success(mapChatWithAvatars(chat))
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
         }
@@ -1492,6 +1573,7 @@ class TelegramRepository private constructor(
                         chat = existing,
                         photo = update.photo
                     )
+                    scheduleAvatarDownloadIfNeeded(driver, update.photo?.small)
                     publishSortedChats()
                 }
             }
@@ -1583,6 +1665,7 @@ class TelegramRepository private constructor(
                 val msg = update.message
                 rawMessages.getOrPut(msg.chatId) { ConcurrentHashMap() }[msg.id] = msg
                 ensureSenderLoaded(msg)
+                scheduleMessageMediaAutoDownloadIfNeeded(driver, msg)
                 publishChatMessages(msg.chatId)
                 val existingChat = rawChats[msg.chatId]
                 if (existingChat != null) {
@@ -1975,18 +2058,38 @@ class TelegramRepository private constructor(
             )
         }
 
+        val downloadedPath = file.local.path.takeIf { it.isNotBlank() }
+        if (downloadedPath != null) {
+            downloadedAvatarPathsByFileId[fileId] = downloadedPath
+        }
+
         var touchedAnyChat = false
         for ((chatId, msgMap) in rawMessages) {
             val match = msgMap.values.firstOrNull { msg ->
                 val mapped = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, 0L)
-                mapped.media?.fileId == fileId
+                mapped.media?.fileId == fileId || mapped.media?.thumbnailFileId == fileId
             }
             if (match != null) {
                 touchedAnyChat = true
                 publishChatMessages(chatId, updatedFile = file)
             }
         }
-        if (!touchedAnyChat && existing == null && (isActive || isCompleted)) {
+        val avatarUsedInChats = downloadedPath != null && rawChats.values.any { c ->
+            c.photo?.small?.id == fileId ||
+                ((c.type as? dev.g000sha256.tdl.dto.ChatTypePrivate)?.userId?.let { rawUsers[it]?.profilePhoto?.small?.id == fileId } == true) ||
+                ((c.type as? ChatTypeSecret)?.userId?.let { rawUsers[it]?.profilePhoto?.small?.id == fileId } == true)
+        }
+        if (avatarUsedInChats) {
+            publishSortedChats()
+        }
+        if (downloadedPath != null && _contacts.value.any { c -> rawUsers[c.userId]?.profilePhoto?.small?.id == fileId }) {
+            _contacts.value = _contacts.value.map { c ->
+                if (rawUsers[c.userId]?.profilePhoto?.small?.id == fileId) {
+                    c.copy(photoPath = downloadedPath)
+                } else c
+            }
+        }
+        if (!touchedAnyChat && !avatarUsedInChats && existing == null && (isActive || isCompleted)) {
             upsertTransfer(
                 TdLibFileTransfer(
                     fileId = fileId,
@@ -2000,7 +2103,7 @@ class TelegramRepository private constructor(
                     etaSeconds = eta,
                     isActive = isActive && !isCompleted,
                     isCompleted = isCompleted,
-                    localPath = file.local.path.takeIf { it.isNotBlank() }
+                    localPath = downloadedPath
                 )
             )
         }
@@ -2019,16 +2122,66 @@ class TelegramRepository private constructor(
         }
     }
 
+    private fun mapChatWithAvatars(chat: Chat): TdLibChat {
+        val base = TdLibDtoMappers.mapChat(
+            chat = chat,
+            usersById = rawUsers,
+            archivedChatIds = archivedChatIds,
+            canPostChannelOverride = channelCanPostMap[chat.id]
+        )
+        if (!base.photoPath.isNullOrBlank()) return base
+        val avatarId = chat.photo?.small?.id
+            ?: base.privateUserId?.let { rawUsers[it]?.profilePhoto?.small?.id }
+        val resolved = avatarId?.let { downloadedAvatarPathsByFileId[it] }
+        return if (resolved != null) base.copy(photoPath = resolved) else base
+    }
+
+    private fun mapUserToContact(user: User): TdLibContact {
+        val base = TdLibDtoMappers.mapContact(user, blockedUserIds)
+        if (!base.photoPath.isNullOrBlank()) return base
+        val resolved = user.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] }
+        return if (resolved != null) base.copy(photoPath = resolved) else base
+    }
+
+    private fun scheduleAvatarDownloadIfNeeded(driver: TdLibSessionDriver, file: File?) {
+        if (file == null) return
+        val path = file.local.path
+        if (path.isNotBlank()) {
+            downloadedAvatarPathsByFileId[file.id] = path
+            return
+        }
+        if (file.local.canBeDownloaded && !file.local.isDownloadingCompleted && autoDownloadAttemptedIds.add(file.id)) {
+            scope.launch {
+                runCatching { driver.downloadFile(file.id, priority = 8) }
+            }
+        }
+    }
+
+    private fun scheduleMessageMediaAutoDownloadIfNeeded(driver: TdLibSessionDriver, msg: Message) {
+        val mapped = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, 0L)
+        val media = mapped.media ?: return
+        val thumbId = media.thumbnailFileId
+        if (thumbId != null && media.thumbnailLocalPath.isNullOrBlank() && autoDownloadAttemptedIds.add(thumbId)) {
+            scope.launch {
+                runCatching { driver.downloadFile(thumbId, priority = 12) }
+            }
+        }
+        val shouldAutoDownloadMain = when {
+            media.kind == com.example.core.model.AttachmentKind.IMAGE -> true
+            media.isSticker -> true
+            media.isAnimation && media.expectedSizeBytes in 1L..(8L * 1024L * 1024L) -> true
+            else -> false
+        }
+        if (shouldAutoDownloadMain && !media.isDownloadingCompleted && !media.isDownloadingActive && autoDownloadAttemptedIds.add(media.fileId)) {
+            scope.launch {
+                runCatching { driver.downloadFile(media.fileId, priority = 10) }
+            }
+        }
+    }
+
     private fun publishSortedChats() {
         val mapped = rawChats.values
-            .map {
-                TdLibDtoMappers.mapChat(
-                    chat = it,
-                    usersById = rawUsers,
-                    archivedChatIds = archivedChatIds,
-                    canPostChannelOverride = channelCanPostMap[it.id]
-                )
-            }
+            .map { mapChatWithAvatars(it) }
             .sortedWith(
                 compareByDescending<TdLibChat> { it.isPinned }
                     .thenByDescending { it.order }
@@ -2048,11 +2201,17 @@ class TelegramRepository private constructor(
             .sortedBy { it.id }
             .map { msg ->
                 val domain = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, lastReadOutbox)
-                if (updatedFile != null && domain.media?.fileId == updatedFile.id) {
-                    domain.copy(media = TdLibDtoMappers.mapFileToMedia(updatedFile, domain.media))
-                } else {
-                    domain
+                val patchedMedia = domain.media?.let { m ->
+                    val afterFile = if (updatedFile != null && (m.fileId == updatedFile.id || m.thumbnailFileId == updatedFile.id)) {
+                        TdLibDtoMappers.mapFileToMedia(updatedFile, m)
+                    } else {
+                        m
+                    }
+                    val resolvedLocal = afterFile.localPath ?: downloadedAvatarPathsByFileId[afterFile.fileId]
+                    val resolvedThumb = afterFile.thumbnailLocalPath ?: afterFile.thumbnailFileId?.let { downloadedAvatarPathsByFileId[it] }
+                    afterFile.copy(localPath = resolvedLocal, thumbnailLocalPath = resolvedThumb)
                 }
+                if (patchedMedia !== domain.media) domain.copy(media = patchedMedia) else domain
             }
         _messagesByChat.value = _messagesByChat.value + (chatId to mapped)
         val accountId = currentSessionAccountId
@@ -2062,7 +2221,7 @@ class TelegramRepository private constructor(
     }
 
     private fun User.toCacheEntity(accountId: String, isBlocked: Boolean): TgUserCacheEntity {
-        val contact = TdLibDtoMappers.mapContact(this, if (isBlocked) setOf(id) else emptySet())
+        val contact = mapUserToContact(this)
         return TgUserCacheEntity(
             accountId = accountId,
             userId = id,
@@ -2072,7 +2231,7 @@ class TelegramRepository private constructor(
             username = contact.username,
             phoneNumber = contact.phoneNumber,
             statusLabel = contact.statusLabel,
-            profilePhotoPath = profilePhoto?.small?.local?.path?.takeIf { it.isNotBlank() },
+            profilePhotoPath = contact.photoPath,
             isContact = isContact,
             isMutualContact = isMutualContact,
             isBot = contact.isBot,
@@ -2103,6 +2262,8 @@ class TelegramRepository private constructor(
         transferSpeeds.clear()
         activeUploadUriKeys.clear()
         activeDownloadFileIds.clear()
+        autoDownloadAttemptedIds.clear()
+        downloadedAvatarPathsByFileId.clear()
         _chats.value = emptyList()
         _messagesByChat.value = emptyMap()
         _contacts.value = emptyList()

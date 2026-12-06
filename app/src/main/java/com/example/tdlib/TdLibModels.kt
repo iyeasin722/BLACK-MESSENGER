@@ -212,7 +212,11 @@ data class TdLibMediaAttachment(
     val isUploadingActive: Boolean = false,
     val isUploadingCompleted: Boolean = false,
     val uploadedBytes: Long = 0L,
-    val voiceDurationSec: Int? = null
+    val voiceDurationSec: Int? = null,
+    val thumbnailFileId: Int? = null,
+    val thumbnailLocalPath: String? = null,
+    val isSticker: Boolean = false,
+    val isAnimation: Boolean = false
 )
 
 data class TdLibChat(
@@ -236,7 +240,8 @@ data class TdLibChat(
     val isChannel: Boolean = false,
     val canPostMessages: Boolean = true,
     val order: Long = 0L,
-    val privateUserId: Long? = null
+    val privateUserId: Long? = null,
+    val photoPath: String? = null
 ) {
     fun toChatSummary(): ChatSummary = ChatSummary(
         id = id.toString(),
@@ -251,7 +256,8 @@ data class TdLibChat(
         isMuted = isMuted,
         isSecret = isSecret,
         isBot = isBot,
-        isPreviewData = false
+        isPreviewData = false,
+        photoPath = photoPath
     )
 }
 
@@ -318,7 +324,13 @@ data class TdLibMessage(
             isDownloading = media?.isDownloadingActive == true,
             isUploading = media?.isUploadingActive == true,
             isDownloaded = media?.isDownloadingCompleted == true,
-            forwardFromLabel = forwardFromLabel
+            forwardFromLabel = forwardFromLabel,
+            replyToMessageId = replyToMessageId,
+            thumbnailFileId = media?.thumbnailFileId,
+            thumbnailLocalPath = media?.thumbnailLocalPath,
+            attachmentMimeType = media?.mimeType,
+            isSticker = media?.isSticker == true,
+            isAnimation = media?.isAnimation == true
         )
     }
 }
@@ -330,7 +342,8 @@ data class TdLibContact(
     val phoneNumber: String,
     val statusLabel: String,
     val isBot: Boolean = false,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val photoPath: String? = null
 ) {
     fun toContactProfile(): ContactProfile = ContactProfile(
         id = userId.toString(),
@@ -342,7 +355,8 @@ data class TdLibContact(
         isBlocked = isBlocked,
         isBot = isBot,
         isPreviewData = false,
-        isDeviceContact = false
+        isDeviceContact = false,
+        photoPath = photoPath
     )
 }
 

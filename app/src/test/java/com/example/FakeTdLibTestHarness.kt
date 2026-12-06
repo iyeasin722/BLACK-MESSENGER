@@ -24,8 +24,10 @@ import dev.g000sha256.tdl.dto.ChatMembers
 import dev.g000sha256.tdl.dto.ChatNotificationSettings
 import dev.g000sha256.tdl.dto.ChatPermissions
 import dev.g000sha256.tdl.dto.ChatPosition
+import dev.g000sha256.tdl.dto.ChatTypeBasicGroup
 import dev.g000sha256.tdl.dto.ChatTypePrivate
 import dev.g000sha256.tdl.dto.ChatTypeSecret
+import dev.g000sha256.tdl.dto.ChatTypeSupergroup
 import dev.g000sha256.tdl.dto.Chats
 import dev.g000sha256.tdl.dto.ConnectionState
 import dev.g000sha256.tdl.dto.Document
@@ -622,6 +624,176 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         ).copyTypeSecret(secretChatId = 777, userId = userId)
         chatsById[chat.id] = chat
         return tdlSuccess(chat)
+    }
+
+    override suspend fun createNewBasicGroupChat(userIds: LongArray, title: String): TdlResult<Chat> {
+        val base = TdLibTestFactories.makeChat(
+            id = -200_000L - chatsById.size,
+            title = title,
+            privateUserId = 0L
+        )
+        val chat = Chat(
+            id = base.id,
+            type = ChatTypeBasicGroup(100L + chatsById.size),
+            title = base.title,
+            photo = base.photo,
+            accentColorId = base.accentColorId,
+            backgroundCustomEmojiId = base.backgroundCustomEmojiId,
+            upgradedGiftColors = base.upgradedGiftColors,
+            profileAccentColorId = base.profileAccentColorId,
+            profileBackgroundCustomEmojiId = base.profileBackgroundCustomEmojiId,
+            permissions = base.permissions,
+            lastMessage = base.lastMessage,
+            positions = base.positions,
+            chatLists = base.chatLists,
+            messageSenderId = base.messageSenderId,
+            blockList = base.blockList,
+            hasProtectedContent = base.hasProtectedContent,
+            isTranslatable = base.isTranslatable,
+            isMarkedAsUnread = base.isMarkedAsUnread,
+            viewAsTopics = base.viewAsTopics,
+            hasScheduledMessages = base.hasScheduledMessages,
+            hasWelcomeMessages = base.hasWelcomeMessages,
+            canBeDeletedOnlyForSelf = base.canBeDeletedOnlyForSelf,
+            canBeDeletedForAllUsers = base.canBeDeletedForAllUsers,
+            canBeReported = base.canBeReported,
+            defaultDisableNotification = base.defaultDisableNotification,
+            unreadCount = base.unreadCount,
+            lastReadInboxMessageId = base.lastReadInboxMessageId,
+            lastReadOutboxMessageId = base.lastReadOutboxMessageId,
+            unreadMentionCount = base.unreadMentionCount,
+            unreadReactionCount = base.unreadReactionCount,
+            unreadPollVoteCount = base.unreadPollVoteCount,
+            notificationSettings = base.notificationSettings,
+            availableReactions = base.availableReactions,
+            messageAutoDeleteTime = base.messageAutoDeleteTime,
+            emojiStatus = base.emojiStatus,
+            background = base.background,
+            theme = base.theme,
+            actionBar = base.actionBar,
+            businessBotManageBar = base.businessBotManageBar,
+            videoChat = base.videoChat,
+            pendingJoinRequests = base.pendingJoinRequests,
+            replyMarkupMessageId = base.replyMarkupMessageId,
+            draftMessage = base.draftMessage,
+            clientData = base.clientData
+        )
+        chatsById[chat.id] = chat
+        return tdlSuccess(chat)
+    }
+
+    override suspend fun createNewSupergroupChat(title: String, isChannel: Boolean, description: String): TdlResult<Chat> {
+        val base = TdLibTestFactories.makeChat(
+            id = -100_000_000L - chatsById.size,
+            title = title,
+            privateUserId = 0L
+        )
+        val chat = Chat(
+            id = base.id,
+            type = ChatTypeSupergroup(200L + chatsById.size, isChannel),
+            title = base.title,
+            photo = base.photo,
+            accentColorId = base.accentColorId,
+            backgroundCustomEmojiId = base.backgroundCustomEmojiId,
+            upgradedGiftColors = base.upgradedGiftColors,
+            profileAccentColorId = base.profileAccentColorId,
+            profileBackgroundCustomEmojiId = base.profileBackgroundCustomEmojiId,
+            permissions = base.permissions,
+            lastMessage = base.lastMessage,
+            positions = base.positions,
+            chatLists = base.chatLists,
+            messageSenderId = base.messageSenderId,
+            blockList = base.blockList,
+            hasProtectedContent = base.hasProtectedContent,
+            isTranslatable = base.isTranslatable,
+            isMarkedAsUnread = base.isMarkedAsUnread,
+            viewAsTopics = base.viewAsTopics,
+            hasScheduledMessages = base.hasScheduledMessages,
+            hasWelcomeMessages = base.hasWelcomeMessages,
+            canBeDeletedOnlyForSelf = base.canBeDeletedOnlyForSelf,
+            canBeDeletedForAllUsers = base.canBeDeletedForAllUsers,
+            canBeReported = base.canBeReported,
+            defaultDisableNotification = base.defaultDisableNotification,
+            unreadCount = base.unreadCount,
+            lastReadInboxMessageId = base.lastReadInboxMessageId,
+            lastReadOutboxMessageId = base.lastReadOutboxMessageId,
+            unreadMentionCount = base.unreadMentionCount,
+            unreadReactionCount = base.unreadReactionCount,
+            unreadPollVoteCount = base.unreadPollVoteCount,
+            notificationSettings = base.notificationSettings,
+            availableReactions = base.availableReactions,
+            messageAutoDeleteTime = base.messageAutoDeleteTime,
+            emojiStatus = base.emojiStatus,
+            background = base.background,
+            theme = base.theme,
+            actionBar = base.actionBar,
+            businessBotManageBar = base.businessBotManageBar,
+            videoChat = base.videoChat,
+            pendingJoinRequests = base.pendingJoinRequests,
+            replyMarkupMessageId = base.replyMarkupMessageId,
+            draftMessage = base.draftMessage,
+            clientData = base.clientData
+        )
+        chatsById[chat.id] = chat
+        return tdlSuccess(chat)
+    }
+
+    override suspend fun toggleChatIsMarkedAsUnread(chatId: Long, isMarkedAsUnread: Boolean): TdlResult<Ok> {
+        val existing = chatsById[chatId]
+        if (existing != null) {
+            chatsById[chatId] = Chat(
+                id = existing.id,
+                type = existing.type,
+                title = existing.title,
+                photo = existing.photo,
+                accentColorId = existing.accentColorId,
+                backgroundCustomEmojiId = existing.backgroundCustomEmojiId,
+                upgradedGiftColors = existing.upgradedGiftColors,
+                profileAccentColorId = existing.profileAccentColorId,
+                profileBackgroundCustomEmojiId = existing.profileBackgroundCustomEmojiId,
+                permissions = existing.permissions,
+                lastMessage = existing.lastMessage,
+                positions = existing.positions,
+                chatLists = existing.chatLists,
+                messageSenderId = existing.messageSenderId,
+                blockList = existing.blockList,
+                hasProtectedContent = existing.hasProtectedContent,
+                isTranslatable = existing.isTranslatable,
+                isMarkedAsUnread = isMarkedAsUnread,
+                viewAsTopics = existing.viewAsTopics,
+                hasScheduledMessages = existing.hasScheduledMessages,
+                hasWelcomeMessages = existing.hasWelcomeMessages,
+                canBeDeletedOnlyForSelf = existing.canBeDeletedOnlyForSelf,
+                canBeDeletedForAllUsers = existing.canBeDeletedForAllUsers,
+                canBeReported = existing.canBeReported,
+                defaultDisableNotification = existing.defaultDisableNotification,
+                unreadCount = if (isMarkedAsUnread) maxOf(1, existing.unreadCount) else 0,
+                lastReadInboxMessageId = existing.lastReadInboxMessageId,
+                lastReadOutboxMessageId = existing.lastReadOutboxMessageId,
+                unreadMentionCount = existing.unreadMentionCount,
+                unreadReactionCount = existing.unreadReactionCount,
+                unreadPollVoteCount = existing.unreadPollVoteCount,
+                notificationSettings = existing.notificationSettings,
+                availableReactions = existing.availableReactions,
+                messageAutoDeleteTime = existing.messageAutoDeleteTime,
+                emojiStatus = existing.emojiStatus,
+                background = existing.background,
+                theme = existing.theme,
+                actionBar = existing.actionBar,
+                businessBotManageBar = existing.businessBotManageBar,
+                videoChat = existing.videoChat,
+                pendingJoinRequests = existing.pendingJoinRequests,
+                replyMarkupMessageId = existing.replyMarkupMessageId,
+                draftMessage = existing.draftMessage,
+                clientData = existing.clientData
+            )
+        }
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun leaveChat(chatId: Long): TdlResult<Ok> {
+        chatsById.remove(chatId)
+        return tdlSuccess(Ok())
     }
 
     override suspend fun closeSecretChat(secretChatId: Int): TdlResult<Ok> = tdlSuccess(Ok())

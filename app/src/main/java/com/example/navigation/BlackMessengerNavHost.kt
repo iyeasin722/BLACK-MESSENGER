@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
@@ -235,7 +236,7 @@ fun BlackMessengerNavHost(
             testTag = "nav_home"
         ),
         RailItem(
-            route = ContactsRoute,
+            route = ContactsRoute(),
             routeClass = ContactsRoute::class,
             label = "Contacts",
             selectedIcon = Icons.Filled.People,
@@ -294,6 +295,13 @@ fun BlackMessengerNavHost(
                 },
                 onRemoveAccount = { accountId ->
                     drawerViewModel.removeAccount(accountId)
+                },
+                onOpenSavedMessages = {
+                    drawerScope.launch { drawerState.close() }
+                    drawerViewModel.openSavedMessages(
+                        onChatReady = { openChatDetail(it) },
+                        onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                    )
                 },
                 onNavigate = ::navigateFromDrawer
             )
@@ -360,7 +368,8 @@ fun BlackMessengerNavHost(
                                 onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
                                 onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                onOpenContacts = { navController.navigate(ContactsRoute) },
+                                onOpenContacts = { navController.navigate(ContactsRoute()) },
+                                onOpenSecretContacts = { navController.navigate(ContactsRoute(secretChatMode = true)) },
                                 onOpenSettings = { navController.navigate(SettingsRoute) },
                                 onOpenProfile = { navController.navigate(ProfileRoute) },
                                 onOpenCalls = { navController.navigate(CallsRoute) },
@@ -374,11 +383,13 @@ fun BlackMessengerNavHost(
                                 onOpenChat = { chat -> openChatDetail(chat) },
                                 onOpenAuth = { navController.navigate(LoginRoute) },
                                 onOpenUploads = { navController.navigate(UploadManagerRoute) },
-                                onOpenContacts = { navController.navigate(ContactsRoute) }
+                                onOpenContacts = { navController.navigate(ContactsRoute()) }
                             )
                         }
-                        composable<ContactsRoute> {
+                        composable<ContactsRoute> { entry ->
+                            val args = entry.toRoute<ContactsRoute>()
                             ContactsScreen(
+                                secretChatMode = args.secretChatMode,
                                 onBack = { navController.popBackStack() },
                                 onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                 onStartChat = { chat -> openChatDetail(chat) },
@@ -525,6 +536,7 @@ private fun TelegramNavigationDrawerSheet(
     onSwitchAccount: (String) -> Unit,
     onAddAccount: () -> Unit,
     onRemoveAccount: (String) -> Unit,
+    onOpenSavedMessages: () -> Unit,
     onNavigate: (Any) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -772,8 +784,14 @@ private fun TelegramNavigationDrawerSheet(
             DrawerMenuRow(
                 icon = Icons.Filled.People,
                 label = "Contacts",
-                onClick = { onNavigate(ContactsRoute) },
+                onClick = { onNavigate(ContactsRoute()) },
                 testTag = "drawer_contacts_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Bookmark,
+                label = "Saved Messages",
+                onClick = onOpenSavedMessages,
+                testTag = "drawer_saved_messages_btn"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.Call,

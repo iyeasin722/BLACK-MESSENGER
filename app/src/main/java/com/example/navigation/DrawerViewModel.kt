@@ -2,6 +2,7 @@ package com.example.navigation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.model.ChatSummary
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
@@ -118,6 +119,17 @@ class DrawerViewModel @Inject constructor(
     fun markOnboardingCompleted() {
         viewModelScope.launch {
             tokenStore.setOnboardingCompleted(true)
+        }
+    }
+
+    fun openSavedMessages(
+        onChatReady: (ChatSummary) -> Unit,
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            telegramRepository.openSavedMessages()
+                .onSuccess { onChatReady(it.toChatSummary()) }
+                .onFailure { onError(it.message ?: "Sign in to Telegram to open Saved Messages.") }
         }
     }
 }

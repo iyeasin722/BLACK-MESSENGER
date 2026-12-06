@@ -23,9 +23,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
@@ -68,6 +71,7 @@ import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
 import com.example.core.model.ChatSummary
+import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.ui.home.ChatFeedFilter
 import com.example.ui.theme.BlackMessengerTheme
@@ -98,7 +102,10 @@ fun ChatListScreen(
         onRefreshChats = viewModel::refreshChats,
         onTogglePin = viewModel::toggleChatPinned,
         onToggleArchive = viewModel::toggleChatArchived,
-        onToggleMute = viewModel::toggleChatMuted
+        onToggleMute = viewModel::toggleChatMuted,
+        onToggleMarkUnread = viewModel::toggleChatMarkedUnread,
+        onLeaveChat = viewModel::leaveChat,
+        onDismissError = viewModel::dismissError
     )
 }
 
@@ -117,7 +124,10 @@ fun ChatListContent(
     onRefreshChats: () -> Unit,
     onTogglePin: (ChatSummary) -> Unit = {},
     onToggleArchive: (ChatSummary) -> Unit = {},
-    onToggleMute: (ChatSummary) -> Unit = {}
+    onToggleMute: (ChatSummary) -> Unit = {},
+    onToggleMarkUnread: (ChatSummary) -> Unit = {},
+    onLeaveChat: (ChatSummary) -> Unit = {},
+    onDismissError: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val accent = ext.cyanAccent
@@ -318,7 +328,8 @@ fun ChatListContent(
                             IntegrationBanner(
                                 title = "Sync Error",
                                 body = state.statusError,
-                                tone = BannerTone.WARNING
+                                tone = BannerTone.WARNING,
+                                onDismiss = onDismissError
                             )
                         }
                     }
@@ -375,20 +386,21 @@ fun ChatListContent(
                                 chat = chat,
                                 showTypeTag = false,
                                 onClick = { onOpenChat(chat) },
+                                onLongClick = { selectedChatForActions = chat },
                                 modifier = Modifier.testTag("chat_item_${chat.id}")
                             )
                             IconButton(
                                 onClick = { selectedChatForActions = chat },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 2.dp, end = 2.dp)
-                                    .size(28.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chatlist_actions_btn_${chat.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
                                     contentDescription = "Manage ${chat.title}",
                                     tint = ext.subtleText.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -443,6 +455,7 @@ fun ChatListContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable {
                             onTogglePin(target)
                             selectedChatForActions = null
@@ -457,6 +470,26 @@ fun ChatListContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            onToggleMarkUnread(target)
+                            selectedChatForActions = null
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (target.unreadCount > 0) Icons.Filled.MarkChatRead else Icons.Filled.MarkChatUnread,
+                        contentDescription = null,
+                        tint = ext.telegramAccent
+                    )
+                    Text(if (target.unreadCount > 0) "Mark as Read" else "Mark as Unread")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable {
                             onToggleMute(target)
                             selectedChatForActions = null
@@ -471,6 +504,7 @@ fun ChatListContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable {
                             onToggleArchive(target)
                             selectedChatForActions = null
@@ -481,6 +515,23 @@ fun ChatListContent(
                 ) {
                     Icon(Icons.Filled.Public, contentDescription = null, tint = ext.subtleText)
                     Text(if (target.isArchived) "Unarchive Chat" else "Archive Chat")
+                }
+                if (target.chatType == ChatType.GROUP || target.chatType == ChatType.CHANNEL) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                onLeaveChat(target)
+                                selectedChatForActions = null
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = ext.danger)
+                        Text("Leave ${target.chatType.label}", color = ext.danger)
+                    }
                 }
             }
         }

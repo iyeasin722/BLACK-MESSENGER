@@ -54,7 +54,8 @@ data class ChatSummary(
     val isMuted: Boolean = false,
     val isSecret: Boolean = false,
     val isBot: Boolean = false,
-    val isPreviewData: Boolean = false
+    val isPreviewData: Boolean = false,
+    val photoPath: String? = null
 )
 
 @Serializable
@@ -83,7 +84,13 @@ data class ChatMessage(
     val isDownloading: Boolean = false,
     val isUploading: Boolean = false,
     val isDownloaded: Boolean = false,
-    val forwardFromLabel: String? = null
+    val forwardFromLabel: String? = null,
+    val replyToMessageId: Long? = null,
+    val thumbnailFileId: Int? = null,
+    val thumbnailLocalPath: String? = null,
+    val attachmentMimeType: String? = null,
+    val isSticker: Boolean = false,
+    val isAnimation: Boolean = false
 )
 
 data class ContactProfile(
@@ -94,7 +101,8 @@ data class ContactProfile(
     val isBlocked: Boolean = false,
     val isBot: Boolean = false,
     val isPreviewData: Boolean = false,
-    val isDeviceContact: Boolean = false
+    val isDeviceContact: Boolean = false,
+    val photoPath: String? = null
 )
 
 enum class ConnectionReadiness {

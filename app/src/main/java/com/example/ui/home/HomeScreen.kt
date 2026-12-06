@@ -23,17 +23,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -48,9 +55,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -77,6 +86,7 @@ import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
 import com.example.core.model.ChatSummary
+import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
@@ -91,6 +101,7 @@ fun HomeScreen(
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenSecretContacts: () -> Unit = onOpenContacts,
     onOpenSettings: () -> Unit,
     onOpenProfile: () -> Unit = {},
     onOpenCalls: () -> Unit = {},
@@ -108,11 +119,18 @@ fun HomeScreen(
         onTogglePin = viewModel::toggleChatPinned,
         onToggleArchive = viewModel::toggleChatArchived,
         onToggleMute = viewModel::toggleChatMuted,
+        onToggleMarkUnread = viewModel::toggleChatMarkedUnread,
+        onLeaveChat = viewModel::leaveChat,
+        onOpenSavedMessages = { viewModel.openSavedMessages(onOpenChat) },
+        onCreateGroupChat = { title -> viewModel.createGroupChat(title, onOpenChat) },
+        onCreateChannel = { title, desc -> viewModel.createChannel(title, desc, onOpenChat) },
+        onDismissBanner = viewModel::dismissBanner,
         onOpenChats = onOpenChats,
         onOpenTelegramAuth = onOpenTelegramAuth,
         onOpenUploadManager = onOpenUploadManager,
         onOpenArchitecture = onOpenArchitecture,
         onOpenContacts = onOpenContacts,
+        onOpenSecretContacts = onOpenSecretContacts,
         onOpenSettings = onOpenSettings,
         onOpenCalls = onOpenCalls,
         onOpenChat = onOpenChat
@@ -130,17 +148,26 @@ fun HomeContent(
     onTogglePin: (ChatSummary) -> Unit = {},
     onToggleArchive: (ChatSummary) -> Unit = {},
     onToggleMute: (ChatSummary) -> Unit = {},
+    onToggleMarkUnread: (ChatSummary) -> Unit = {},
+    onLeaveChat: (ChatSummary) -> Unit = {},
+    onOpenSavedMessages: () -> Unit = {},
+    onCreateGroupChat: (String) -> Unit = {},
+    onCreateChannel: (String, String) -> Unit = { _, _ -> },
+    onDismissBanner: () -> Unit = {},
     onOpenChats: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenSecretContacts: () -> Unit = onOpenContacts,
     onOpenSettings: () -> Unit,
     onOpenCalls: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var showCreateChannelDialog by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
@@ -353,7 +380,8 @@ fun HomeContent(
                             IntegrationBanner(
                                 title = "Telegram Sync",
                                 body = state.actionBanner,
-                                tone = BannerTone.WARNING
+                                tone = BannerTone.WARNING,
+                                onDismiss = onDismissBanner
                             )
                         }
                     }
@@ -416,20 +444,21 @@ fun HomeContent(
                                 chat = chat,
                                 showTypeTag = false,
                                 onClick = { onOpenChat(chat) },
+                                onLongClick = { actionTargetChat = chat },
                                 modifier = Modifier.testTag("home_recent_chat_${chat.id}")
                             )
                             IconButton(
                                 onClick = { actionTargetChat = chat },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 2.dp, end = 2.dp)
-                                    .size(28.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("home_chat_actions_btn_${chat.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
                                     contentDescription = "Chat actions for ${chat.title}",
                                     tint = ext.subtleText.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -492,6 +521,16 @@ fun HomeContent(
                     }
                 )
                 TelegramSheetOptionRow(
+                    icon = if (target.unreadCount > 0) Icons.Filled.MarkChatRead else Icons.Filled.MarkChatUnread,
+                    title = if (target.unreadCount > 0) "Mark as Read" else "Mark as Unread",
+                    tint = ext.telegramAccent,
+                    testTag = "chat_action_unread",
+                    onClick = {
+                        onToggleMarkUnread(target)
+                        actionTargetChat = null
+                    }
+                )
+                TelegramSheetOptionRow(
                     icon = Icons.AutoMirrored.Filled.VolumeOff,
                     title = if (target.isMuted) "Unmute Notifications" else "Mute Notifications",
                     tint = ext.subtleText,
@@ -511,6 +550,18 @@ fun HomeContent(
                         actionTargetChat = null
                     }
                 )
+                if (target.chatType == ChatType.GROUP || target.chatType == ChatType.CHANNEL) {
+                    TelegramSheetOptionRow(
+                        icon = Icons.AutoMirrored.Filled.ExitToApp,
+                        title = "Leave ${target.chatType.label}",
+                        tint = ext.danger,
+                        testTag = "chat_action_leave",
+                        onClick = {
+                            onLeaveChat(target)
+                            actionTargetChat = null
+                        }
+                    )
+                }
             }
         }
     }
@@ -534,13 +585,33 @@ fun HomeContent(
                 )
                 HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                 TelegramSheetOptionRow(
-                    icon = Icons.Filled.Contacts,
-                    title = "Select Contact",
+                    icon = Icons.Filled.Bookmark,
+                    title = "Saved Messages",
                     tint = ext.cyanAccent,
-                    testTag = "home_sheet_contacts_btn",
+                    testTag = "home_sheet_saved_messages_btn",
                     onClick = {
                         showNewChatSheet = false
-                        onOpenContacts()
+                        onOpenSavedMessages()
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Group,
+                    title = "New Group",
+                    tint = ext.telegramAccent,
+                    testTag = "home_sheet_new_group_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        if (tgReady) showCreateGroupDialog = true else onOpenTelegramAuth()
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Campaign,
+                    title = "New Channel",
+                    tint = ext.warning,
+                    testTag = "home_sheet_new_channel_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        if (tgReady) showCreateChannelDialog = true else onOpenTelegramAuth()
                     }
                 )
                 TelegramSheetOptionRow(
@@ -548,6 +619,16 @@ fun HomeContent(
                     title = "New Secret Chat",
                     tint = ext.success,
                     testTag = "home_sheet_secret_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        onOpenSecretContacts()
+                    }
+                )
+                TelegramSheetOptionRow(
+                    icon = Icons.Filled.Contacts,
+                    title = "Select Contact",
+                    tint = ext.cyanAccent,
+                    testTag = "home_sheet_contacts_btn",
                     onClick = {
                         showNewChatSheet = false
                         onOpenContacts()
@@ -585,6 +666,104 @@ fun HomeContent(
                 )
             }
         }
+    }
+
+    if (showCreateGroupDialog) {
+        var groupTitle by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateGroupDialog = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("New Telegram Group") },
+            text = {
+                OutlinedTextField(
+                    value = groupTitle,
+                    onValueChange = { groupTitle = it },
+                    label = { Text("Group Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_group_title_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = groupTitle.trim()
+                        if (clean.isNotEmpty()) {
+                            showCreateGroupDialog = false
+                            onCreateGroupChat(clean)
+                        }
+                    },
+                    enabled = groupTitle.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.cyanAccent,
+                        contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                    ),
+                    modifier = Modifier.testTag("create_group_confirm_btn")
+                ) {
+                    Text("Create Group")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
+    }
+
+    if (showCreateChannelDialog) {
+        var channelTitle by remember { mutableStateOf("") }
+        var channelDesc by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateChannelDialog = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("New Telegram Channel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = channelTitle,
+                        onValueChange = { channelTitle = it },
+                        label = { Text("Channel Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_channel_title_input")
+                    )
+                    OutlinedTextField(
+                        value = channelDesc,
+                        onValueChange = { channelDesc = it },
+                        label = { Text("Description (Optional)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = channelTitle.trim()
+                        if (clean.isNotEmpty()) {
+                            showCreateChannelDialog = false
+                            onCreateChannel(clean, channelDesc.trim())
+                        }
+                    },
+                    enabled = channelTitle.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.cyanAccent,
+                        contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                    ),
+                    modifier = Modifier.testTag("create_channel_confirm_btn")
+                ) {
+                    Text("Create Channel")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateChannelDialog = false }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
     }
 }
 

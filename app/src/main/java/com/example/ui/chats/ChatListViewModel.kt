@@ -209,4 +209,27 @@ class ChatListViewModel @Inject constructor(
             }
         }
     }
+
+    fun toggleChatMarkedUnread(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        val markAsUnread = chat.unreadCount == 0
+        viewModelScope.launch {
+            telegramRepository.toggleChatMarkedUnread(id, markAsUnread).onFailure {
+                statusError.value = it.message
+            }
+        }
+    }
+
+    fun leaveChat(chat: ChatSummary) {
+        val id = chat.id.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.leaveChat(id).onFailure {
+                statusError.value = it.message
+            }
+        }
+    }
+
+    fun dismissError() {
+        statusError.value = null
+    }
 }

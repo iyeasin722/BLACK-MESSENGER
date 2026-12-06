@@ -3,4 +3,13 @@
     <files-path
         name="apk_updates"
         path="updates/" />
+    <files-path
+        name="tdlib_isolated"
+        path="tdlib_isolated/" />
+    <files-path
+        name="tdlib_accounts"
+        path="tdlib_accounts/" />
+    <cache-path
+        name="app_cache"
+        path="." />
 </paths>

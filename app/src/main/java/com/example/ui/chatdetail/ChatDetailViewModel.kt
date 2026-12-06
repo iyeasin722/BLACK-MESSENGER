@@ -467,6 +467,17 @@ class ChatDetailViewModel @Inject constructor(
         }
     }
 
+    fun leaveCurrentChat(onLeft: () -> Unit) {
+        val chatId = _uiState.value.chatId.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.leaveChat(chatId).onSuccess {
+                onLeft()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Failed to leave chat.")
+            }
+        }
+    }
+
     fun blockPeerUser() {
         val uid = _uiState.value.chatMeta?.privateUserId ?: return
         viewModelScope.launch {

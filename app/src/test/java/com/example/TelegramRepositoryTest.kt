@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.model.AttachmentKind
+import com.example.core.model.ChatType
 import com.example.tdlib.StagedTdLibMedia
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
@@ -9,6 +10,7 @@ import com.example.tdlib.TdLibPrivacyKey
 import com.example.tdlib.TdLibPrivacyRuleLevel
 import com.example.tdlib.TdLibTransferDirection
 import com.example.tdlib.TelegramRepository
+import dev.g000sha256.tdl.dto.Animation
 import dev.g000sha256.tdl.dto.AuthenticationCodeInfo
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSms
 import dev.g000sha256.tdl.dto.AuthorizationStateClosed
@@ -23,8 +25,14 @@ import dev.g000sha256.tdl.dto.ConnectionStateReady
 import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
 import dev.g000sha256.tdl.dto.FileTypeDocument
 import dev.g000sha256.tdl.dto.FormattedText
+import dev.g000sha256.tdl.dto.MessageAnimation
+import dev.g000sha256.tdl.dto.MessagePhoto
 import dev.g000sha256.tdl.dto.MessageSendingStatePending
+import dev.g000sha256.tdl.dto.Photo
+import dev.g000sha256.tdl.dto.PhotoSize
 import dev.g000sha256.tdl.dto.TermsOfService
+import dev.g000sha256.tdl.dto.Thumbnail
+import dev.g000sha256.tdl.dto.ThumbnailFormatJpeg
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -312,6 +320,127 @@ class TelegramRepositoryTest {
         assertTrue(repo.setUserBlocked(peer.id, blocked = true).isSuccess)
         assertEquals(listOf(peer.id), repo.blockedContacts.value.map { it.userId })
 
+        scope.cancel()
+    }
+
+    @Test
+    fun `saved messages, group & channel creation, unread toggle, leave chat, and photo or GIF updates work via TDLib`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val peer = TdLibTestFactories.makeUser(4004L, "Nadia", "Karim", "nadia_k")
+        driver.usersById[peer.id] = peer
+        val chat = TdLibTestFactories.makeChat(7001L, "Nadia Karim", privateUserId = peer.id)
+        driver.chatsById[chat.id] = chat
+
+        val fullPhotoFile = TdLibTestFactories.makeFile(id = 710, size = 120_000L)
+        val thumbPhotoFile = TdLibTestFactories.makeFile(id = 711, size = 4_000L)
+        val gifFile = TdLibTestFactories.makeFile(id = 712, size = 250_000L)
+        val gifThumbFile = TdLibTestFactories.makeFile(id = 713, size = 8_000L)
+
+        val photoMsg = TdLibTestFactories.makeMessage(
+            id = 801L,
+            chatId = chat.id,
+            senderUserId = peer.id,
+            isOutgoing = false,
+            content = MessagePhoto(
+                photo = Photo(
+                    hasStickers = false,
+                    minithumbnail = null,
+                    sizes = arrayOf(
+                        PhotoSize("s", thumbPhotoFile, 160, 120, intArrayOf()),
+                        PhotoSize("x", fullPhotoFile, 1280, 960, intArrayOf())
+                    )
+                ),
+                video = null,
+                caption = FormattedText("", emptyArray()),
+                showCaptionAboveMedia = false,
+                hasSpoiler = false,
+                isSecret = false
+            )
+        )
+        val gifMsg = TdLibTestFactories.makeMessage(
+            id = 802L,
+            chatId = chat.id,
+            senderUserId = peer.id,
+            isOutgoing = false,
+            content = MessageAnimation(
+                animation = Animation(
+                    duration = 4,
+                    width = 480,
+                    height = 360,
+                    fileName = "loop.mp4",
+                    mimeType = "video/mp4",
+                    hasStickers = false,
+                    minithumbnail = null,
+                    thumbnail = Thumbnail(ThumbnailFormatJpeg(), 160, 120, gifThumbFile),
+                    animation = gifFile
+                ),
+                caption = FormattedText("Funny loop", emptyArray()),
+                showCaptionAboveMedia = false,
+                hasSpoiler = false,
+                isSecret = false
+            )
+        )
+        driver.historyByChatAndFromId[chat.id to 0L] = listOf(photoMsg, gifMsg)
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            FakeTelegramMediaStaging(),
+            scope
+        )
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+
+        assertTrue(repo.openChat(chat.id).isSuccess)
+        val loaded = repo.messagesByChat.value[chat.id].orEmpty()
+        assertEquals(2, loaded.size)
+        assertEquals(AttachmentKind.IMAGE, loaded[0].media?.kind)
+        assertEquals(AttachmentKind.VIDEO, loaded[1].media?.kind)
+        assertTrue(loaded[1].media?.isAnimation == true)
+
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 710,
+                size = 120_000L,
+                localPath = "/tmp/photo_710.jpg",
+                isDownloadingCompleted = true,
+                downloadedSize = 120_000L
+            )
+        )
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 713,
+                size = 8_000L,
+                localPath = "/tmp/gif_thumb_713.jpg",
+                isDownloadingCompleted = true,
+                downloadedSize = 8_000L
+            )
+        )
+
+        val updated = repo.messagesByChat.value[chat.id].orEmpty()
+        assertEquals("/tmp/photo_710.jpg", updated[0].toChatMessage().localFilePath)
+        assertEquals("/tmp/gif_thumb_713.jpg", updated[1].toChatMessage().thumbnailLocalPath)
+
+        val saved = repo.openSavedMessages()
+        assertTrue(saved.isSuccess)
+        assertEquals(driver.meUser.id, saved.getOrThrow().privateUserId)
+
+        val group = repo.createGroupChat("Black Devs")
+        assertTrue(group.isSuccess)
+        assertEquals(ChatType.GROUP, group.getOrThrow().chatType)
+
+        val channel = repo.createChannel("Black Announcements", "Updates")
+        assertTrue(channel.isSuccess)
+        assertEquals(ChatType.CHANNEL, channel.getOrThrow().chatType)
+
+        assertTrue(repo.toggleChatMarkedUnread(chat.id, true).isSuccess)
+        assertTrue(repo.chats.value.first { it.id == chat.id }.unreadCount >= 1)
+
+        assertTrue(repo.leaveChat(group.getOrThrow().id).isSuccess)
+        assertFalse(repo.chats.value.any { it.id == group.getOrThrow().id })
         scope.cancel()
     }
 }

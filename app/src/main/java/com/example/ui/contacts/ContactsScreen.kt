@@ -327,6 +327,10 @@ class ContactsViewModel @Inject constructor(
         }
     }
 
+    fun dismissBanner() {
+        statusBanner.value = null
+    }
+
     private fun checkContactsPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
@@ -380,6 +384,7 @@ class ContactsViewModel @Inject constructor(
 
 @Composable
 fun ContactsScreen(
+    secretChatMode: Boolean = false,
     onBack: () -> Unit = {},
     onOpenTelegramAuth: () -> Unit,
     onStartChat: (ChatSummary) -> Unit,
@@ -397,6 +402,7 @@ fun ContactsScreen(
 
     ContactsContent(
         state = state,
+        secretChatMode = secretChatMode,
         onBack = onBack,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectFilter = viewModel::selectFilter,
@@ -417,7 +423,8 @@ fun ContactsScreen(
         onStartContactChat = { contact -> viewModel.openContactChat(contact, onStartChat) },
         onStartSecretChat = { contact -> viewModel.startSecretChat(contact, onStartChat) },
         onOpenPublicChat = onStartChat,
-        onToggleBlock = viewModel::toggleBlockContact
+        onToggleBlock = viewModel::toggleBlockContact,
+        onDismissBanner = viewModel::dismissBanner
     )
 }
 
@@ -425,6 +432,7 @@ fun ContactsScreen(
 @Composable
 fun ContactsContent(
     state: ContactsUiState,
+    secretChatMode: Boolean = false,
     onBack: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (ContactFilter) -> Unit,
@@ -435,7 +443,8 @@ fun ContactsContent(
     onStartContactChat: (ContactProfile) -> Unit,
     onStartSecretChat: (ContactProfile) -> Unit,
     onOpenPublicChat: (ChatSummary) -> Unit,
-    onToggleBlock: (ContactProfile) -> Unit
+    onToggleBlock: (ContactProfile) -> Unit,
+    onDismissBanner: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     var selectedContact by remember { mutableStateOf<ContactProfile?>(null) }
@@ -448,8 +457,10 @@ fun ContactsContent(
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 BlackMastheadBar(
-                    title = "Contacts",
-                    subtitle = if (state.contacts.isNotEmpty() || state.blockedContacts.isNotEmpty()) {
+                    title = if (secretChatMode) "New Secret Chat" else "Contacts",
+                    subtitle = if (secretChatMode) {
+                        "End-to-End Encrypted"
+                    } else if (state.contacts.isNotEmpty() || state.blockedContacts.isNotEmpty()) {
                         "${state.contacts.size} people · ${state.blockedContacts.size} blocked"
                     } else null,
                     showBack = true,
@@ -578,13 +589,26 @@ fun ContactsContent(
                     .widthIn(max = 840.dp),
                 contentPadding = PaddingValues(bottom = 84.dp)
             ) {
+                if (secretChatMode) {
+                    item {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            IntegrationBanner(
+                                title = "Secret Chat Mode",
+                                body = "Tap any verified Telegram contact below to start an end-to-end encrypted Secret Chat.",
+                                tone = BannerTone.SECURITY
+                            )
+                        }
+                    }
+                }
+
                 if (state.statusBanner != null) {
                     item {
                         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             IntegrationBanner(
                                 title = "Telegram Contacts",
                                 body = state.statusBanner,
-                                tone = BannerTone.INFO
+                                tone = BannerTone.INFO,
+                                onDismiss = onDismissBanner
                             )
                         }
                     }
@@ -750,7 +774,12 @@ fun ContactsContent(
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                BlackMonogramTile(name = chat.title, accentOverride = ext.telegramAccent, sizeDp = 48)
+                                BlackMonogramTile(
+                                    name = chat.title,
+                                    accentOverride = ext.telegramAccent,
+                                    sizeDp = 48,
+                                    photoPath = chat.photoPath
+                                )
                                 Spacer(modifier = Modifier.width(13.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(
@@ -818,7 +847,13 @@ fun ContactsContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("contact_card_${contact.id}")
-                                .clickable { selectedContact = contact }
+                                .clickable {
+                                    if (secretChatMode && !contact.isDeviceContact && !contact.isBot) {
+                                        onStartSecretChat(contact)
+                                    } else {
+                                        selectedContact = contact
+                                    }
+                                }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -829,7 +864,9 @@ fun ContactsContent(
                                 BlackMonogramTile(
                                     name = contact.displayName,
                                     accentOverride = if (contact.isBlocked) ext.danger else null,
-                                    sizeDp = 48
+                                    sizeDp = 48,
+                                    photoPath = contact.photoPath,
+                                    isSecret = secretChatMode && !contact.isDeviceContact && !contact.isBot
                                 )
                                 Spacer(modifier = Modifier.width(13.dp))
                                 Column(
@@ -867,15 +904,21 @@ fun ContactsContent(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onStartContactChat(contact) },
+                                    onClick = {
+                                        if (secretChatMode && !contact.isDeviceContact && !contact.isBot) {
+                                            onStartSecretChat(contact)
+                                        } else {
+                                            onStartContactChat(contact)
+                                        }
+                                    },
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("contact_chat_btn_${contact.id}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                                        imageVector = if (secretChatMode && !contact.isDeviceContact && !contact.isBot) Icons.Filled.Lock else Icons.AutoMirrored.Filled.Chat,
                                         contentDescription = "Message ${contact.displayName}",
-                                        tint = accent
+                                        tint = if (secretChatMode && !contact.isDeviceContact && !contact.isBot) ext.success else accent
                                     )
                                 }
                             }
@@ -938,7 +981,7 @@ fun ContactsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    BlackMonogramTile(name = contact.displayName, sizeDp = 58)
+                    BlackMonogramTile(name = contact.displayName, sizeDp = 58, photoPath = contact.photoPath)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = contact.displayName,

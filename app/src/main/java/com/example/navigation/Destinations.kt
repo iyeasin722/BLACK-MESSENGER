@@ -15,7 +15,9 @@ data object HomeRoute
 data object ChatsRoute
 
 @Serializable
-data object ContactsRoute
+data class ContactsRoute(
+    val secretChatMode: Boolean = false
+)
 
 @Serializable
 data object CallsRoute
