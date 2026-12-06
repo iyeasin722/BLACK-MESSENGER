@@ -1,5 +1,6 @@
 package com.example.ui.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -171,6 +172,12 @@ fun HomeContent(
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
+    var leaveConfirmChat by remember { mutableStateOf<ChatSummary?>(null) }
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        onSearchQueryChange("")
+    }
 
     val totalPendingUploads = state.activeUploadCount + state.queuedUploadCount
     val readyState = state.tdLibAuthState as? TdLibAuthState.Ready
@@ -439,29 +446,15 @@ fun HomeContent(
                     }
                 } else {
                     items(state.recentChats, key = { it.id }) { chat ->
-                        Box {
-                            BlackSignalCard(
-                                chat = chat,
-                                showTypeTag = false,
-                                onClick = { onOpenChat(chat) },
-                                onLongClick = { actionTargetChat = chat },
-                                modifier = Modifier.testTag("home_recent_chat_${chat.id}")
-                            )
-                            IconButton(
-                                onClick = { actionTargetChat = chat },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_chat_actions_btn_${chat.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "Chat actions for ${chat.title}",
-                                    tint = ext.subtleText.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
+                        BlackSignalCard(
+                            chat = chat,
+                            showTypeTag = false,
+                            onClick = { onOpenChat(chat) },
+                            onLongClick = { actionTargetChat = chat },
+                            onActionsClick = { actionTargetChat = chat },
+                            actionsTestTag = "home_chat_actions_btn_${chat.id}",
+                            modifier = Modifier.testTag("home_recent_chat_${chat.id}")
+                        )
                     }
                 }
 
@@ -557,13 +550,41 @@ fun HomeContent(
                         tint = ext.danger,
                         testTag = "chat_action_leave",
                         onClick = {
-                            onLeaveChat(target)
                             actionTargetChat = null
+                            leaveConfirmChat = target
                         }
                     )
                 }
             }
         }
+    }
+
+    leaveConfirmChat?.let { target ->
+        AlertDialog(
+            onDismissRequest = { leaveConfirmChat = null },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Leave ${target.chatType.label}?") },
+            text = {
+                Text("Are you sure you want to leave \"${target.title}\"?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        leaveConfirmChat = null
+                        onLeaveChat(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger, contentColor = Color.White),
+                    modifier = Modifier.testTag("confirm_leave_chat_btn")
+                ) {
+                    Text("Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { leaveConfirmChat = null }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
     }
 
     if (showNewChatSheet) {
@@ -669,7 +690,7 @@ fun HomeContent(
     }
 
     if (showCreateGroupDialog) {
-        var groupTitle by remember { mutableStateOf("") }
+        var groupTitle by remember(showCreateGroupDialog) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateGroupDialog = false },
             containerColor = ext.elevatedSurface,
@@ -713,8 +734,8 @@ fun HomeContent(
     }
 
     if (showCreateChannelDialog) {
-        var channelTitle by remember { mutableStateOf("") }
-        var channelDesc by remember { mutableStateOf("") }
+        var channelTitle by remember(showCreateChannelDialog) { mutableStateOf("") }
+        var channelDesc by remember(showCreateChannelDialog) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateChannelDialog = false },
             containerColor = ext.elevatedSurface,

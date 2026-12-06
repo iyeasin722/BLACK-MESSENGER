@@ -25,8 +25,11 @@ import com.example.update.model.RemoteVersionManifest
 import com.example.update.model.UpdateAvailability
 import com.example.update.model.UpdateErrorKind
 import com.example.update.model.UpdateRepoConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -434,5 +437,79 @@ class AppUpdateSystemTest {
                 config
             )
         )
+    }
+
+    @Test
+    fun `apk installer markConsentLaunchFailed moves state to Failed with GENERIC_FAILURE`() {
+        val installer = ApkInstaller(FakePackageArchiveVerifier(), FakeInstallerDriver())
+
+        installer.markConsentLaunchFailed("No activity found to handle install confirmation")
+
+        val state = installer.installState.value
+        assertTrue(state is ApkInstallState.Failed)
+        val failed = state as ApkInstallState.Failed
+        assertEquals(InstallErrorKind.GENERIC_FAILURE, failed.kind)
+        assertEquals("No activity found to handle install confirmation", failed.reason)
+    }
+
+    @Test
+    fun `apk downloader cleans up partial file and resets to Idle when cancelled mid-stream`() = runTest {
+        val payload = "PARTIAL-APK-BYTES".toByteArray()
+        val storage = TempApkStorage()
+        val repoConfig = UpdateRepoConfig("iyeasin722", "BLACK-MESSENGER", "main")
+        val manifest = RemoteVersionManifest(
+            versionCode = 2,
+            versionName = "1.0.1",
+            apkUrl = "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.1/BLACK-MESSENGER-v1.0.1.apk",
+            sha256 = sha256Hex(payload),
+            fileSizeBytes = payload.size.toLong()
+        )
+
+        var downloadJob: Job? = null
+        val cancellingFetcher = object : ApkBinaryFetcher {
+            override suspend fun openApkStream(apkUrl: String): RemoteApkStream {
+                val stream = object : InputStream() {
+                    private var chunks = 0
+                    override fun read(): Int = -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        chunks++
+                        b[off] = payload[0]
+                        if (chunks == 1) {
+                            downloadJob?.cancel()
+                        }
+                        return 1
+                    }
+                }
+                return RemoteApkStream(payload.size.toLong(), stream, AutoCloseable {})
+            }
+        }
+
+        val downloader = ApkDownloader(cancellingFetcher, storage)
+        downloadJob = launch {
+            downloader.downloadVerifiedApk(manifest, repoConfig)
+        }
+        downloadJob.join()
+
+        assertTrue(downloadJob.isCancelled)
+        assertTrue(downloader.state.value is ApkDownloadState.Idle)
+        assertFalse(storage.resolveSafePartialFile("1.0.1", 2).exists())
+        assertFalse(storage.resolveSafeApkFile("1.0.1", 2).exists())
+    }
+
+    @Test
+    fun `apk installer handleInstallCallback transitions to AwaitingUserConsent on pending user action`() {
+        val installer = ApkInstaller(FakePackageArchiveVerifier(), FakeInstallerDriver())
+
+        installer.handleInstallCallback(
+            status = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            statusMessage = null,
+            confirmIntent = null,
+            expectedVersionCode = 2,
+            expectedVersionName = "1.0.1"
+        )
+
+        val state = installer.installState.value
+        assertTrue(state is ApkInstallState.AwaitingUserConsent)
+        assertEquals("1.0.1", (state as ApkInstallState.AwaitingUserConsent).versionName)
     }
 }

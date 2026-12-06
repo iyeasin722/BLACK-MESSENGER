@@ -298,6 +298,13 @@ class ApkInstaller @Inject constructor(
         _installState.value = ApkInstallState.Idle
     }
 
+    fun markConsentLaunchFailed(reason: String) {
+        _installState.value = ApkInstallState.Failed(
+            reason = reason.ifBlank { "Unable to launch Android package installer confirmation." },
+            kind = InstallErrorKind.GENERIC_FAILURE
+        )
+    }
+
     suspend fun installVerifiedApk(
         apkFilePath: String,
         manifest: RemoteVersionManifest,
@@ -354,6 +361,7 @@ class ApkInstaller @Inject constructor(
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 _installState.value = ApkInstallState.AwaitingUserConsent(expectedVersionName)
                 if (confirmIntent != null) {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     val emitted = _consentLaunchEvents.tryEmit(confirmIntent)
                     if (!emitted) {
                         sessionDriver.launchConsentFallback(confirmIntent)

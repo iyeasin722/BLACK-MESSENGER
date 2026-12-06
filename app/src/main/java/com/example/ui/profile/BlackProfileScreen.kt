@@ -119,6 +119,7 @@ fun BlackProfileScreen(
             )
         },
         onUpdateProfile = viewModel::updateProfile,
+        onDismissBanner = viewModel::dismissStatusMessage,
         onOpenSettings = onOpenSettings,
         onOpenTelegramAuth = onOpenTelegramAuth,
         onOpenPrivacySecurity = onOpenPrivacySecurity,
@@ -138,6 +139,7 @@ fun BlackProfileContent(
     onToggleLightDark: (Boolean) -> Unit,
     onPickAvatarPhoto: () -> Unit,
     onUpdateProfile: (String, String, String) -> Unit,
+    onDismissBanner: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
     onOpenPrivacySecurity: () -> Unit,
@@ -219,7 +221,8 @@ fun BlackProfileContent(
                             IntegrationBanner(
                                 title = "Profile",
                                 body = state.statusMessage,
-                                tone = BannerTone.INFO
+                                tone = BannerTone.INFO,
+                                onDismiss = onDismissBanner
                             )
                         }
                     }
@@ -492,9 +495,15 @@ fun BlackProfileContent(
 
     if (showEditDialog) {
         val parts = state.telegramDisplayName.trim().split(" ", limit = 2)
-        var firstNameInput by remember { mutableStateOf(parts.getOrElse(0) { "" }) }
-        var lastNameInput by remember { mutableStateOf(parts.getOrElse(1) { "" }) }
-        var bioInput by remember { mutableStateOf(state.telegramBio) }
+        var firstNameInput by remember(showEditDialog, state.telegramDisplayName) {
+            mutableStateOf(parts.getOrElse(0) { "" })
+        }
+        var lastNameInput by remember(showEditDialog, state.telegramDisplayName) {
+            mutableStateOf(parts.getOrElse(1) { "" })
+        }
+        var bioInput by remember(showEditDialog, state.telegramBio) {
+            mutableStateOf(state.telegramBio)
+        }
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
             containerColor = ext.elevatedSurface,

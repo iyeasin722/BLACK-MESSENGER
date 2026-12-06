@@ -655,8 +655,9 @@ private fun AttachmentPreviewCard(
                                     )
                                 }
                             }
+                            val durSec = (message.voiceDurationSec ?: 10).coerceAtLeast(1)
                             Text(
-                                text = "0:${String.format(Locale.US, "%02d", message.voiceDurationSec ?: 10)}",
+                                text = "${durSec / 60}:${String.format(Locale.US, "%02d", durSec % 60)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ext.subtleText
                             )

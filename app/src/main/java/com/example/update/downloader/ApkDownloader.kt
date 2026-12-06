@@ -10,6 +10,7 @@ import com.example.update.model.UpdateRepoConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,8 +24,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 
 data class RemoteApkStream(
     val contentLengthBytes: Long?,
@@ -38,14 +41,23 @@ interface ApkBinaryFetcher {
 
 @Singleton
 class OkHttpApkBinaryFetcher @Inject constructor(
-    private val okHttpClient: OkHttpClient
+    okHttpClient: OkHttpClient
 ) : ApkBinaryFetcher {
+    private val streamingClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     override suspend fun openApkStream(apkUrl: String): RemoteApkStream = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(apkUrl)
             .header("User-Agent", "BLACK-MESSENGER-Android/${BuildConfig.VERSION_NAME}")
             .build()
-        val response = okHttpClient.newCall(request).execute()
+        val response = streamingClient.newCall(request).execute()
         if (!response.isSuccessful) {
             response.close()
             throw IOException("GitHub Release returned HTTP ${response.code}")
@@ -237,6 +249,7 @@ class ApkDownloader @Inject constructor(
                                 var lastReportedPercent = -1
                                 var lastReportTimeMs = 0L
                                 while (true) {
+                                    coroutineContext.ensureActive()
                                     val read = input.read(buffer)
                                     if (read == -1) break
                                     output.write(buffer, 0, read)

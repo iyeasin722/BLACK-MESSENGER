@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.outlined.Info
@@ -314,6 +315,8 @@ fun BlackSignalCard(
     showTypeTag: Boolean = true,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    onActionsClick: (() -> Unit)? = null,
+    actionsTestTag: String? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -338,7 +341,12 @@ fun BlackSignalCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(
+                    start = 14.dp,
+                    end = if (onActionsClick != null) 4.dp else 14.dp,
+                    top = 10.dp,
+                    bottom = 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             BlackMonogramTile(
@@ -442,6 +450,21 @@ fun BlackSignalCard(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
+            }
+            if (onActionsClick != null) {
+                IconButton(
+                    onClick = onActionsClick,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .then(if (actionsTestTag != null) Modifier.testTag(actionsTestTag) else Modifier)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "Chat actions for ${chat.title}",
+                        tint = ext.subtleText.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }

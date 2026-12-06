@@ -127,7 +127,17 @@ class PrivacySecurityViewModel @Inject constructor(
     )
 
     init {
-        refreshAll()
+        viewModelScope.launch {
+            telegramRepository.authState.collect { auth ->
+                if (auth is TdLibAuthState.Ready) {
+                    refreshAll()
+                }
+            }
+        }
+    }
+
+    fun dismissBanner() {
+        statusBanner.value = null
     }
 
     fun refreshAll() {
@@ -226,7 +236,8 @@ fun PrivacySecurityScreen(
                         IntegrationBanner(
                             title = "Privacy & Security",
                             body = state.statusBanner!!,
-                            tone = BannerTone.INFO
+                            tone = BannerTone.INFO,
+                            onDismiss = viewModel::dismissBanner
                         )
                     }
                 }

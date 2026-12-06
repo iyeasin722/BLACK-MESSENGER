@@ -277,7 +277,7 @@ class VersionChecker @Inject constructor(
 
         if (withinCooldown) {
             return evaluateManifest(
-                manifest = cachedManifest!!,
+                manifest = cachedManifest,
                 repoConfig = repoConfig,
                 checkedAtEpochMs = cache.lastCheckedEpochMs,
                 fromCache = true

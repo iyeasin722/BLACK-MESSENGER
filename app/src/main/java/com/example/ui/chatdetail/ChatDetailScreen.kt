@@ -3,6 +3,7 @@ package com.example.ui.chatdetail
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -255,6 +257,11 @@ fun ChatDetailContent(
     val accent = if (chatMeta?.isSecret == true) ext.success else ext.cyanAccent
     var menuExpanded by remember { mutableStateOf(false) }
     var activeMediaMessageId by remember { mutableStateOf<String?>(null) }
+    var pendingDestructiveAction by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = state.isInChatSearchActive) {
+        onToggleSearch(false)
+    }
 
     val displayedMessages = if (state.isInChatSearchActive && state.inChatSearchQuery.trim().length >= 2) {
         state.inChatSearchResults
@@ -427,7 +434,7 @@ fun ChatDetailContent(
                                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.danger) },
                                             onClick = {
                                                 menuExpanded = false
-                                                onCloseSecretChat()
+                                                pendingDestructiveAction = "close_secret"
                                             }
                                         )
                                     }
@@ -443,7 +450,7 @@ fun ChatDetailContent(
                                             },
                                             onClick = {
                                                 menuExpanded = false
-                                                onLeaveChat()
+                                                pendingDestructiveAction = "leave_chat"
                                             }
                                         )
                                     }
@@ -453,7 +460,7 @@ fun ChatDetailContent(
                                             leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger) },
                                             onClick = {
                                                 menuExpanded = false
-                                                onBlockPeer()
+                                                pendingDestructiveAction = "block_user"
                                             }
                                         )
                                     }
@@ -964,6 +971,53 @@ fun ChatDetailContent(
             onDismiss = onDismissGroupInfo,
             onUpdateInfo = onUpdateGroupInfo,
             onAdminAction = onApplyAdminAction
+        )
+    }
+
+    pendingDestructiveAction?.let { action ->
+        val (confirmTitle, confirmMessage, confirmLabel) = when (action) {
+            "close_secret" -> Triple(
+                "Close Secret Chat?",
+                "This will permanently close the end-to-end encrypted Secret Chat with ${state.title}.",
+                "Close Secret Chat"
+            )
+            "block_user" -> Triple(
+                "Block ${state.title}?",
+                "Blocked users cannot send you messages or see your online status.",
+                "Block User"
+            )
+            else -> Triple(
+                "Leave ${chatMeta?.chatType?.label ?: "Chat"}?",
+                "Are you sure you want to leave \"${state.title}\"?",
+                "Leave"
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDestructiveAction = null },
+            containerColor = ext.elevatedSurface,
+            title = { Text(confirmTitle) },
+            text = { Text(confirmMessage) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDestructiveAction = null
+                        when (action) {
+                            "close_secret" -> onCloseSecretChat()
+                            "block_user" -> onBlockPeer()
+                            else -> onLeaveChat()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger, contentColor = Color.White),
+                    modifier = Modifier.testTag("chat_confirm_destructive_btn")
+                ) {
+                    Text(confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDestructiveAction = null }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
         )
     }
 }

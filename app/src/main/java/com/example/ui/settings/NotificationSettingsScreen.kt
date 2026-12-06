@@ -102,7 +102,17 @@ class NotificationSettingsViewModel @Inject constructor(
     )
 
     init {
-        refreshScopes()
+        viewModelScope.launch {
+            telegramRepository.authState.collect { auth ->
+                if (auth is TdLibAuthState.Ready) {
+                    refreshScopes()
+                }
+            }
+        }
+    }
+
+    fun dismissBanner() {
+        statusBanner.value = null
     }
 
     fun refreshScopes() {
@@ -183,7 +193,8 @@ fun NotificationSettingsScreen(
                         IntegrationBanner(
                             title = "Notifications",
                             body = state.statusBanner!!,
-                            tone = BannerTone.INFO
+                            tone = BannerTone.INFO,
+                            onDismiss = viewModel::dismissBanner
                         )
                     }
                 }

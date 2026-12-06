@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -210,7 +211,14 @@ class ContactsViewModel @Inject constructor(
         if (hasPermission.value) {
             loadDeviceContacts()
         }
-        refreshTelegramDirectory()
+        viewModelScope.launch {
+            telegramRepository.authState.collect { auth ->
+                if (auth is TdLibAuthState.Ready) {
+                    telegramRepository.loadContacts()
+                    telegramRepository.loadBlockedUsers()
+                }
+            }
+        }
     }
 
     fun refreshTelegramDirectory() {
@@ -451,6 +459,11 @@ fun ContactsContent(
     var showPermissionExplanationDialog by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        onSearchQueryChange("")
+    }
 
     Scaffold(
         containerColor = ext.voidBackground,

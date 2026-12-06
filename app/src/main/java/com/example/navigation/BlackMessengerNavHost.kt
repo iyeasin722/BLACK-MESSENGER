@@ -1,7 +1,12 @@
 package com.example.navigation
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -66,8 +71,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -141,11 +151,13 @@ private data class RailItem(
 @Composable
 fun BlackMessengerNavHost(
     openUpdatesOnLaunch: Boolean = false,
+    openUpdatesSignal: Int = if (openUpdatesOnLaunch) 1 else 0,
     drawerViewModel: DrawerViewModel = hiltViewModel(),
     appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val drawerTelemetry by drawerViewModel.uiState.collectAsStateWithLifecycle()
@@ -156,7 +168,7 @@ fun BlackMessengerNavHost(
     val drawerScope = rememberCoroutineScope()
 
     var sessionSnoozedUpdateDialog by remember { mutableStateOf(false) }
-    var handledNotificationDeepLink by remember { mutableStateOf(false) }
+    var lastHandledOpenUpdatesSignal by remember { mutableIntStateOf(0) }
 
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -164,10 +176,27 @@ fun BlackMessengerNavHost(
         appUpdateViewModel.refreshInstallPermission()
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                appUpdateViewModel.refreshInstallPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(Unit) {
         appUpdateViewModel.consentLaunchEvents.collect { consentIntent ->
             runCatching {
+                consentIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(consentIntent)
+            }.onFailure { err ->
+                appUpdateViewModel.onConsentLaunchFailed(
+                    err.message ?: "Unable to launch Android system package installer."
+                )
             }
         }
     }
@@ -179,11 +208,11 @@ fun BlackMessengerNavHost(
     val isPastIntroScreens = !isSelected(SplashRoute::class) && !isSelected(OnboardingRoute::class)
     val allowDrawerGestures = TOP_LEVEL_DRAWER_ROUTES.any { isSelected(it) }
 
-    LaunchedEffect(isPastIntroScreens, openUpdatesOnLaunch) {
+    LaunchedEffect(isPastIntroScreens, openUpdatesSignal) {
         if (isPastIntroScreens) {
             appUpdateViewModel.checkOnStartup()
-            if (openUpdatesOnLaunch && !handledNotificationDeepLink) {
-                handledNotificationDeepLink = true
+            if (openUpdatesSignal > lastHandledOpenUpdatesSignal) {
+                lastHandledOpenUpdatesSignal = openUpdatesSignal
                 navController.navigate(SettingsRoute) { launchSingleTop = true }
             }
         }
@@ -500,7 +529,17 @@ fun BlackMessengerNavHost(
                         onUpdateNow = appUpdateViewModel::startOrRetryDownload,
                         onInstallUpdate = appUpdateViewModel::installDownloadedApk,
                         onGrantInstallPermission = {
-                            unknownSourcesLauncher.launch(appUpdateViewModel.createUnknownSourcesSettingsIntent())
+                            launchUnknownSourcesSettings(
+                                context = context,
+                                launcher = unknownSourcesLauncher,
+                                primaryIntent = appUpdateViewModel.createUnknownSourcesSettingsIntent()
+                            )
+                        },
+                        onOpenDownloadInBrowser = {
+                            val fallbackUrl = activeUpdate.manifest.apkUrl
+                                .takeIf { it.startsWith("https://", ignoreCase = true) }
+                                ?: "https://iyeasin722.github.io/BLACK-MESSENGER/"
+                            openExternalUrlWithToast(context, fallbackUrl)
                         },
                         onDismissLater = {
                             sessionSnoozedUpdateDialog = true
@@ -524,6 +563,40 @@ fun BlackMessengerNavHost(
                 }
             }
         }
+    }
+}
+
+private fun launchUnknownSourcesSettings(
+    context: Context,
+    launcher: ActivityResultLauncher<Intent>,
+    primaryIntent: Intent
+) {
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    )
+    val securityIntent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+    val launched = runCatching { launcher.launch(primaryIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(appDetailsIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(securityIntent); true }.getOrDefault(false)
+    if (!launched) {
+        Toast.makeText(
+            context,
+            "Open Settings -> Apps -> BLACK MESSENGER -> Install unknown apps to allow updates.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+private fun openExternalUrlWithToast(context: Context, url: String) {
+    val opened = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    }.getOrDefault(false)
+    if (!opened) {
+        Toast.makeText(context, "No browser app found to open $url", Toast.LENGTH_SHORT).show()
     }
 }
 

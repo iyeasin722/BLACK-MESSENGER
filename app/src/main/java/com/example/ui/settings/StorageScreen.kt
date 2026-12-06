@@ -109,6 +109,17 @@ class StorageViewModel @Inject constructor(
 
     init {
         refreshStats()
+        viewModelScope.launch {
+            telegramRepository.authState.collect { auth ->
+                if (auth is TdLibAuthState.Ready && tdStats.value == null) {
+                    refreshStats()
+                }
+            }
+        }
+    }
+
+    fun dismissBanner() {
+        statusBanner.value = null
     }
 
     fun refreshStats() {
@@ -206,7 +217,8 @@ fun StorageScreen(
                         IntegrationBanner(
                             title = "Storage Status",
                             body = state.statusBanner!!,
-                            tone = BannerTone.INFO
+                            tone = BannerTone.INFO,
+                            onDismiss = viewModel::dismissBanner
                         )
                     }
                 }

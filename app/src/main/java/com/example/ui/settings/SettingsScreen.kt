@@ -1,8 +1,12 @@
 package com.example.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -51,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
@@ -106,11 +114,24 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         updateViewModel.refreshInstallPermission()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                updateViewModel.refreshInstallPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     SettingsContent(
@@ -119,6 +140,7 @@ fun SettingsScreen(
         onBack = onBack,
         onThemeSelected = viewModel::setThemePreference,
         onUpdateProfile = viewModel::updateProfile,
+        onDismissBanner = viewModel::dismissStatusMessage,
         onClearLocalCache = viewModel::clearLocalCache,
         onClearFinishedUploads = viewModel::clearFinishedUploads,
         onLogout = viewModel::logoutTelegram,
@@ -126,15 +148,28 @@ fun SettingsScreen(
         onDownloadOrRetryUpdate = updateViewModel::startOrRetryDownload,
         onInstallUpdate = updateViewModel::installDownloadedApk,
         onGrantInstallPermission = {
-            unknownSourcesLauncher.launch(updateViewModel.createUnknownSourcesSettingsIntent())
+            launchSettingsUnknownSources(
+                context = context,
+                launcher = unknownSourcesLauncher,
+                primaryIntent = updateViewModel.createUnknownSourcesSettingsIntent()
+            )
         },
         onOpenGitHubRepo = {
-            val url = updateState.repoConfig.repositoryWebUrl
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }
+            openBrowserUrl(context, updateState.repoConfig.repositoryWebUrl)
         },
-        onUpdateRepoSlug = updateViewModel::updateRepositoryConfig,
+        onOpenDownloadInBrowser = {
+            val fallbackUrl = updateState.activeUpdate?.manifest?.apkUrl
+                ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                ?: "https://iyeasin722.github.io/BLACK-MESSENGER/"
+            openBrowserUrl(context, fallbackUrl)
+        },
+        onUpdateRepoSlug = { owner, repo ->
+            updateViewModel.updateRepositoryConfig(
+                owner = owner,
+                repo = repo,
+                branch = updateState.repoConfig.normalizedBranch
+            )
+        },
         onOpenTelegramAuth = onOpenTelegramAuth,
         onOpenPrivacySecurity = onOpenPrivacySecurity,
         onOpenStorage = onOpenStorage,
@@ -152,6 +187,7 @@ fun SettingsContent(
     onBack: () -> Unit = {},
     onThemeSelected: (ThemePreference) -> Unit,
     onUpdateProfile: (String, String, String) -> Unit,
+    onDismissBanner: () -> Unit = {},
     onClearLocalCache: () -> Unit,
     onClearFinishedUploads: () -> Unit,
     onLogout: () -> Unit,
@@ -160,6 +196,7 @@ fun SettingsContent(
     onInstallUpdate: () -> Unit = {},
     onGrantInstallPermission: () -> Unit = {},
     onOpenGitHubRepo: () -> Unit = {},
+    onOpenDownloadInBrowser: (() -> Unit)? = null,
     onUpdateRepoSlug: (String, String) -> Unit = { _, _ -> },
     onOpenTelegramAuth: () -> Unit,
     onOpenPrivacySecurity: () -> Unit,
@@ -303,7 +340,8 @@ fun SettingsContent(
                             IntegrationBanner(
                                 title = "Settings Updated",
                                 body = state.statusMessage,
-                                tone = BannerTone.SECURITY
+                                tone = BannerTone.SECURITY,
+                                onDismiss = onDismissBanner
                             )
                         }
                     }
@@ -325,7 +363,8 @@ fun SettingsContent(
                                 onInstallUpdate = onInstallUpdate,
                                 onGrantInstallPermission = onGrantInstallPermission,
                                 onOpenGitHubRepo = onOpenGitHubRepo,
-                                onUpdateRepoSlug = onUpdateRepoSlug
+                                onUpdateRepoSlug = onUpdateRepoSlug,
+                                onOpenDownloadInBrowser = onOpenDownloadInBrowser
                             )
                         }
                         SettingsDividerBand()
@@ -584,9 +623,15 @@ fun SettingsContent(
 
     if (showEditProfileDialog) {
         val parts = state.telegramDisplayName.trim().split(" ", limit = 2)
-        var firstNameInput by remember { mutableStateOf(parts.getOrElse(0) { "" }) }
-        var lastNameInput by remember { mutableStateOf(parts.getOrElse(1) { "" }) }
-        var bioInput by remember { mutableStateOf(state.telegramBio) }
+        var firstNameInput by remember(showEditProfileDialog, state.telegramDisplayName) {
+            mutableStateOf(parts.getOrElse(0) { "" })
+        }
+        var lastNameInput by remember(showEditProfileDialog, state.telegramDisplayName) {
+            mutableStateOf(parts.getOrElse(1) { "" })
+        }
+        var bioInput by remember(showEditProfileDialog, state.telegramBio) {
+            mutableStateOf(state.telegramBio)
+        }
         AlertDialog(
             onDismissRequest = { showEditProfileDialog = false },
             containerColor = ext.elevatedSurface,
@@ -671,6 +716,40 @@ fun SettingsContent(
                 }
             }
         )
+    }
+}
+
+private fun launchSettingsUnknownSources(
+    context: Context,
+    launcher: ActivityResultLauncher<Intent>,
+    primaryIntent: Intent
+) {
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    )
+    val securityIntent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+    val launched = runCatching { launcher.launch(primaryIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(appDetailsIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(securityIntent); true }.getOrDefault(false)
+    if (!launched) {
+        Toast.makeText(
+            context,
+            "Open Settings -> Apps -> BLACK MESSENGER -> Install unknown apps to allow updates.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+private fun openBrowserUrl(context: Context, url: String) {
+    val opened = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    }.getOrDefault(false)
+    if (!opened) {
+        Toast.makeText(context, "No browser app found to open $url", Toast.LENGTH_SHORT).show()
     }
 }
 

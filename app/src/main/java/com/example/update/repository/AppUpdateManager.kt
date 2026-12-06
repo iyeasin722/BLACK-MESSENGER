@@ -171,6 +171,10 @@ class AppUpdateManager @Inject constructor(
         }
     }
 
+    fun onConsentLaunchFailed(reason: String) {
+        apkInstaller.markConsentLaunchFailed(reason)
+    }
+
     fun createUnknownSourcesSettingsIntent(): Intent = apkInstaller.createManageUnknownSourcesIntent()
 
     fun dismissUpdateForVersion(versionCode: Int) {

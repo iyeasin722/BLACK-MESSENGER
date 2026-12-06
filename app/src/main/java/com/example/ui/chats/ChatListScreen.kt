@@ -1,5 +1,6 @@
 package com.example.ui.chats
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -48,6 +50,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -134,6 +137,12 @@ fun ChatListContent(
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var selectedChatForActions by remember { mutableStateOf<ChatSummary?>(null) }
+    var leaveConfirmChat by remember { mutableStateOf<ChatSummary?>(null) }
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        onSearchQueryChange("")
+    }
 
     Scaffold(
         containerColor = ext.voidBackground,
@@ -381,29 +390,15 @@ fun ChatListContent(
                     }
                 } else {
                     items(state.chats, key = { it.id }) { chat ->
-                        Box {
-                            BlackSignalCard(
-                                chat = chat,
-                                showTypeTag = false,
-                                onClick = { onOpenChat(chat) },
-                                onLongClick = { selectedChatForActions = chat },
-                                modifier = Modifier.testTag("chat_item_${chat.id}")
-                            )
-                            IconButton(
-                                onClick = { selectedChatForActions = chat },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("chatlist_actions_btn_${chat.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "Manage ${chat.title}",
-                                    tint = ext.subtleText.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
+                        BlackSignalCard(
+                            chat = chat,
+                            showTypeTag = false,
+                            onClick = { onOpenChat(chat) },
+                            onLongClick = { selectedChatForActions = chat },
+                            onActionsClick = { selectedChatForActions = chat },
+                            actionsTestTag = "chatlist_actions_btn_${chat.id}",
+                            modifier = Modifier.testTag("chat_item_${chat.id}")
+                        )
                     }
                 }
 
@@ -522,8 +517,8 @@ fun ChatListContent(
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
                             .clickable {
-                                onLeaveChat(target)
                                 selectedChatForActions = null
+                                leaveConfirmChat = target
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -535,6 +530,34 @@ fun ChatListContent(
                 }
             }
         }
+    }
+
+    leaveConfirmChat?.let { target ->
+        AlertDialog(
+            onDismissRequest = { leaveConfirmChat = null },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Leave ${target.chatType.label}?") },
+            text = {
+                Text("Are you sure you want to leave \"${target.title}\"?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        leaveConfirmChat = null
+                        onLeaveChat(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger, contentColor = Color.White),
+                    modifier = Modifier.testTag("confirm_leave_chat_btn")
+                ) {
+                    Text("Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { leaveConfirmChat = null }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
     }
 }
 

@@ -27,10 +27,15 @@ class AppUpdateViewModel @Inject constructor(
 
     fun refreshInstallPermission() = updateManager.refreshInstallPermission()
 
+    fun onConsentLaunchFailed(reason: String) = updateManager.onConsentLaunchFailed(reason)
+
     fun createUnknownSourcesSettingsIntent(): Intent = updateManager.createUnknownSourcesSettingsIntent()
 
     fun dismissUpdateForVersion(versionCode: Int) = updateManager.dismissUpdateForVersion(versionCode)
 
-    fun updateRepositoryConfig(owner: String, repo: String) =
-        updateManager.updateRepositoryConfig(owner, repo)
+    fun updateRepositoryConfig(
+        owner: String,
+        repo: String,
+        branch: String = com.example.update.model.UpdateRepoConfig.DEFAULT_BRANCH
+    ) = updateManager.updateRepositoryConfig(owner, repo, branch)
 }

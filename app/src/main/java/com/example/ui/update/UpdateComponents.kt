@@ -73,6 +73,7 @@ fun UpdateAvailableDialog(
     onUpdateNow: () -> Unit,
     onInstallUpdate: () -> Unit,
     onGrantInstallPermission: () -> Unit,
+    onOpenDownloadInBrowser: (() -> Unit)? = null,
     onDismissLater: () -> Unit
 ) {
     val available = state.availability as? UpdateAvailability.UpdateAvailable ?: return
@@ -218,6 +219,7 @@ fun UpdateAvailableDialog(
                 onUpdateNow = onUpdateNow,
                 onInstallUpdate = onInstallUpdate,
                 onGrantInstallPermission = onGrantInstallPermission,
+                onOpenDownloadInBrowser = onOpenDownloadInBrowser,
                 testTag = "dialog_update_primary_btn"
             )
         },
@@ -296,7 +298,8 @@ fun SettingsSoftwareUpdateCard(
     onInstallUpdate: () -> Unit,
     onGrantInstallPermission: () -> Unit,
     onOpenGitHubRepo: () -> Unit,
-    onUpdateRepoSlug: (String, String) -> Unit
+    onUpdateRepoSlug: (String, String) -> Unit,
+    onOpenDownloadInBrowser: (() -> Unit)? = null
 ) {
     val ext = LocalBlackExtendedColors.current
     var showRepoConfigDialog by remember { mutableStateOf(false) }
@@ -539,6 +542,7 @@ fun SettingsSoftwareUpdateCard(
                                 onUpdateNow = onDownloadOrRetry,
                                 onInstallUpdate = onInstallUpdate,
                                 onGrantInstallPermission = onGrantInstallPermission,
+                                onOpenDownloadInBrowser = onOpenDownloadInBrowser,
                                 testTag = "settings_update_action_btn"
                             )
                         }
@@ -600,8 +604,12 @@ fun SettingsSoftwareUpdateCard(
     }
 
     if (showRepoConfigDialog) {
-        var ownerInput by remember { mutableStateOf(state.repoConfig.owner) }
-        var repoInput by remember { mutableStateOf(state.repoConfig.repo) }
+        var ownerInput by remember(showRepoConfigDialog, state.repoConfig.owner) {
+            mutableStateOf(state.repoConfig.owner)
+        }
+        var repoInput by remember(showRepoConfigDialog, state.repoConfig.repo) {
+            mutableStateOf(state.repoConfig.repo)
+        }
         AlertDialog(
             onDismissRequest = { showRepoConfigDialog = false },
             containerColor = ext.elevatedSurface,
@@ -729,7 +737,7 @@ private fun UpdateDownloadAndInstallStatusBlock(
                 ) {
                     Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = ext.success, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "APK downloaded & SHA-256 verified (${formatApkFileSize(downloadState.fileSizeBytes)}). Ready to install.",
+                        text = "APK downloaded & SHA-256 verified (${formatApkFileSize(downloadState.fileSizeBytes)}). Ready to install. If Google Play Protect prompts, choose More details -> Install anyway.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -761,10 +769,16 @@ private fun UpdateDownloadAndInstallStatusBlock(
                 color = ext.warning
             )
         }
-        ApkInstallState.LaunchingInstaller,
+        ApkInstallState.LaunchingInstaller -> {
+            Text(
+                text = "Preparing Android package installer session...",
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.cyanAccent
+            )
+        }
         is ApkInstallState.AwaitingUserConsent -> {
             Text(
-                text = "Waiting for Android system package installer confirmation...",
+                text = "Waiting for Android system package installer confirmation. If Play Protect asks, tap More details -> Install anyway.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ext.cyanAccent
             )
@@ -785,13 +799,18 @@ private fun UpdateDownloadAndInstallStatusBlock(
             )
         }
         is ApkInstallState.Failed -> {
+            val guidance = if (installState.kind == com.example.update.model.InstallErrorKind.SIGNATURE_MISMATCH) {
+                "${installState.reason}\n\nFix: Uninstall any earlier debug/test build with a different signing certificate first, or download the official signed APK in your browser."
+            } else {
+                installState.reason
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = ext.danger.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.4f))
             ) {
                 Text(
-                    text = installState.reason,
+                    text = guidance,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(10.dp)
@@ -809,6 +828,7 @@ private fun UpdatePrimaryActionButton(
     onUpdateNow: () -> Unit,
     onInstallUpdate: () -> Unit,
     onGrantInstallPermission: () -> Unit,
+    onOpenDownloadInBrowser: (() -> Unit)? = null,
     testTag: String
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -828,6 +848,18 @@ private fun UpdatePrimaryActionButton(
             }
         }
         downloadState is ApkDownloadState.ReadyToInstall &&
+            installState is ApkInstallState.LaunchingInstaller -> {
+            OutlinedButton(
+                onClick = {},
+                enabled = false,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(testTag)
+            ) {
+                Text("Opening Installer...")
+            }
+        }
+        downloadState is ApkDownloadState.ReadyToInstall &&
             (installState is ApkInstallState.NeedsInstallPermission || !canRequestInstalls) -> {
             Button(
                 onClick = onGrantInstallPermission,
@@ -841,6 +873,41 @@ private fun UpdatePrimaryActionButton(
                 Text("Allow App Installs")
             }
         }
+        downloadState is ApkDownloadState.ReadyToInstall &&
+            installState is ApkInstallState.Failed -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onOpenDownloadInBrowser != null) {
+                    OutlinedButton(
+                        onClick = onOpenDownloadInBrowser,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("${testTag}_browser")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Browser APK")
+                    }
+                }
+                Button(
+                    onClick = onInstallUpdate,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = buttonContentColor),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(testTag)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Retry Install")
+                }
+            }
+        }
         downloadState is ApkDownloadState.ReadyToInstall -> {
             Button(
                 onClick = onInstallUpdate,
@@ -851,20 +918,47 @@ private fun UpdatePrimaryActionButton(
             ) {
                 Icon(Icons.Filled.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Install Update")
+                Text(
+                    if (installState is ApkInstallState.AwaitingUserConsent) {
+                        "Open Installer"
+                    } else {
+                        "Install Update"
+                    }
+                )
             }
         }
         downloadState is ApkDownloadState.Failed -> {
-            Button(
-                onClick = onUpdateNow,
-                colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = buttonContentColor),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag(testTag)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Retry Download")
+                if (onOpenDownloadInBrowser != null) {
+                    OutlinedButton(
+                        onClick = onOpenDownloadInBrowser,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("${testTag}_browser")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Browser APK")
+                    }
+                }
+                Button(
+                    onClick = onUpdateNow,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = buttonContentColor),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(testTag)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Retry Download")
+                }
             }
         }
         else -> {

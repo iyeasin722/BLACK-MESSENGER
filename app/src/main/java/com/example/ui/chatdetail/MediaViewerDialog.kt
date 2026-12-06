@@ -138,13 +138,16 @@ internal fun MediaViewerDialog(
                     FullScreenVideoPlayer(
                         videoFile = localFile,
                         isLooping = message.isAnimation,
+                        mimeType = message.attachmentMimeType ?: "video/mp4",
                         accent = ext.cyanAccent
                     )
                 }
                 else -> {
                     ZoomablePhotoCanvas(
                         photoFile = localFile,
-                        contentDescription = message.attachmentName ?: "Telegram photo"
+                        mimeType = message.attachmentMimeType ?: "image/*",
+                        contentDescription = message.attachmentName ?: "Telegram photo",
+                        accent = ext.cyanAccent
                     )
                 }
             }
@@ -272,16 +275,30 @@ internal fun MediaViewerDialog(
     }
 }
 
+private sealed interface PhotoDecodeState {
+    data object Loading : PhotoDecodeState
+    data class Loaded(val bitmap: ImageBitmap) : PhotoDecodeState
+    data object Failed : PhotoDecodeState
+}
+
 @Composable
 private fun ZoomablePhotoCanvas(
     photoFile: File,
-    contentDescription: String
+    mimeType: String,
+    contentDescription: String,
+    accent: Color
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = photoFile.absolutePath) {
+    val context = LocalContext.current
+    val decodeState by produceState<PhotoDecodeState>(
+        initialValue = PhotoDecodeState.Loading,
+        key1 = photoFile.absolutePath,
+        key2 = photoFile.length()
+    ) {
         value = withContext(Dispatchers.IO) {
-            runCatching {
-                BitmapFactory.decodeFile(photoFile.absolutePath)?.asImageBitmap()
+            val decoded = runCatching {
+                decodeSampledImageBitmap(photoFile, maxDimensionPx = 2048)
             }.getOrNull()
+            if (decoded != null) PhotoDecodeState.Loaded(decoded) else PhotoDecodeState.Failed
         }
     }
     var scale by remember(photoFile.absolutePath) { mutableFloatStateOf(1f) }
@@ -315,38 +332,84 @@ private fun ZoomablePhotoCanvas(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
+        when (val state = decodeState) {
+            PhotoDecodeState.Loading -> {
+                CircularProgressIndicator(color = Color.White)
+            }
+            is PhotoDecodeState.Loaded -> {
+                Image(
+                    bitmap = state.bitmap,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                )
+            }
+            PhotoDecodeState.Failed -> {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Unable to preview this image in-app.",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White
+                    )
+                    Button(
+                        onClick = { openLocalDocumentFile(context, photoFile, mimeType) },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("photo_open_external_btn")
+                    ) {
+                        Text("Open with External App")
                     }
-            )
-        } else {
-            CircularProgressIndicator(color = Color.White)
+                }
+            }
         }
     }
+}
+
+private fun decodeSampledImageBitmap(file: File, maxDimensionPx: Int): ImageBitmap? {
+    if (!file.exists() || file.length() <= 0L) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        return BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+    }
+    var sampleSize = 1
+    while (
+        (bounds.outWidth / sampleSize) > maxDimensionPx ||
+        (bounds.outHeight / sampleSize) > maxDimensionPx
+    ) {
+        sampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
 }
 
 @Composable
 private fun FullScreenVideoPlayer(
     videoFile: File,
     isLooping: Boolean,
+    mimeType: String,
     accent: Color
 ) {
+    val context = LocalContext.current
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(isLooping) }
     var durationMs by remember { mutableIntStateOf(0) }
     var positionMs by remember { mutableIntStateOf(0) }
+    var playbackError by remember(videoFile.absolutePath) { mutableStateOf(false) }
 
     LaunchedEffect(videoViewRef, isPlaying) {
         while (isActive) {
@@ -371,30 +434,59 @@ private fun FullScreenVideoPlayer(
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    videoViewRef = this
-                    setVideoURI(Uri.fromFile(videoFile))
-                    setOnPreparedListener { mp ->
-                        mediaPlayerRef = mp
-                        mp.isLooping = isLooping
-                        val vol = if (isMuted) 0f else 1f
-                        mp.setVolume(vol, vol)
-                        durationMs = duration.coerceAtLeast(0)
-                        start()
-                        isPlaying = true
-                    }
-                    setOnCompletionListener {
-                        if (!isLooping) {
+        if (playbackError) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "This video format could not be played in the built-in player.",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White
+                )
+                Button(
+                    onClick = { openLocalDocumentFile(context, videoFile, mimeType) },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("video_open_external_btn")
+                ) {
+                    Text("Open in External Player")
+                }
+            }
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        videoViewRef = this
+                        setVideoURI(Uri.fromFile(videoFile))
+                        setOnPreparedListener { mp ->
+                            playbackError = false
+                            mediaPlayerRef = mp
+                            mp.isLooping = isLooping
+                            val vol = if (isMuted) 0f else 1f
+                            mp.setVolume(vol, vol)
+                            durationMs = duration.coerceAtLeast(0)
+                            start()
+                            isPlaying = true
+                        }
+                        setOnCompletionListener {
+                            if (!isLooping) {
+                                isPlaying = false
+                                positionMs = durationMs
+                            }
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            playbackError = true
                             isPlaying = false
-                            positionMs = durationMs
+                            true
                         }
                     }
                 }
-            }
-        )
+            )
+        }
 
         // Bottom playback controls
         Surface(
