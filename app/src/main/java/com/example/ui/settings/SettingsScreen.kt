@@ -3,18 +3,22 @@ package com.example.ui.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,30 +27,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Architecture
-import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,11 +83,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -84,7 +107,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.designsystem.BannerTone
-import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
@@ -95,14 +117,7 @@ import com.example.ui.theme.LocalBlackExtendedColors
 import com.example.ui.update.AppUpdateViewModel
 import com.example.ui.update.SettingsSoftwareUpdateCard
 import com.example.update.model.AppUpdateUiState
-
-private enum class SettingsCategory(val label: String) {
-    ALL("All"),
-    UPDATES("Updates"),
-    APPEARANCE("Appearance"),
-    TELEGRAM("Telegram"),
-    STORAGE("Storage")
-}
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -114,6 +129,7 @@ fun SettingsScreen(
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onReplayOnboarding: () -> Unit,
+    onOpenCalls: () -> Unit = {},
     onAddAccount: () -> Unit = onOpenTelegramAuth,
     viewModel: SettingsViewModel = hiltViewModel(),
     updateViewModel: AppUpdateViewModel = hiltViewModel()
@@ -182,6 +198,7 @@ fun SettingsScreen(
         onOpenStorage = onOpenStorage,
         onOpenNotifications = onOpenNotifications,
         onOpenUploadManager = onOpenUploadManager,
+        onOpenCalls = onOpenCalls,
         onOpenArchitecture = onOpenArchitecture,
         onReplayOnboarding = { viewModel.replayOnboarding(onReplayOnboarding) },
         onAddAccount = onAddAccount,
@@ -213,6 +230,7 @@ fun SettingsContent(
     onOpenStorage: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenUploadManager: () -> Unit,
+    onOpenCalls: () -> Unit = {},
     onOpenArchitecture: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onAddAccount: () -> Unit = onOpenTelegramAuth,
@@ -220,406 +238,444 @@ fun SettingsContent(
     onRemoveAccount: (String) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
+    var showQrPassDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showChatThemeSelector by remember { mutableStateOf(false) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        searchQuery = ""
+    }
+
+    val canvasBackground = if (ext.isDark) ext.voidBackground else Color(0xFFF2F4F7)
+    val groupCardSurface = if (ext.isDark) ext.cardSurface else Color.White
+    val pillSurface = if (ext.isDark) ext.elevatedSurface else Color.White
+    val pillBorder = BorderStroke(0.8.dp, ext.cardBorder.copy(alpha = 0.7f))
+
+    val queryTrimmed = searchQuery.trim()
+    fun matches(vararg terms: String): Boolean =
+        queryTrimmed.isEmpty() || terms.any { it.contains(queryTrimmed, ignoreCase = true) }
+
+    val showAccountRow = matches("Account", "Number", "Username", "Bio", state.telegramDisplayName)
+    val showChatSettingsRow = matches("Chat Settings", "Wallpaper", "Night Mode", "Theme", "Dark", "Light")
+    val showPrivacyRow = matches("Privacy", "Security", "Last Seen", "Keystore", "Blocked")
+    val showNotificationsRow = matches("Notifications", "Sounds", "Calls", "Badges")
+    val showStorageRow = matches("Data", "Storage", "Media download", "Cache", state.storageUsageLabel)
+    val showFoldersRow = matches("Chat Folders", "Transfers", "Upload", "Queue")
+    val showDevicesRow = matches("Devices", "Connected devices", "Sessions")
+    val showCallsRow = matches("Calls", "Dialer", "Contacts", "Voice")
+    val showLanguageRow = matches("Language", "English", Locale.getDefault().displayLanguage)
+    val hasPrimaryRows = showAccountRow || showChatSettingsRow || showPrivacyRow ||
+        showNotificationsRow || showStorageRow || showFoldersRow ||
+        showDevicesRow || showCallsRow || showLanguageRow
+
+    val showClearCacheRow = matches("Clear App Temp Cache", "Storage", "Cache")
+    val showClearUploadsRow = matches("Clear Finished Transfer History", "Uploads", "Queue")
+    val showArchitectureRow = matches("Architecture", "Security Vault", "TDLib", "Info")
+    val showReplayTourRow = matches("Replay Onboarding", "Tour", "Welcome")
+    val showDisclosureRow = matches("Telegram", "Disclosure", "Client")
+    val showLogoutRow = matches("Log Out", "Sign Out", "Session")
+    val hasSystemRows = showClearCacheRow || showClearUploadsRow || showArchitectureRow ||
+        showReplayTourRow || showDisclosureRow || showLogoutRow
 
     Scaffold(
-        containerColor = ext.voidBackground,
+        containerColor = canvasBackground,
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                BlackMastheadBar(
-                    title = "Settings",
-                    subtitle = if (state.tdLibConnected) "online" else "Telegram Client",
-                    showBack = true,
-                    onBack = onBack,
-                    backTestTag = "settings_back_btn",
-                    actions = {
-                        IconButton(
-                            onClick = { showEditProfileDialog = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("settings_edit_profile_btn")
-                        ) {
-                            Icon(
-                                Icons.Filled.Edit,
-                                contentDescription = "Edit Profile",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                )
-
-                // Classic Telegram underlined filter tab strip
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(ext.topBarSurface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SettingsCategory.entries.forEach { cat ->
-                            val selected = selectedCategory == cat
-                            Column(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { selectedCategory = cat }
-                                    .padding(horizontal = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = cat.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) ext.cyanAccent else ext.subtleText,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(vertical = 10.dp)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(28.dp)
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                        .background(if (selected) ext.cyanAccent else Color.Transparent)
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+            SettingsFloatingTopBar(
+                displayName = state.telegramDisplayName,
+                isConnected = state.tdLibConnected,
+                isSearchActive = isSearchActive,
+                searchQuery = searchQuery,
+                pillSurface = pillSurface,
+                pillBorder = pillBorder,
+                onQrClick = { showQrPassDialog = true },
+                onBackClick = onBack,
+                onSearchToggle = { isSearchActive = true },
+                onSearchChange = { searchQuery = it },
+                onCloseSearch = {
+                    isSearchActive = false
+                    searchQuery = ""
+                },
+                menuExpanded = menuExpanded,
+                onOpenMenu = { menuExpanded = true },
+                onDismissMenu = { menuExpanded = false },
+                onEditProfile = {
+                    menuExpanded = false
+                    showEditProfileDialog = true
+                },
+                onCheckUpdates = {
+                    menuExpanded = false
+                    onCheckForUpdates()
+                },
+                onLogoutMenu = {
+                    menuExpanded = false
+                    showLogoutConfirmDialog = true
                 }
-            }
+            )
         }
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(ext.voidBackground),
+                .background(canvasBackground),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(bottom = 36.dp)
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Classic Telegram Settings Account Header
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(ext.topBarSurface)
-                            .clickable { onOpenTelegramAuth() }
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        BlackMonogramTile(
-                            name = state.telegramDisplayName,
-                            sizeDp = 56,
-                            photoPath = state.telegramPhotoPath
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = state.telegramDisplayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val sub = listOfNotNull(
-                                state.telegramPhoneMasked?.takeIf { it.isNotBlank() },
-                                state.telegramUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
-                            ).joinToString(" · ").ifBlank { state.tdLibSummary }
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.cyanAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    SettingsDividerBand()
-                }
-
                 if (state.statusMessage != null) {
                     item {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            IntegrationBanner(
-                                title = "Settings Updated",
-                                body = state.statusMessage,
-                                tone = BannerTone.SECURITY,
-                                onDismiss = onDismissBanner
-                            )
-                        }
+                        IntegrationBanner(
+                            title = "Settings Updated",
+                            body = state.statusMessage,
+                            tone = BannerTone.SECURITY,
+                            onDismiss = onDismissBanner
+                        )
                     }
                 }
 
-                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.UPDATES) {
+                // Profile & Multi-Account Identity Card
+                if (queryTrimmed.isEmpty() || matches("Account", "Switch", "Add", state.telegramDisplayName)) {
                     item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            TelegramSectionTitle(title = "Software Updates")
-                            Spacer(modifier = Modifier.height(8.dp))
-                            SettingsSoftwareUpdateCard(
-                                state = updateState,
-                                onCheckForUpdates = onCheckForUpdates,
-                                onDownloadOrRetry = onDownloadOrRetryUpdate,
-                                onInstallUpdate = onInstallUpdate,
-                                onGrantInstallPermission = onGrantInstallPermission,
-                                onOpenGitHubRepo = onOpenGitHubRepo,
-                                onUpdateRepoSlug = onUpdateRepoSlug,
-                                onOpenDownloadInBrowser = onOpenDownloadInBrowser
-                            )
-                        }
-                        SettingsDividerBand()
-                    }
-                }
-
-                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.APPEARANCE) {
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            TelegramSectionTitle(
-                                title = "Appearance & Account",
-                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
-                            )
-                            Column(
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                        SettingsGroupCard(surfaceColor = groupCardSurface) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenTelegramAuth() }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                BlackMonogramTile(
+                                    name = state.telegramDisplayName,
+                                    sizeDp = 54,
+                                    photoPath = state.telegramPhotoPath
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF7E57C2)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Palette,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                     Text(
-                                        text = "Visual Theme Mode",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
+                                        text = state.telegramDisplayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sub = listOfNotNull(
+                                        state.telegramPhoneMasked?.takeIf { it.isNotBlank() },
+                                        state.telegramUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                    ).joinToString(" · ").ifBlank { state.tdLibSummary }
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.cyanAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                IconButton(
+                                    onClick = { showEditProfileDialog = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_edit_profile_btn")
                                 ) {
-                                    ThemePreference.entries.forEach { pref ->
-                                        val selected = state.themePreference == pref
-                                        Surface(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("theme_chip_${pref.name.lowercase()}")
-                                                .clickable { onThemeSelected(pref) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) ext.cyanAccent.copy(alpha = 0.16f) else ext.elevatedSurface,
-                                            border = BorderStroke(1.dp, if (selected) ext.cyanAccent else ext.cardBorder)
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit Profile",
+                                        tint = ext.cyanAccent
+                                    )
+                                }
+                            }
+
+                            if (state.accounts.isNotEmpty() || state.tdLibConnected) {
+                                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                                TelegramMultiAccountSection(
+                                    accounts = state.accounts,
+                                    activeAccountId = state.activeAccountId,
+                                    onSwitchAccount = onSwitchAccount,
+                                    onRemoveAccount = onRemoveAccount,
+                                    onAddAccount = onAddAccount
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Main Telegram Grouped Settings Card (Matches Screenshot Style)
+                if (hasPrimaryRows) {
+                    item {
+                        SettingsGroupCard(surfaceColor = groupCardSurface) {
+                            if (showAccountRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Person,
+                                    title = "Account",
+                                    subtitle = buildString {
+                                        append("Number, Username, Bio")
+                                        state.telegramUsername?.takeIf { it.isNotBlank() }?.let {
+                                            append(" · @$it")
+                                        }
+                                    },
+                                    badgeColor = Color(0xFF1E88E5),
+                                    showDivider = showChatSettingsRow || showPrivacyRow || showNotificationsRow || showStorageRow || showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = { showEditProfileDialog = true }
+                                )
+                            }
+                            if (showChatSettingsRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.AutoMirrored.Outlined.Chat,
+                                    title = "Chat Settings",
+                                    subtitle = "Theme: ${state.themePreference.label}, Night Mode, Appearance",
+                                    badgeColor = Color(0xFFF59E0B),
+                                    showDivider = showChatThemeSelector || showPrivacyRow || showNotificationsRow || showStorageRow || showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = { showChatThemeSelector = !showChatThemeSelector }
+                                )
+                                AnimatedVisibility(visible = showChatThemeSelector || queryTrimmed.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier.padding(vertical = 10.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = pref.label,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (selected) ext.cyanAccent else ext.subtleText,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                )
+                                            ThemePreference.entries.forEach { pref ->
+                                                val selected = state.themePreference == pref
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("theme_chip_${pref.name.lowercase()}")
+                                                        .clickable { onThemeSelected(pref) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (selected) ext.cyanAccent.copy(alpha = 0.16f) else ext.elevatedSurface,
+                                                    border = BorderStroke(1.dp, if (selected) ext.cyanAccent else ext.cardBorder)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(vertical = 10.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = pref.label,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = if (selected) ext.cyanAccent else ext.subtleText,
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        )
+                                                    }
+                                                }
                                             }
+                                        }
+                                        if (showPrivacyRow || showNotificationsRow || showStorageRow || showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow) {
+                                            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                                         }
                                     }
                                 }
                             }
-
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 66.dp),
-                                thickness = 0.6.dp,
-                                color = ext.divider
-                            )
-
-                            SettingsLinkRow(
-                                icon = Icons.AutoMirrored.Outlined.Send,
-                                title = "Telegram Account (TDLib MTProto)",
-                                subtitle = state.tdLibSummary,
-                                badgeColor = ext.telegramAccent,
-                                showDivider = false,
-                                onClick = onOpenTelegramAuth
-                            )
-                        }
-                        SettingsDividerBand()
-                    }
-                }
-
-                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.TELEGRAM) {
-                    item {
-                        TelegramMultiAccountSection(
-                            accounts = state.accounts,
-                            activeAccountId = state.activeAccountId,
-                            onSwitchAccount = onSwitchAccount,
-                            onRemoveAccount = onRemoveAccount,
-                            onAddAccount = onAddAccount
-                        )
-                        SettingsDividerBand()
-                    }
-                }
-
-                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.TELEGRAM) {
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            TelegramSectionTitle(
-                                title = "Telegram Controls",
-                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.Security,
-                                title = "Privacy and Security",
-                                subtitle = if (state.isKeystoreReady) {
-                                    "Phone visibility, active sessions, blocked accounts & Keystore AES-256-GCM"
-                                } else {
-                                    "Telegram privacy rules, active sessions & blocked users"
-                                },
-                                badgeColor = Color(0xFF4CAF50),
-                                testTag = "settings_privacy_btn",
-                                onClick = onOpenPrivacySecurity
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.Notifications,
-                                title = "Notifications and Sounds",
-                                subtitle = "Private chats, groups, channels & local alert toggles",
-                                badgeColor = Color(0xFFEF5350),
-                                testTag = "settings_notifications_btn",
-                                onClick = onOpenNotifications
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.CloudUpload,
-                                title = "Transfer Queue & Upload Engine",
-                                subtitle = "Inspect TDLib MTProto media transfers & WorkManager queue",
-                                badgeColor = Color(0xFF26A69A),
-                                showDivider = false,
-                                onClick = onOpenUploadManager
-                            )
-                        }
-                        SettingsDividerBand()
-                    }
-                }
-
-                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.STORAGE) {
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            TelegramSectionTitle(
-                                title = "Data and Storage",
-                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.Storage,
-                                title = "TDLib Cache & Storage Usage",
-                                subtitle = state.storageUsageLabel,
-                                badgeColor = Color(0xFF29B6F6),
-                                testTag = "settings_storage_btn",
-                                onClick = onOpenStorage
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.DeleteSweep,
-                                title = "Clear App Temp Cache",
-                                subtitle = "Removes temporary staged media files",
-                                badgeColor = Color(0xFFFFA726),
-                                testTag = "settings_clear_cache_btn",
-                                onClick = onClearLocalCache
-                            )
-                            SettingsLinkRow(
-                                icon = Icons.Outlined.DeleteSweep,
-                                title = "Clear Finished Transfer History",
-                                subtitle = "Removes completed & cancelled queue records",
-                                badgeColor = Color(0xFF78909C),
-                                testTag = "settings_clear_uploads_btn",
-                                showDivider = false,
-                                onClick = onClearFinishedUploads
-                            )
-                        }
-                        SettingsDividerBand()
-                    }
-                }
-
-                item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        TelegramSectionTitle(
-                            title = "System Info & Session",
-                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
-                        )
-                        SettingsLinkRow(
-                            icon = Icons.Outlined.Architecture,
-                            title = "Architecture & Security Vault",
-                            subtitle = "Kotlin MVVM, TDLib 1.8.70 MTProto, Keystore AES-256-GCM",
-                            badgeColor = Color(0xFF5C6BC0),
-                            onClick = onOpenArchitecture
-                        )
-                        SettingsLinkRow(
-                            icon = Icons.Outlined.Replay,
-                            title = "Replay Onboarding Tour",
-                            subtitle = "View BLACK MESSENGER welcome & feature overview",
-                            badgeColor = Color(0xFF42A5F5),
-                            testTag = "settings_replay_onboarding_btn",
-                            onClick = onReplayOnboarding
-                        )
-                        SettingsLinkRow(
-                            icon = Icons.Outlined.Info,
-                            title = stringResource(R.string.telegram_disclosure_title),
-                            subtitle = stringResource(R.string.telegram_disclosure_body),
-                            badgeColor = Color(0xFF26C6DA),
-                            onClick = onOpenTelegramAuth
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("settings_logout_btn")
-                                .clickable { showLogoutConfirmDialog = true }
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ext.danger.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = "Log out",
-                                    tint = ext.danger,
-                                    modifier = Modifier.size(18.dp)
+                            if (showPrivacyRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Key,
+                                    title = "Privacy & Security",
+                                    subtitle = if (state.isKeystoreReady) {
+                                        "Last Seen, Blocked Users, Keystore AES-256-GCM"
+                                    } else {
+                                        "Last Seen, Privacy Rules, Blocked Users"
+                                    },
+                                    badgeColor = Color(0xFF4CAF50),
+                                    testTag = "settings_privacy_btn",
+                                    showDivider = showNotificationsRow || showStorageRow || showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = onOpenPrivacySecurity
                                 )
                             }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = "Log Out of Telegram Session",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = ext.danger,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (showNotificationsRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                                    title = "Notifications",
+                                    subtitle = "Sounds, Calls, Badges",
+                                    badgeColor = Color(0xFFEF5350),
+                                    testTag = "settings_notifications_btn",
+                                    showDivider = showStorageRow || showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = onOpenNotifications
+                                )
+                            }
+                            if (showStorageRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.PieChart,
+                                    title = "Data and Storage",
+                                    subtitle = state.storageUsageLabel,
+                                    badgeColor = Color(0xFF3F51B5),
+                                    testTag = "settings_storage_btn",
+                                    showDivider = showFoldersRow || showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = onOpenStorage
+                                )
+                            }
+                            if (showFoldersRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Folder,
+                                    title = "Transfer Queue & Media",
+                                    subtitle = "TDLib MTProto uploads, downloads & WorkManager",
+                                    badgeColor = Color(0xFF039BE5),
+                                    showDivider = showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = onOpenUploadManager
+                                )
+                            }
+                            if (showDevicesRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Laptop,
+                                    title = "Devices",
+                                    subtitle = "Manage connected Telegram sessions",
+                                    badgeColor = Color(0xFF00ACC1),
+                                    showDivider = showCallsRow || showLanguageRow,
+                                    onClick = onOpenPrivacySecurity
+                                )
+                            }
+                            if (showCallsRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Call,
+                                    title = "Calls & Dialer",
+                                    subtitle = "Phone dialer, Telegram links & voice shortcuts",
+                                    badgeColor = Color(0xFFFB8C00),
+                                    showDivider = showLanguageRow,
+                                    onClick = onOpenCalls
+                                )
+                            }
+                            if (showLanguageRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Language,
+                                    title = "Language",
+                                    subtitle = Locale.getDefault().displayLanguage.ifBlank { "English" },
+                                    badgeColor = Color(0xFF8E24AA),
+                                    showDivider = false,
+                                    onClick = { showLanguageDialog = true }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Software Updates Card
+                if (queryTrimmed.isEmpty() || matches("Update", "APK", "GitHub", "Release", "Version")) {
+                    item {
+                        SettingsGroupCard(surfaceColor = groupCardSurface) {
+                            Box(modifier = Modifier.padding(14.dp)) {
+                                SettingsSoftwareUpdateCard(
+                                    state = updateState,
+                                    onCheckForUpdates = onCheckForUpdates,
+                                    onDownloadOrRetry = onDownloadOrRetryUpdate,
+                                    onInstallUpdate = onInstallUpdate,
+                                    onGrantInstallPermission = onGrantInstallPermission,
+                                    onOpenGitHubRepo = onOpenGitHubRepo,
+                                    onUpdateRepoSlug = onUpdateRepoSlug,
+                                    onOpenDownloadInBrowser = onOpenDownloadInBrowser
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // System & Cache Maintenance Grouped Card
+                if (hasSystemRows) {
+                    item {
+                        SettingsGroupCard(surfaceColor = groupCardSurface) {
+                            if (showClearCacheRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.DeleteSweep,
+                                    title = "Clear App Temp Cache",
+                                    subtitle = "Removes temporary staged media files",
+                                    badgeColor = Color(0xFFFFA726),
+                                    testTag = "settings_clear_cache_btn",
+                                    showDivider = showClearUploadsRow || showArchitectureRow || showReplayTourRow || showDisclosureRow || showLogoutRow,
+                                    onClick = onClearLocalCache
+                                )
+                            }
+                            if (showClearUploadsRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.DeleteSweep,
+                                    title = "Clear Finished Transfer History",
+                                    subtitle = "Removes completed & cancelled queue records",
+                                    badgeColor = Color(0xFF78909C),
+                                    testTag = "settings_clear_uploads_btn",
+                                    showDivider = showArchitectureRow || showReplayTourRow || showDisclosureRow || showLogoutRow,
+                                    onClick = onClearFinishedUploads
+                                )
+                            }
+                            if (showArchitectureRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Architecture,
+                                    title = "Architecture & Security Vault",
+                                    subtitle = "Kotlin MVVM, TDLib 1.8.70 MTProto, Keystore AES-256-GCM",
+                                    badgeColor = Color(0xFF5C6BC0),
+                                    showDivider = showReplayTourRow || showDisclosureRow || showLogoutRow,
+                                    onClick = onOpenArchitecture
+                                )
+                            }
+                            if (showReplayTourRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Replay,
+                                    title = "Replay Onboarding Tour",
+                                    subtitle = "View BLACK MESSENGER welcome & feature overview",
+                                    badgeColor = Color(0xFF42A5F5),
+                                    testTag = "settings_replay_onboarding_btn",
+                                    showDivider = showDisclosureRow || showLogoutRow,
+                                    onClick = onReplayOnboarding
+                                )
+                            }
+                            if (showDisclosureRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.Info,
+                                    title = stringResource(R.string.telegram_disclosure_title),
+                                    subtitle = stringResource(R.string.telegram_disclosure_body),
+                                    badgeColor = Color(0xFF26C6DA),
+                                    showDivider = showLogoutRow,
+                                    onClick = onOpenTelegramAuth
+                                )
+                            }
+                            if (showLogoutRow) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_logout_btn")
+                                        .clickable { showLogoutConfirmDialog = true }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(ext.danger.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                                            contentDescription = "Log out",
+                                            tint = ext.danger,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = "Log Out of Telegram Session",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = ext.danger,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -628,7 +684,7 @@ fun SettingsContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 18.dp, bottom = 12.dp),
+                            .padding(top = 6.dp, bottom = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -645,6 +701,47 @@ fun SettingsContent(
                 }
             }
         }
+    }
+
+    if (showQrPassDialog) {
+        TelegramQrPassDialog(
+            state = state,
+            onDismiss = { showQrPassDialog = false }
+        )
+    }
+
+    if (showLanguageDialog) {
+        val currentLocale = Locale.getDefault().displayLanguage.ifBlank { "English" }
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("App Language") },
+            text = {
+                Text(
+                    "BLACK MESSENGER currently uses your system language ($currentLocale). " +
+                        "You can change the per-app language in Android System Settings on supported devices."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLanguageDialog = false
+                        openAppLocaleSettings(context)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.cyanAccent,
+                        contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
+                    )
+                ) {
+                    Text("System Language")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLanguageDialog = false }) {
+                    Text("Close", color = ext.subtleText)
+                }
+            }
+        )
     }
 
     if (showEditProfileDialog) {
@@ -745,49 +842,449 @@ fun SettingsContent(
     }
 }
 
-private fun launchSettingsUnknownSources(
-    context: Context,
-    launcher: ActivityResultLauncher<Intent>,
-    primaryIntent: Intent
+@Composable
+private fun SettingsFloatingTopBar(
+    displayName: String,
+    isConnected: Boolean,
+    isSearchActive: Boolean,
+    searchQuery: String,
+    pillSurface: Color,
+    pillBorder: BorderStroke,
+    onQrClick: () -> Unit,
+    onBackClick: () -> Unit,
+    onSearchToggle: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    menuExpanded: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onEditProfile: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onLogoutMenu: () -> Unit
 ) {
-    val appDetailsIntent = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.parse("package:${context.packageName}")
-    )
-    val securityIntent = Intent(Settings.ACTION_SECURITY_SETTINGS)
-    val launched = runCatching { launcher.launch(primaryIntent); true }.getOrDefault(false) ||
-        runCatching { launcher.launch(appDetailsIntent); true }.getOrDefault(false) ||
-        runCatching { launcher.launch(securityIntent); true }.getOrDefault(false)
-    if (!launched) {
-        Toast.makeText(
-            context,
-            "Open Settings -> Apps -> BLACK MESSENGER -> Install unknown apps to allow updates.",
-            Toast.LENGTH_LONG
-        ).show()
-    }
-}
+    val ext = LocalBlackExtendedColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (isSearchActive) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = CircleShape,
+                color = pillSurface,
+                border = pillBorder,
+                shadowElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onCloseSearch,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Close search",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        cursorBrush = SolidColor(ext.cyanAccent),
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = MaterialTheme.typography.bodyLarge.fontSize
+                        ),
+                        decorationBox = { innerTextField ->
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search settings...",
+                                    color = ext.subtleText,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            innerTextField()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_search_input")
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = ext.subtleText
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = pillSurface,
+                border = pillBorder,
+                shadowElevation = 4.dp
+            ) {
+                IconButton(
+                    onClick = onQrClick,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .testTag("settings_qr_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode2,
+                        contentDescription = "Profile QR Code",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
 
-private fun openBrowserUrl(context: Context, url: String) {
-    val opened = runCatching {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        true
-    }.getOrDefault(false)
-    if (!opened) {
-        Toast.makeText(context, "No browser app found to open $url", Toast.LENGTH_SHORT).show()
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (isConnected) displayName else "Telegram Client",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = pillSurface,
+                border = pillBorder,
+                shadowElevation = 4.dp
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onSearchToggle,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .testTag("settings_search_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search settings",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = onOpenMenu,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .testTag("settings_more_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More options",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = onDismissMenu
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Edit Profile") },
+                                onClick = onEditProfile
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Check for Updates") },
+                                onClick = onCheckUpdates
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Back") },
+                                modifier = Modifier.testTag("settings_back_btn"),
+                                onClick = {
+                                    onDismissMenu()
+                                    onBackClick()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Log Out", color = ext.danger) },
+                                onClick = onLogoutMenu
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SettingsDividerBand() {
+private fun SettingsGroupCard(
+    surfaceColor: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
     val ext = LocalBlackExtendedColors.current
-    Box(
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = surfaceColor,
+        border = if (ext.isDark) BorderStroke(0.8.dp, ext.cardBorder) else null,
+        shadowElevation = if (ext.isDark) 0.dp else 1.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SettingsCircleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badgeColor: Color,
+    testTag: String? = null,
+    showDivider: Boolean = true,
+    onClick: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(10.dp)
-            .background(if (ext.isDark) Color(0xFF070A0F) else ext.elevatedSurface)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .minimumInteractiveComponentSize()
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.subtleText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 66.dp),
+                thickness = 0.6.dp,
+                color = ext.divider
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelegramQrPassDialog(
+    state: SettingsUiState,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val handle = state.telegramUsername?.takeIf { it.isNotBlank() }
+    val shareLink = if (handle != null) {
+        "https://t.me/$handle"
+    } else {
+        "https://iyeasin722.github.io/BLACK-MESSENGER/"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ext.elevatedSurface,
+        title = { Text("Telegram Profile Card") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BlackMonogramTile(
+                    name = state.telegramDisplayName,
+                    sizeDp = 64,
+                    photoPath = state.telegramPhotoPath
+                )
+                Text(
+                    text = state.telegramDisplayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = handle?.let { "@$it" } ?: (state.telegramPhoneMasked ?: "BLACK MESSENGER"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ext.cyanAccent,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.size(164.dp)
+                ) {
+                    DeterministicProfileMatrix(
+                        seedText = shareLink,
+                        accent = ext.cyanAccent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp)
+                    )
+                }
+                Text(
+                    text = shareLink,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(shareLink))
+                            Toast.makeText(context, "Copied $shareLink", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy")
+                    }
+                    Button(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "Connect with ${state.telegramDisplayName}: $shareLink")
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Share Telegram Profile"))
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ext.cyanAccent,
+                            contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Share")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = ext.cyanAccent)
+            }
+        }
     )
+}
+
+@Composable
+private fun DeterministicProfileMatrix(
+    seedText: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val grid = 13
+        val cell = size.minDimension / grid
+        val ink = Color(0xFF111827)
+
+        fun drawFinder(col: Int, row: Int) {
+            val left = col * cell
+            val top = row * cell
+            drawRoundRect(
+                color = ink,
+                topLeft = Offset(left, top),
+                size = Size(cell * 4, cell * 4),
+                cornerRadius = CornerRadius(cell * 0.7f, cell * 0.7f)
+            )
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(left + cell * 0.7f, top + cell * 0.7f),
+                size = Size(cell * 2.6f, cell * 2.6f),
+                cornerRadius = CornerRadius(cell * 0.4f, cell * 0.4f)
+            )
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(left + cell * 1.3f, top + cell * 1.3f),
+                size = Size(cell * 1.4f, cell * 1.4f),
+                cornerRadius = CornerRadius(cell * 0.3f, cell * 0.3f)
+            )
+        }
+
+        drawFinder(0, 0)
+        drawFinder(grid - 4, 0)
+        drawFinder(0, grid - 4)
+
+        var hash = seedText.hashCode()
+        for (r in 0 until grid) {
+            for (c in 0 until grid) {
+                val inTopLeft = r < 5 && c < 5
+                val inTopRight = r < 5 && c >= grid - 5
+                val inBottomLeft = r >= grid - 5 && c < 5
+                if (inTopLeft || inTopRight || inBottomLeft) continue
+                hash = hash * 1664525 + 1013904223 + r * 31 + c * 17
+                if ((hash and 1) == 0) {
+                    drawRoundRect(
+                        color = ink,
+                        topLeft = Offset(c * cell + cell * 0.12f, r * cell + cell * 0.12f),
+                        size = Size(cell * 0.76f, cell * 0.76f),
+                        cornerRadius = CornerRadius(cell * 0.25f, cell * 0.25f)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -800,9 +1297,12 @@ private fun TelegramMultiAccountSection(
 ) {
     val ext = LocalBlackExtendedColors.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        TelegramSectionTitle(
-            title = "Telegram Accounts (${accounts.size})",
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
+        Text(
+            text = "Telegram Accounts (${accounts.size})",
+            style = MaterialTheme.typography.titleSmall,
+            color = ext.cyanAccent,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
         )
         accounts.forEach { account ->
             val isActive = account.accountId == activeAccountId
@@ -811,13 +1311,13 @@ private fun TelegramMultiAccountSection(
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
                     .clickable(enabled = !isActive) { onSwitchAccount(account.accountId) }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 BlackMonogramTile(
                     name = account.displayName,
-                    sizeDp = 42,
+                    sizeDp = 40,
                     photoPath = account.profilePhotoPath
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -860,7 +1360,7 @@ private fun TelegramMultiAccountSection(
                 }
             }
             HorizontalDivider(
-                modifier = Modifier.padding(start = 72.dp),
+                modifier = Modifier.padding(start = 68.dp),
                 thickness = 0.6.dp,
                 color = ext.divider
             )
@@ -868,11 +1368,11 @@ private fun TelegramMultiAccountSection(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             OutlinedButton(
                 onClick = onAddAccount,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, ext.cyanAccent),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -887,99 +1387,76 @@ private fun TelegramMultiAccountSection(
     }
 }
 
-@Composable
-private fun TelegramSectionTitle(
-    title: String,
-    modifier: Modifier = Modifier
+private fun launchSettingsUnknownSources(
+    context: Context,
+    launcher: ActivityResultLauncher<Intent>,
+    primaryIntent: Intent
 ) {
-    val ext = LocalBlackExtendedColors.current
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        color = ext.cyanAccent,
-        fontWeight = FontWeight.Bold,
-        modifier = modifier
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
     )
+    val securityIntent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+    val launched = runCatching { launcher.launch(primaryIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(appDetailsIntent); true }.getOrDefault(false) ||
+        runCatching { launcher.launch(securityIntent); true }.getOrDefault(false)
+    if (!launched) {
+        Toast.makeText(
+            context,
+            "Open Settings -> Apps -> BLACK MESSENGER -> Install unknown apps to allow updates.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
 }
 
-@Composable
-private fun SettingsLinkRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    badgeColor: Color,
-    testTag: String? = null,
-    showDivider: Boolean = true,
-    onClick: () -> Unit
-) {
-    val ext = LocalBlackExtendedColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .minimumInteractiveComponentSize()
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(badgeColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
+private fun openAppLocaleSettings(context: Context) {
+    val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching {
+            val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.subtleText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (showDivider) {
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 66.dp),
-                thickness = 0.6.dp,
-                color = ext.divider
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    } else {
+        false
+    }
+    if (!opened) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
+        }.onFailure {
+            Toast.makeText(context, "Change language in Android System Settings.", Toast.LENGTH_SHORT).show()
         }
+    }
+}
+
+private fun openBrowserUrl(context: Context, url: String) {
+    val opened = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    }.getOrDefault(false)
+    if (!opened) {
+        Toast.makeText(context, "No browser app found to open $url", Toast.LENGTH_SHORT).show()
     }
 }
 
 @Preview(showBackground = true)
 @Composable
-private fun SettingsDarkPreview() {
-    BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+private fun SettingsLightPreview() {
+    BlackMessengerTheme(themePreference = ThemePreference.LIGHT) {
         SettingsContent(
             state = SettingsUiState(
                 tdLibConnected = true,
-                telegramDisplayName = "Yeasin Ali",
-                telegramUsername = "yeasin_ali",
+                telegramDisplayName = "MD YEASIN ALI",
+                telegramUsername = "iyeasin7224",
+                telegramPhoneMasked = "+880••••18",
                 isKeystoreReady = true,
-                storageUsageLabel = "1.42 MB in local app storage"
+                storageUsageLabel = "98.68 MB in local app storage"
             ),
             onThemeSelected = {},
             onUpdateProfile = { _, _, _ -> },

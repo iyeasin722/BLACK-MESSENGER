@@ -96,6 +96,7 @@ import com.example.ui.theme.LocalBlackExtendedColors
 
 @Composable
 fun HomeScreen(
+    hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onOpenChats: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
@@ -113,6 +114,7 @@ fun HomeScreen(
 
     HomeContent(
         state = state,
+        hasFloatingBottomBar = hasFloatingBottomBar,
         onOpenDrawer = onOpenDrawer,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectFilter = viewModel::selectFilter,
@@ -142,6 +144,7 @@ fun HomeScreen(
 @Composable
 fun HomeContent(
     state: HomeUiState,
+    hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (ChatFeedFilter) -> Unit,
@@ -314,6 +317,7 @@ fun HomeContent(
                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
                 modifier = Modifier
                     .navigationBarsPadding()
+                    .padding(bottom = if (hasFloatingBottomBar) 76.dp else 0.dp)
                     .testTag("home_new_chat_fab")
             ) {
                 Icon(Icons.Filled.Edit, contentDescription = "New Message")
@@ -331,7 +335,7 @@ fun HomeContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(bottom = 96.dp)
+                contentPadding = PaddingValues(bottom = if (hasFloatingBottomBar) 128.dp else 96.dp)
             ) {
                 if (!tgReady) {
                     item {

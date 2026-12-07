@@ -9,7 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -135,6 +138,7 @@ private val TOP_LEVEL_DRAWER_ROUTES: List<KClass<*>> = listOf(
     HomeRoute::class,
     ChatsRoute::class,
     ContactsRoute::class,
+    SettingsRoute::class,
     ProfileRoute::class
 )
 
@@ -392,6 +396,7 @@ fun BlackMessengerNavHost(
                         }
                         composable<HomeRoute> {
                             HomeScreen(
+                                hasFloatingBottomBar = !isWideScreen,
                                 onOpenDrawer = { drawerScope.launch { drawerState.open() } },
                                 onOpenChats = { navigateTopLevel(ChatsRoute) },
                                 onOpenTelegramAuth = { navController.navigate(LoginRoute) },
@@ -465,6 +470,7 @@ fun BlackMessengerNavHost(
                                         popUpTo<HomeRoute> { inclusive = true }
                                     }
                                 },
+                                onOpenCalls = { navController.navigate(CallsRoute) },
                                 onAddAccount = {
                                     drawerViewModel.startAddAccount {
                                         navController.navigate(LoginRoute) { launchSingleTop = true }
@@ -527,6 +533,40 @@ fun BlackMessengerNavHost(
                 }
             }
 
+            val isSecretContactsScreen = isSelected(ContactsRoute::class) &&
+                runCatching { backStackEntry?.toRoute<ContactsRoute>()?.secretChatMode == true }.getOrDefault(false)
+            val showFloatingBottomBar = !isWideScreen &&
+                !isSecretContactsScreen &&
+                (isSelected(HomeRoute::class) ||
+                    isSelected(ContactsRoute::class) ||
+                    isSelected(SettingsRoute::class) ||
+                    isSelected(ProfileRoute::class))
+
+            if (showFloatingBottomBar) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TelegramFloatingBottomNavBar(
+                        isChatsSelected = isSelected(HomeRoute::class),
+                        isContactsSelected = isSelected(ContactsRoute::class),
+                        isSettingsSelected = isSelected(SettingsRoute::class),
+                        isProfileSelected = isSelected(ProfileRoute::class),
+                        unreadCount = drawerTelemetry.totalUnreadCount,
+                        displayName = drawerTelemetry.displayName,
+                        profilePhotoPath = drawerTelemetry.profilePhotoPath,
+                        onSelectChats = { navigateTopLevel(HomeRoute) },
+                        onSelectContacts = { navigateTopLevel(ContactsRoute()) },
+                        onSelectSettings = { navigateTopLevel(SettingsRoute) },
+                        onSelectProfile = { navigateTopLevel(ProfileRoute) }
+                    )
+                }
+            }
+
             val activeUpdate = updateUiState.activeUpdate
             if (isPastIntroScreens && !isOnSettingsScreen && activeUpdate != null) {
                 if (updateUiState.shouldShowStartupPrompt && !sessionSnoozedUpdateDialog) {
@@ -569,6 +609,179 @@ fun BlackMessengerNavHost(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TelegramFloatingBottomNavBar(
+    isChatsSelected: Boolean,
+    isContactsSelected: Boolean,
+    isSettingsSelected: Boolean,
+    isProfileSelected: Boolean,
+    unreadCount: Int,
+    displayName: String,
+    profilePhotoPath: String?,
+    onSelectChats: () -> Unit,
+    onSelectContacts: () -> Unit,
+    onSelectSettings: () -> Unit,
+    onSelectProfile: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val pillContainer = if (ext.isDark) ext.cardSurface.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.96f)
+    val activeAccent = if (ext.isDark) ext.cyanAccent else Color(0xFF16A34A)
+    val activePillBg = activeAccent.copy(alpha = if (ext.isDark) 0.16f else 0.12f)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 460.dp)
+            .testTag("floating_bottom_nav_bar"),
+        shape = RoundedCornerShape(50),
+        color = pillContainer,
+        border = BorderStroke(0.9.dp, ext.cardBorder.copy(alpha = 0.75f)),
+        shadowElevation = 10.dp,
+        tonalElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingBottomNavItem(
+                label = "Chats",
+                selected = isChatsSelected,
+                activeAccent = activeAccent,
+                activePillBg = activePillBg,
+                testTag = "bottom_nav_chats",
+                onClick = onSelectChats,
+                modifier = Modifier.weight(1f),
+                iconContent = {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = if (isChatsSelected) Icons.Filled.Forum else Icons.Outlined.Forum,
+                            contentDescription = "Chats",
+                            tint = if (isChatsSelected) activeAccent else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (unreadCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = activeAccent,
+                                modifier = Modifier.padding(start = 12.dp)
+                            ) {
+                                Text(
+                                    text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+            FloatingBottomNavItem(
+                label = "Contacts",
+                selected = isContactsSelected,
+                activeAccent = activeAccent,
+                activePillBg = activePillBg,
+                testTag = "bottom_nav_contacts",
+                onClick = onSelectContacts,
+                modifier = Modifier.weight(1f),
+                iconContent = {
+                    Icon(
+                        imageVector = if (isContactsSelected) Icons.Filled.AccountCircle else Icons.Outlined.AccountCircle,
+                        contentDescription = "Contacts",
+                        tint = if (isContactsSelected) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            )
+            FloatingBottomNavItem(
+                label = "Settings",
+                selected = isSettingsSelected,
+                activeAccent = activeAccent,
+                activePillBg = activePillBg,
+                testTag = "bottom_nav_settings",
+                onClick = onSelectSettings,
+                modifier = Modifier.weight(1f),
+                iconContent = {
+                    Icon(
+                        imageVector = if (isSettingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
+                        contentDescription = "Settings",
+                        tint = if (isSettingsSelected) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            )
+            FloatingBottomNavItem(
+                label = "Profile",
+                selected = isProfileSelected,
+                activeAccent = activeAccent,
+                activePillBg = activePillBg,
+                testTag = "bottom_nav_profile",
+                onClick = onSelectProfile,
+                modifier = Modifier.weight(1f),
+                iconContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (isProfileSelected) {
+                                    Modifier.border(1.5.dp, activeAccent, CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BlackMonogramTile(
+                            name = displayName,
+                            sizeDp = 24,
+                            photoPath = profilePhotoPath
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomNavItem(
+    label: String,
+    selected: Boolean,
+    activeAccent: Color,
+    activePillBg: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconContent: @Composable () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) activePillBg else Color.Transparent)
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+            .clickable { onClick() }
+            .padding(vertical = 6.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        iconContent()
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = if (selected) activeAccent else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

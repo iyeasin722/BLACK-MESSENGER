@@ -606,7 +606,7 @@ fun ContactsContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(bottom = 84.dp)
+                contentPadding = PaddingValues(bottom = 112.dp)
             ) {
                 if (secretChatMode) {
                     item {

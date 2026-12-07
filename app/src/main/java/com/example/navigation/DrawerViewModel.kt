@@ -7,6 +7,7 @@ import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TelegramAccountSummary
@@ -30,6 +31,7 @@ data class DrawerUiState(
     val isTelegramReady: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val activeUploads: Int = 0,
+    val totalUnreadCount: Int = 0,
     val accounts: List<TelegramAccountSummary> = emptyList(),
     val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
 )
@@ -48,7 +50,8 @@ class DrawerViewModel @Inject constructor(
         telegramRepository.connectionState,
         uploadEngine.uploadsFlow,
         telegramRepository.accounts,
-        telegramRepository.activeAccountId
+        telegramRepository.activeAccountId,
+        telegramRepository.chats
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
@@ -59,6 +62,8 @@ class DrawerViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val accounts = values[5] as List<TelegramAccountSummary>
         val activeAccountId = values[6] as String
+        @Suppress("UNCHECKED_CAST")
+        val chats = values[7] as List<TdLibChat>
 
         val ready = tdAuth as? TdLibAuthState.Ready
         val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
@@ -69,6 +74,7 @@ class DrawerViewModel @Inject constructor(
             else -> "Tap to sign in to Telegram"
         }
         val status = if (ready != null) conn.label else "Sign in required"
+        val unreadCount = chats.filter { !it.isArchived }.sumOf { it.unreadCount }
 
         DrawerUiState(
             displayName = name,
@@ -80,6 +86,7 @@ class DrawerViewModel @Inject constructor(
             activeUploads = uploads.count {
                 it.state == UploadState.UPLOADING || it.state == UploadState.QUEUED
             },
+            totalUnreadCount = unreadCount,
             accounts = accounts,
             activeAccountId = activeAccountId
         )
