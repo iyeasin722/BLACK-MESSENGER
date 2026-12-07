@@ -1,7 +1,9 @@
 package com.example.ui.chatdetail
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -408,6 +411,35 @@ fun ChatDetailContent(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    if (chatMeta?.privateUserId != null &&
+                                        (!state.peerPhoneNumber.isNullOrBlank() || !state.peerUsername.isNullOrBlank())
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Call Contact") },
+                                            leadingIcon = { Icon(Icons.Outlined.Call, contentDescription = null, tint = accent) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                val digits = state.peerPhoneNumber?.filter { it.isDigit() }.orEmpty()
+                                                val username = state.peerUsername?.trim()?.removePrefix("@").orEmpty()
+                                                val intent = when {
+                                                    digits.isNotEmpty() -> Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
+                                                    username.isNotEmpty() -> Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=$username"))
+                                                    else -> null
+                                                }
+                                                if (intent != null) {
+                                                    runCatching {
+                                                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                    }.onFailure {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "No calling or Telegram app found to place call.",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                                     if (chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
                                         DropdownMenuItem(
                                             text = { Text("Group / Channel Info & Admins") },

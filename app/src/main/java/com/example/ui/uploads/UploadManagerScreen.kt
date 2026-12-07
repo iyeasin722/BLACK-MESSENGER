@@ -223,7 +223,7 @@ fun UploadManagerContent(
                                 HonestStatusChip(label = "MTPROTO", accentColor = ext.telegramAccent)
                             }
 
-                            if (state.availableChats.isNotEmpty()) {
+                            if (state.isTelegramReady || state.availableChats.isNotEmpty()) {
                                 Text(
                                     text = "Target Telegram Chat",
                                     style = MaterialTheme.typography.labelMedium,
@@ -238,13 +238,13 @@ fun UploadManagerContent(
                                     FilterChip(
                                         selected = state.selectedTargetChatId == null,
                                         onClick = { onSelectTargetChat(null) },
-                                        label = { Text("Cloud Pre-Upload") },
+                                        label = { Text("Saved Messages") },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = ext.cyanAccent.copy(alpha = 0.2f),
                                             selectedLabelColor = ext.cyanAccent
                                         )
                                     )
-                                    state.availableChats.take(10).forEach { chat ->
+                                    state.availableChats.forEach { chat ->
                                         FilterChip(
                                             selected = state.selectedTargetChatId == chat.id,
                                             onClick = { onSelectTargetChat(chat.id) },

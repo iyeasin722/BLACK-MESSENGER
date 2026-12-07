@@ -2,8 +2,11 @@ package com.example.ui.contacts
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.ContactsContract
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,11 +35,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -455,6 +460,7 @@ fun ContactsContent(
     onDismissBanner: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
     var selectedContact by remember { mutableStateOf<ContactProfile?>(null) }
     var showPermissionExplanationDialog by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -1058,6 +1064,81 @@ fun ContactsContent(
                             Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.success)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Secret Chat", color = ext.success)
+                        }
+                    }
+                }
+
+                val phoneDigits = contact.usernameOrPhone.filter { it.isDigit() }
+                val hasPhone = contact.usernameOrPhone.startsWith("+") || phoneDigits.length >= 6
+                val cleanUsername = contact.usernameOrPhone.takeIf { it.startsWith("@") }?.removePrefix("@")
+                if (hasPhone || cleanUsername != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (hasPhone) {
+                            OutlinedButton(
+                                onClick = {
+                                    val tel = if (contact.usernameOrPhone.startsWith("+")) {
+                                        contact.usernameOrPhone.filter { it.isDigit() || it == '+' }
+                                    } else {
+                                        "+$phoneDigits"
+                                    }
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$tel"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(context, "No dialer app available.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, ext.cyanAccent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("contact_sheet_phone_call_btn")
+                            ) {
+                                Icon(Icons.Outlined.Call, contentDescription = null, tint = ext.cyanAccent)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Phone Call", color = ext.cyanAccent)
+                            }
+                        }
+                        if (!contact.isDeviceContact && (cleanUsername != null || phoneDigits.isNotEmpty())) {
+                            OutlinedButton(
+                                onClick = {
+                                    val deepLink = if (cleanUsername != null) {
+                                        "tg://resolve?domain=$cleanUsername"
+                                    } else {
+                                        "tg://resolve?phone=$phoneDigits"
+                                    }
+                                    val opened = runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(deepLink))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!opened) {
+                                        Toast.makeText(
+                                            context,
+                                            "Install official Telegram app to place VoIP calls, or send Voice Notes in chat.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, ext.telegramAccent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("contact_sheet_tg_call_btn")
+                            ) {
+                                Icon(Icons.Filled.Call, contentDescription = null, tint = ext.telegramAccent)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Telegram Call", color = ext.telegramAccent)
+                            }
                         }
                     }
                 }

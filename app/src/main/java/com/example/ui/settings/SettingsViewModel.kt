@@ -11,6 +11,8 @@ import com.example.core.security.KeystoreCryptoManager
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibEnvironmentProvider
+import com.example.tdlib.TelegramAccountSummary
 import com.example.tdlib.TelegramRepository
 import com.example.tdlib.formatByteSize
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -39,7 +41,9 @@ data class SettingsUiState(
     val isKeystoreReady: Boolean = false,
     val storageUsageLabel: String = "Calculating...",
     val isUpdatingProfile: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val accounts: List<TelegramAccountSummary> = emptyList(),
+    val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
 )
 
 @HiltViewModel
@@ -62,7 +66,9 @@ class SettingsViewModel @Inject constructor(
         telegramRepository.connectionState,
         storageLabel,
         isUpdatingProfile,
-        statusMessage
+        statusMessage,
+        telegramRepository.accounts,
+        telegramRepository.activeAccountId
     ) { values ->
         val theme = values[0] as ThemePreference
         val localProfile = values[1] as UserProfilePrefs
@@ -71,6 +77,9 @@ class SettingsViewModel @Inject constructor(
         val storage = values[4] as String
         val updating = values[5] as Boolean
         val feedback = values[6] as String?
+        @Suppress("UNCHECKED_CAST")
+        val accounts = values[7] as List<TelegramAccountSummary>
+        val activeAccountId = values[8] as String
 
         val ready = tdState as? TdLibAuthState.Ready
         val tdSummary = when (tdState) {
@@ -94,7 +103,9 @@ class SettingsViewModel @Inject constructor(
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
             storageUsageLabel = storage,
             isUpdatingProfile = updating,
-            statusMessage = feedback
+            statusMessage = feedback,
+            accounts = accounts,
+            activeAccountId = activeAccountId
         )
     }.stateIn(
         scope = viewModelScope,
@@ -194,6 +205,20 @@ class SettingsViewModel @Inject constructor(
                 .onFailure { err ->
                     statusMessage.value = err.message ?: "Unable to log out right now."
                 }
+        }
+    }
+
+    fun switchAccount(accountId: String) {
+        viewModelScope.launch {
+            telegramRepository.switchAccount(accountId)
+            statusMessage.value = "Switched active Telegram account."
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        viewModelScope.launch {
+            telegramRepository.removeAccount(accountId)
+            statusMessage.value = "Removed Telegram account from this device."
         }
     }
 

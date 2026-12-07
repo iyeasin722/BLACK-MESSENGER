@@ -61,7 +61,9 @@ data class ChatDetailUiState(
     val tdLibConnectionState: TdLibConnectionState = TdLibConnectionState.UNKNOWN,
     val isTelegramReady: Boolean = false,
     val canLoadOlder: Boolean = false,
-    val isLoadingOlder: Boolean = false
+    val isLoadingOlder: Boolean = false,
+    val peerPhoneNumber: String? = null,
+    val peerUsername: String? = null
 )
 
 @HiltViewModel
@@ -155,6 +157,7 @@ class ChatDetailViewModel @Inject constructor(
                     else -> ChatDetailLoadState.Empty
                 }
                 val pinned = snap.messages.lastOrNull { it.isPinned }
+                val peerTarget = snap.chatMeta?.privateUserId?.let { telegramRepository.getPeerCallTarget(it) }
                 _uiState.value = current.copy(
                     title = snap.chatMeta?.title?.ifBlank { current.title } ?: current.title,
                     chatMeta = snap.chatMeta,
@@ -165,7 +168,9 @@ class ChatDetailViewModel @Inject constructor(
                     isTelegramReady = snap.authState is TdLibAuthState.Ready,
                     forwardTargetChats = snap.forwardTargets,
                     playbackState = snap.playback,
-                    canLoadOlder = snap.messages.isNotEmpty() && snap.authState is TdLibAuthState.Ready
+                    canLoadOlder = snap.messages.isNotEmpty() && snap.authState is TdLibAuthState.Ready,
+                    peerPhoneNumber = peerTarget?.phoneNumber?.takeIf { it.isNotBlank() },
+                    peerUsername = peerTarget?.username?.takeIf { it.isNotBlank() }
                 )
             }
         }

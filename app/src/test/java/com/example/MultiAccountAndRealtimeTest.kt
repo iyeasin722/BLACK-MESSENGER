@@ -215,4 +215,166 @@ class MultiAccountAndRealtimeTest {
 
         scope.cancel()
     }
+
+    @Test
+    fun `supports 4 plus unlimited accounts, deduplicates same userId re-login, and restarts pending phone login cleanly`() = runTest {
+        val drivers = (1..6).map { idx ->
+            val uid = if (idx <= 4) idx * 1000L + idx else 2002L
+            FakeTdLibSessionDriver().apply {
+                meUser = TdLibTestFactories.makeUser(
+                    id = uid,
+                    firstName = "User$idx",
+                    lastName = "Account",
+                    username = "user_$idx",
+                    phone = "880170000000$idx"
+                )
+            }
+        }
+        val queue = ArrayDeque(drivers + FakeTdLibSessionDriver())
+        val env = FakeTdLibEnvironmentProvider()
+        val keyProvider = FakeTdLibEncryptionKeyProvider()
+        val accountStore = InMemoryMultiAccountStore(keyProvider)
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = env,
+            driverFactory = FakeTdLibSessionDriverFactory { queue.removeFirst() },
+            encryptionKeyProvider = keyProvider,
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope,
+            accountStore = accountStore
+        )
+
+        // Login Account 1
+        repo.initializeClient()
+        drivers[0].emitAuthState(AuthorizationStateWaitTdlibParameters())
+        drivers[0].emitAuthState(AuthorizationStateReady())
+        assertEquals(1, repo.accounts.value.size)
+
+        // Add Accounts 2, 3, and 4 (exceeding any 2-account ceiling)
+        for (i in 1..3) {
+            assertTrue(repo.startAddAccount().isSuccess)
+            drivers[i].emitAuthState(AuthorizationStateWaitTdlibParameters())
+            drivers[i].emitAuthState(AuthorizationStateReady())
+            assertEquals(i + 1, repo.accounts.value.size)
+        }
+        assertEquals(4, repo.accounts.value.size)
+
+        // Start Account 5, enter WaitCode, then call restartPendingPhoneLogin() ("Wrong Number?")
+        assertTrue(repo.startAddAccount().isSuccess)
+        drivers[4].emitAuthState(AuthorizationStateWaitTdlibParameters())
+        drivers[4].emitAuthState(
+            dev.g000sha256.tdl.dto.AuthorizationStateWaitCode(
+                dev.g000sha256.tdl.dto.AuthenticationCodeInfo(
+                    "+8801700000099",
+                    dev.g000sha256.tdl.dto.AuthenticationCodeTypeSms(5),
+                    null,
+                    60
+                )
+            )
+        )
+        assertTrue(repo.authState.value is TdLibAuthState.WaitCode)
+
+        assertTrue(repo.restartPendingPhoneLogin().isSuccess)
+        drivers[5].emitAuthState(AuthorizationStateWaitTdlibParameters())
+        drivers[5].emitAuthState(AuthorizationStateWaitPhoneNumber())
+        assertEquals(TdLibAuthState.WaitPhoneNumber, repo.authState.value)
+        assertEquals(4, repo.accounts.value.size)
+
+        // Re-login with existing userId = 2002L deduplicates slot count cleanly
+        drivers[5].emitAuthState(AuthorizationStateReady())
+        assertEquals(4, repo.accounts.value.size)
+        assertEquals(1, repo.accounts.value.count { it.userId == 2002L })
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `async avatar UpdateFile downloads populate Ready profilePhotoPath, accounts, chats, and contacts without entering fileTransfers`() = runTest {
+        val meSmall = TdLibTestFactories.makeFile(id = 910, size = 4_000L, isDownloadingCompleted = false)
+        val peerSmall = TdLibTestFactories.makeFile(id = 911, size = 4_000L, isDownloadingCompleted = false)
+        val chatSmall = TdLibTestFactories.makeFile(id = 912, size = 4_000L, isDownloadingCompleted = false)
+
+        val driver = FakeTdLibSessionDriver().apply {
+            meUser = TdLibTestFactories.makeUser(
+                id = 1001L,
+                firstName = "Yeasin",
+                lastName = "Ali",
+                username = "yeasin_tg",
+                profilePhoto = TdLibTestFactories.makeProfilePhoto(1L, meSmall)
+            )
+            val peer = TdLibTestFactories.makeUser(
+                id = 2002L,
+                firstName = "Nadia",
+                lastName = "Karim",
+                username = "nadia_k",
+                profilePhoto = TdLibTestFactories.makeProfilePhoto(2L, peerSmall)
+            )
+            usersById[peer.id] = peer
+            contactsUserIds = longArrayOf(peer.id)
+            chatsById[7001L] = TdLibTestFactories.makeChat(
+                id = 7001L,
+                title = "Nadia Karim",
+                privateUserId = peer.id,
+                photo = TdLibTestFactories.makeChatPhoto(chatSmall)
+            )
+            downloadFileProvider = { fid ->
+                tdlSuccess(TdLibTestFactories.makeFile(id = fid, size = 4_000L, isDownloadingActive = true, isDownloadingCompleted = false))
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = FakeTdLibEnvironmentProvider(),
+            driverFactory = FakeTdLibSessionDriverFactory { driver },
+            encryptionKeyProvider = FakeTdLibEncryptionKeyProvider(),
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope
+        )
+
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+
+        val initialReady = repo.authState.value as TdLibAuthState.Ready
+        assertEquals(null, initialReady.profilePhotoPath)
+        assertTrue(driver.downloadedFileIds.containsAll(listOf(910, 911, 912)))
+        assertTrue(repo.fileTransfers.value.isEmpty())
+
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 910,
+                size = 4_000L,
+                localPath = "/tmp/me_avatar_910.jpg",
+                isDownloadingCompleted = true,
+                downloadedSize = 4_000L
+            )
+        )
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 911,
+                size = 4_000L,
+                localPath = "/tmp/peer_avatar_911.jpg",
+                isDownloadingCompleted = true,
+                downloadedSize = 4_000L
+            )
+        )
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 912,
+                size = 4_000L,
+                localPath = "/tmp/chat_avatar_912.jpg",
+                isDownloadingCompleted = true,
+                downloadedSize = 4_000L
+            )
+        )
+
+        val updatedReady = repo.authState.value as TdLibAuthState.Ready
+        assertEquals("/tmp/me_avatar_910.jpg", updatedReady.profilePhotoPath)
+        assertEquals("/tmp/me_avatar_910.jpg", repo.accounts.value.single().profilePhotoPath)
+        assertEquals("/tmp/peer_avatar_911.jpg", repo.contacts.value.single().photoPath)
+        assertEquals("/tmp/chat_avatar_912.jpg", repo.chats.value.single().photoPath)
+        assertTrue(repo.fileTransfers.value.isEmpty())
+
+        scope.cancel()
+    }
 }

@@ -31,6 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -48,6 +51,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -82,8 +86,10 @@ import com.example.R
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
+import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.model.ThemePreference
+import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import com.example.ui.update.AppUpdateViewModel
@@ -108,6 +114,7 @@ fun SettingsScreen(
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
     onReplayOnboarding: () -> Unit,
+    onAddAccount: () -> Unit = onOpenTelegramAuth,
     viewModel: SettingsViewModel = hiltViewModel(),
     updateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
@@ -176,7 +183,10 @@ fun SettingsScreen(
         onOpenNotifications = onOpenNotifications,
         onOpenUploadManager = onOpenUploadManager,
         onOpenArchitecture = onOpenArchitecture,
-        onReplayOnboarding = { viewModel.replayOnboarding(onReplayOnboarding) }
+        onReplayOnboarding = { viewModel.replayOnboarding(onReplayOnboarding) },
+        onAddAccount = onAddAccount,
+        onSwitchAccount = viewModel::switchAccount,
+        onRemoveAccount = viewModel::removeAccount
     )
 }
 
@@ -204,7 +214,10 @@ fun SettingsContent(
     onOpenNotifications: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
-    onReplayOnboarding: () -> Unit
+    onReplayOnboarding: () -> Unit,
+    onAddAccount: () -> Unit = onOpenTelegramAuth,
+    onSwitchAccount: (String) -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     var showEditProfileDialog by remember { mutableStateOf(false) }
@@ -455,6 +468,19 @@ fun SettingsContent(
                                 onClick = onOpenTelegramAuth
                             )
                         }
+                        SettingsDividerBand()
+                    }
+                }
+
+                if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.TELEGRAM) {
+                    item {
+                        TelegramMultiAccountSection(
+                            accounts = state.accounts,
+                            activeAccountId = state.activeAccountId,
+                            onSwitchAccount = onSwitchAccount,
+                            onRemoveAccount = onRemoveAccount,
+                            onAddAccount = onAddAccount
+                        )
                         SettingsDividerBand()
                     }
                 }
@@ -762,6 +788,103 @@ private fun SettingsDividerBand() {
             .height(10.dp)
             .background(if (ext.isDark) Color(0xFF070A0F) else ext.elevatedSurface)
     )
+}
+
+@Composable
+private fun TelegramMultiAccountSection(
+    accounts: List<TelegramAccountSummary>,
+    activeAccountId: String,
+    onSwitchAccount: (String) -> Unit,
+    onRemoveAccount: (String) -> Unit,
+    onAddAccount: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TelegramSectionTitle(
+            title = "Telegram Accounts (${accounts.size})",
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
+        )
+        accounts.forEach { account ->
+            val isActive = account.accountId == activeAccountId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable(enabled = !isActive) { onSwitchAccount(account.accountId) }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BlackMonogramTile(
+                    name = account.displayName,
+                    sizeDp = 42,
+                    photoPath = account.profilePhotoPath
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = account.displayName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subtitle = listOfNotNull(
+                        account.phoneMasked.takeIf { it.isNotBlank() },
+                        account.username?.let { "@$it" }
+                    ).joinToString(" · ").ifBlank { "Telegram TDLib session" }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isActive) ext.cyanAccent else ext.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isActive) {
+                    HonestStatusChip(label = "ACTIVE", accentColor = ext.success)
+                } else {
+                    TextButton(onClick = { onSwitchAccount(account.accountId) }) {
+                        Text("Switch", color = ext.cyanAccent)
+                    }
+                    IconButton(
+                        onClick = { onRemoveAccount(account.accountId) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Remove ${account.displayName}",
+                            tint = ext.subtleText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 72.dp),
+                thickness = 0.6.dp,
+                color = ext.divider
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+        ) {
+            OutlinedButton(
+                onClick = onAddAccount,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, ext.cyanAccent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("settings_add_account_btn")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Add Telegram Account", color = ext.cyanAccent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 @Composable

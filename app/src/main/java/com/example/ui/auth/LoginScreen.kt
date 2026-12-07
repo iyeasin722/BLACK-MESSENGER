@@ -39,7 +39,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
@@ -52,6 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +102,7 @@ import com.example.core.model.ThemePreference
 import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 
@@ -151,7 +156,7 @@ fun LoginScreen(
         onOtpChange = viewModel::updateOtp,
         onSubmitOtp = viewModel::submitOtp,
         onResendCode = viewModel::resendCode,
-        onEditPhoneNumber = viewModel::recheckEnvironment,
+        onEditPhoneNumber = viewModel::editPhoneNumber,
         onFirstNameChange = viewModel::updateFirstName,
         onLastNameChange = viewModel::updateLastName,
         onPickRegistrationPhoto = {
@@ -170,7 +175,11 @@ fun LoginScreen(
         onSubmitPasswordRecovery = viewModel::submitPasswordRecovery,
         onRetryInitialization = viewModel::recheckEnvironment,
         onContinueToChats = onLoginSuccess,
-        onRequestLogout = { showLogoutConfirm = true }
+        onRequestLogout = { showLogoutConfirm = true },
+        onAddAccount = viewModel::startAddAccount,
+        onSwitchAccount = viewModel::switchAccount,
+        onRemoveAccount = viewModel::removeAccount,
+        onCancelAddAccount = handleBack
     )
 
     if (showCountryPicker) {
@@ -239,7 +248,11 @@ fun LoginContent(
     onSubmitPasswordRecovery: () -> Unit = {},
     onRetryInitialization: () -> Unit = {},
     onContinueToChats: () -> Unit = {},
-    onRequestLogout: () -> Unit = {}
+    onRequestLogout: () -> Unit = {},
+    onAddAccount: () -> Unit = {},
+    onSwitchAccount: (String) -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {},
+    onCancelAddAccount: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val accent = ext.cyanAccent
@@ -309,6 +322,16 @@ fun LoginContent(
                         title = "Telegram Authentication",
                         body = state.feedbackMessage,
                         tone = BannerTone.WARNING
+                    )
+                }
+
+                if (state.authState !is TdLibAuthState.Ready && state.accounts.isNotEmpty()) {
+                    SavedAccountsQuickCard(
+                        accounts = state.accounts,
+                        activeAccountId = state.activeAccountId,
+                        accent = accent,
+                        onSwitchAccount = onSwitchAccount,
+                        onCancelAddAccount = onCancelAddAccount
                     )
                 }
 
@@ -431,9 +454,14 @@ fun LoginContent(
                         is TdLibAuthState.Ready -> {
                             AuthenticatedReadyStep(
                                 auth = auth,
+                                accounts = state.accounts,
+                                activeAccountId = state.activeAccountId,
                                 accent = accent,
                                 onAccent = onAccent,
                                 onContinueToChats = onContinueToChats,
+                                onAddAccount = onAddAccount,
+                                onSwitchAccount = onSwitchAccount,
+                                onRemoveAccount = onRemoveAccount,
                                 onRequestLogout = onRequestLogout
                             )
                         }
@@ -1137,11 +1165,101 @@ private fun TwoStepPasswordStep(
 }
 
 @Composable
+private fun SavedAccountsQuickCard(
+    accounts: List<TelegramAccountSummary>,
+    activeAccountId: String,
+    accent: Color,
+    onSwitchAccount: (String) -> Unit,
+    onCancelAddAccount: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ext.cardSurface,
+        border = BorderStroke(1.dp, ext.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SIGNED-IN ACCOUNTS (${accounts.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onCancelAddAccount) {
+                    Text("Return", color = accent)
+                }
+            }
+            accounts.forEach { account ->
+                val isCurrent = account.accountId == activeAccountId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .minimumInteractiveComponentSize()
+                        .clickable { onSwitchAccount(account.accountId) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BlackMonogramTile(
+                        name = account.displayName,
+                        sizeDp = 34,
+                        photoPath = account.profilePhotoPath
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = account.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val detail = listOfNotNull(
+                            account.phoneMasked.takeIf { it.isNotBlank() },
+                            account.username?.let { "@$it" }
+                        ).joinToString(" · ")
+                        if (detail.isNotBlank()) {
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.subtleText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isCurrent) "Adding" else "Switch",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthenticatedReadyStep(
     auth: TdLibAuthState.Ready,
+    accounts: List<TelegramAccountSummary>,
+    activeAccountId: String,
     accent: Color,
     onAccent: Color,
     onContinueToChats: () -> Unit,
+    onAddAccount: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onRemoveAccount: (String) -> Unit,
     onRequestLogout: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -1190,7 +1308,89 @@ private fun AuthenticatedReadyStep(
             accentColor = ext.success
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (accounts.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = ext.cardSurface,
+                border = BorderStroke(1.dp, ext.cardBorder)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "ACCOUNTS ON THIS DEVICE (${accounts.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    accounts.forEachIndexed { index, account ->
+                        val isActive = account.accountId == activeAccountId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clickable(enabled = !isActive) { onSwitchAccount(account.accountId) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            BlackMonogramTile(
+                                name = account.displayName,
+                                sizeDp = 38,
+                                photoPath = account.profilePhotoPath
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = account.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        account.phoneMasked.takeIf { it.isNotBlank() },
+                                        account.username?.let { "@$it" }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isActive) accent else ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Active account",
+                                    tint = ext.success,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                TextButton(onClick = { onSwitchAccount(account.accountId) }) {
+                                    Text("Switch", color = accent)
+                                }
+                                IconButton(
+                                    onClick = { onRemoveAccount(account.accountId) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove ${account.displayName}",
+                                        tint = ext.subtleText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (index < accounts.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
 
         Button(
             onClick = onContinueToChats,
@@ -1206,6 +1406,25 @@ private fun AuthenticatedReadyStep(
             )
         ) {
             Text("Continue to Chats", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onAddAccount,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("login_add_account_btn")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Add Another Account", color = accent, fontWeight = FontWeight.SemiBold)
         }
 
         OutlinedButton(

@@ -8,7 +8,9 @@ import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthError
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TdLibEnvironmentReport
+import com.example.tdlib.TelegramAccountSummary
 import com.example.tdlib.TelegramRepository
 import com.example.tdlib.parseTdLibAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -40,7 +42,9 @@ data class TelegramAuthUiState(
     val newRecoveryHintInput: String = "",
     val isSubmitting: Boolean = false,
     val feedbackMessage: String? = null,
-    val lastAuthError: TdLibAuthError? = null
+    val lastAuthError: TdLibAuthError? = null,
+    val accounts: List<TelegramAccountSummary> = emptyList(),
+    val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
 ) {
     val formattedPreviewE164: String
         get() = CountryCodeCatalog.validateAndFormatE164(selectedCountry, phoneInput)
@@ -88,8 +92,11 @@ class TelegramAuthViewModel @Inject constructor(
         newRecoveryHintInput,
         isSubmitting,
         feedback,
-        lastAuthError
+        lastAuthError,
+        telegramRepository.accounts,
+        telegramRepository.activeAccountId
     ) { values ->
+        @Suppress("UNCHECKED_CAST")
         TelegramAuthUiState(
             authState = values[0] as TdLibAuthState,
             connectionState = values[1] as TdLibConnectionState,
@@ -108,7 +115,9 @@ class TelegramAuthViewModel @Inject constructor(
             newRecoveryHintInput = values[14] as String,
             isSubmitting = values[15] as Boolean,
             feedbackMessage = values[16] as String?,
-            lastAuthError = values[17] as TdLibAuthError?
+            lastAuthError = values[17] as TdLibAuthError?,
+            accounts = values[18] as List<TelegramAccountSummary>,
+            activeAccountId = values[19] as String
         )
     }.stateIn(
         scope = viewModelScope,
@@ -188,6 +197,40 @@ class TelegramAuthViewModel @Inject constructor(
             feedback.value = null
             lastAuthError.value = null
             telegramRepository.initializeClient(forceRestart = true)
+        }
+    }
+
+    fun editPhoneNumber() {
+        viewModelScope.launch {
+            feedback.value = null
+            lastAuthError.value = null
+            otpInput.value = ""
+            telegramRepository.restartPendingPhoneLogin()
+        }
+    }
+
+    fun startAddAccount() {
+        viewModelScope.launch {
+            feedback.value = null
+            lastAuthError.value = null
+            otpInput.value = ""
+            passwordInput.value = ""
+            telegramRepository.startAddAccount()
+        }
+    }
+
+    fun switchAccount(accountId: String) {
+        viewModelScope.launch {
+            feedback.value = null
+            lastAuthError.value = null
+            telegramRepository.switchAccount(accountId)
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        viewModelScope.launch {
+            feedback.value = null
+            telegramRepository.removeAccount(accountId)
         }
     }
 

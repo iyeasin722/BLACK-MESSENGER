@@ -83,7 +83,7 @@ class UploadManagerViewModel @Inject constructor(
     }
 
     fun enqueueRealFile(uri: Uri) {
-        val target = selectedTargetChatId.value?.toString() ?: "tdlib_preliminary"
+        val target = selectedTargetChatId.value?.toString() ?: UploadEngine.TARGET_SAVED_MESSAGES
         uploadEngine.enqueueUriUpload(
             uri = uri,
             targetChatId = target,

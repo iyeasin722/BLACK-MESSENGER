@@ -443,4 +443,93 @@ class TelegramRepositoryTest {
         assertFalse(repo.chats.value.any { it.id == group.getOrThrow().id })
         scope.cancel()
     }
+
+    @Test
+    fun `chat upload tracks TDLib file ID migration, send failure cleanup, and revoke-delete cancellation`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val staging = FakeTelegramMediaStaging()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            staging,
+            scope
+        )
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+
+        // 1. Upload whose TDLib File.id migrates mid-flight (55 -> 56) before send succeeds
+        val staged1 = StagedTdLibMedia(
+            localPath = "/tmp/staged_migrate.pdf",
+            fileName = "migrate.pdf",
+            mimeType = "application/pdf",
+            sizeBytes = 10_000L,
+            kind = AttachmentKind.DOCUMENT,
+            tdFileType = FileTypeDocument(),
+            isTemporaryCopy = true
+        )
+        val initialFile = TdLibTestFactories.makeFile(id = 55, size = 10_000L, isUploadingActive = true, uploadedSize = 1_000L)
+        driver.nextSentMessageProvider = { cid, _, _ ->
+            tdlSuccess(TdLibTestFactories.makeDocumentMessage(990L, cid, driver.meUser.id, true, initialFile, "migrate.pdf", MessageSendingStatePending(0)))
+        }
+        assertTrue(repo.sendPreparedMedia(chatId = 5001L, sourceKey = "file:///tmp/staged_migrate.pdf", staged = staged1).isSuccess)
+
+        val migratedFile = TdLibTestFactories.makeFile(id = 56, size = 10_000L, isUploadingActive = true, uploadedSize = 4_000L)
+        driver.emitMessageContent(
+            chatId = 5001L,
+            messageId = 990L,
+            newContent = dev.g000sha256.tdl.dto.MessageDocument(
+                document = dev.g000sha256.tdl.dto.Document("migrate.pdf", "application/pdf", null, null, migratedFile),
+                caption = FormattedText("", emptyArray())
+            )
+        )
+        driver.emitFile(TdLibTestFactories.makeFile(id = 56, size = 10_000L, isUploadingActive = true, uploadedSize = 8_000L))
+        assertEquals(8_000L, repo.fileTransfers.value.first { it.fileId == 56 }.transferredBytes)
+        assertFalse(repo.fileTransfers.value.any { it.fileId == 55 })
+
+        val confirmedFile = TdLibTestFactories.makeFile(id = 56, size = 10_000L, isUploadingActive = false, isUploadingCompleted = true, uploadedSize = 10_000L)
+        driver.emitSendSucceeded(
+            oldMessageId = 990L,
+            message = TdLibTestFactories.makeDocumentMessage(991L, 5001L, driver.meUser.id, true, confirmedFile, "migrate.pdf", sendingState = null)
+        )
+        val completed = repo.fileTransfers.value.first { it.fileId == 56 }
+        assertTrue(completed.isCompleted)
+        assertFalse(completed.isActive)
+        assertTrue(staging.cleanedPaths.contains("/tmp/staged_migrate.pdf"))
+
+        // 2. Upload failure via UpdateMessageSendFailed marks transfer failed and cleans staged file
+        val staged2 = staged1.copy(localPath = "/tmp/staged_fail.pdf", fileName = "fail.pdf")
+        val failFile = TdLibTestFactories.makeFile(id = 60, size = 10_000L, isUploadingActive = true, uploadedSize = 2_000L)
+        driver.nextSentMessageProvider = { cid, _, _ ->
+            tdlSuccess(TdLibTestFactories.makeDocumentMessage(995L, cid, driver.meUser.id, true, failFile, "fail.pdf", MessageSendingStatePending(0)))
+        }
+        assertTrue(repo.sendPreparedMedia(chatId = 5001L, sourceKey = "file:///tmp/staged_fail.pdf", staged = staged2).isSuccess)
+        driver.emitSendFailed(
+            oldMessageId = 995L,
+            message = TdLibTestFactories.makeDocumentMessage(995L, 5001L, driver.meUser.id, true, failFile, "fail.pdf"),
+            code = 500,
+            reason = "NETWORK_ERROR"
+        )
+        val failed = repo.fileTransfers.value.first { it.fileId == 60 }
+        assertEquals("TDLib (500): NETWORK_ERROR", failed.errorMessage)
+        assertFalse(failed.isCompleted)
+        assertFalse(failed.isActive)
+        assertTrue(staging.cleanedPaths.contains("/tmp/staged_fail.pdf"))
+
+        // 3. Cancelling active chat upload calls deleteMessages instead of cancelPreliminaryUploadFile
+        val staged3 = staged1.copy(localPath = "/tmp/staged_cancel.pdf", fileName = "cancel.pdf")
+        val cancelFile = TdLibTestFactories.makeFile(id = 61, size = 10_000L, isUploadingActive = true, uploadedSize = 1_500L)
+        driver.nextSentMessageProvider = { cid, _, _ ->
+            tdlSuccess(TdLibTestFactories.makeDocumentMessage(996L, cid, driver.meUser.id, true, cancelFile, "cancel.pdf", MessageSendingStatePending(0)))
+        }
+        assertTrue(repo.sendPreparedMedia(chatId = 5001L, sourceKey = "file:///tmp/staged_cancel.pdf", staged = staged3).isSuccess)
+        assertTrue(repo.cancelTransfer(61, TdLibTransferDirection.UPLOAD).isSuccess)
+        assertTrue(driver.deletedMessagesCalls.any { it.first == 5001L && it.second == listOf(996L) })
+        assertTrue(repo.fileTransfers.value.first { it.fileId == 61 }.isCancelled)
+        assertTrue(staging.cleanedPaths.contains("/tmp/staged_cancel.pdf"))
+
+        scope.cancel()
+    }
 }

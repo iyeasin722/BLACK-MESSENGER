@@ -74,6 +74,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
+import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ThemePreference
@@ -251,22 +252,11 @@ fun BlackProfileContent(
                                         .testTag("profile_avatar_picker_btn")
                                         .clickable(enabled = !state.isUpdatingProfile) { onPickAvatarPhoto() }
                                 ) {
-                                    val avatarFile = state.telegramPhotoPath?.let { File(it) }?.takeIf { it.exists() }
-                                    if (avatarFile != null) {
-                                        AsyncImage(
-                                            model = avatarFile,
-                                            contentDescription = state.telegramDisplayName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.img_avatar_yeasin),
-                                            contentDescription = state.telegramDisplayName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                                    BlackMonogramTile(
+                                        name = state.telegramDisplayName,
+                                        sizeDp = 76,
+                                        photoPath = state.telegramPhotoPath
+                                    )
                                 }
                                 Surface(
                                     modifier = Modifier

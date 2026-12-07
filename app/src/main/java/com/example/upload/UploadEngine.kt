@@ -14,6 +14,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.core.data.local.UploadDao
 import com.example.core.data.local.UploadTaskEntity
+import com.example.tdlib.TdLibEnvironmentProvider
+import com.example.tdlib.TelegramMediaStaging
 import com.example.tdlib.TelegramRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -21,28 +23,33 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
-import kotlin.math.roundToLong
 
 @Singleton
 class UploadEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val uploadDao: UploadDao,
     private val workManager: WorkManager,
-    private val telegramRepository: TelegramRepository
+    private val telegramRepository: TelegramRepository,
+    private val mediaStaging: TelegramMediaStaging,
+    private val tdLibEnvironment: TdLibEnvironmentProvider
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val taskMutexes = ConcurrentHashMap<String, Mutex>()
 
     private val _isNetworkAvailable = MutableStateFlow(checkCurrentConnectivity())
     val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
@@ -79,39 +86,111 @@ class UploadEngine @Inject constructor(
         isDryRun: Boolean = false
     ) {
         scope.launch {
-            val existingActive = uploadDao.getPendingOrRetryableUploads().any {
-                it.fileUri == uri.toString() &&
-                    it.targetChatId == targetChatId &&
-                    (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
-            }
-            if (existingActive) return@launch
-            val (name, size) = queryFileMeta(uri)
-            val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            val rawUriString = uri.toString()
             val now = System.currentTimeMillis()
             val taskId = UUID.randomUUID().toString()
-            val entity = UploadTaskEntity(
-                id = taskId,
-                accountId = telegramRepository.activeAccountId.value,
-                pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
-                targetChatId = targetChatId,
-                fileUri = uri.toString(),
-                fileName = name,
-                mimeType = mimeType,
-                totalBytes = max(size, 1L),
-                uploadedBytes = 0L,
-                chunkSizeBytes = DEFAULT_CHUNK_BYTES,
-                speedBytesPerSec = 0.0,
-                etaSeconds = 0L,
-                state = UploadState.QUEUED.name,
-                attemptCount = 0,
-                isDryRun = false,
-                errorMessage = null,
-                createdAtEpochMs = now,
-                updatedAtEpochMs = now
-            )
-            uploadDao.upsertUpload(entity)
-            scheduleBackgroundWorker()
-            startUploadJob(taskId)
+            if (rawUriString.startsWith("memory://")) {
+                val (name, size) = queryFileMeta(uri)
+                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val existingActive = uploadDao.getPendingOrRetryableUploads().any {
+                    it.fileUri == rawUriString &&
+                        it.targetChatId == targetChatId &&
+                        (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
+                }
+                if (existingActive) return@launch
+                uploadDao.upsertUpload(
+                    UploadTaskEntity(
+                        id = taskId,
+                        accountId = telegramRepository.activeAccountId.value,
+                        pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
+                        targetChatId = targetChatId,
+                        fileUri = rawUriString,
+                        fileName = name,
+                        mimeType = mimeType,
+                        totalBytes = max(size, 1L),
+                        uploadedBytes = 0L,
+                        chunkSizeBytes = DEFAULT_CHUNK_BYTES,
+                        speedBytesPerSec = 0.0,
+                        etaSeconds = 0L,
+                        state = UploadState.QUEUED.name,
+                        attemptCount = 0,
+                        isDryRun = false,
+                        errorMessage = null,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now
+                    )
+                )
+                scheduleBackgroundWorker()
+                startUploadJob(taskId)
+                return@launch
+            }
+
+            try {
+                // Eagerly copy content:// URIs into staging storage before temporary PhotoPicker/SAF grants expire.
+                val staged = mediaStaging.prepareMediaForTdLib(uri, tdLibEnvironment.stagingDir)
+                val effectiveUri = Uri.fromFile(File(staged.localPath)).toString()
+                val existingActive = uploadDao.getPendingOrRetryableUploads().any {
+                    (it.fileUri == effectiveUri || (it.fileName == staged.fileName && it.totalBytes == max(staged.sizeBytes, 1L))) &&
+                        it.targetChatId == targetChatId &&
+                        (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
+                }
+                if (existingActive) {
+                    if (staged.isTemporaryCopy) {
+                        mediaStaging.cleanupStagedFile(staged.localPath, tdLibEnvironment.stagingDir)
+                    }
+                    return@launch
+                }
+                val entity = UploadTaskEntity(
+                    id = taskId,
+                    accountId = telegramRepository.activeAccountId.value,
+                    pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
+                    targetChatId = targetChatId,
+                    fileUri = effectiveUri,
+                    fileName = staged.fileName,
+                    mimeType = staged.mimeType,
+                    totalBytes = max(staged.sizeBytes, 1L),
+                    uploadedBytes = 0L,
+                    chunkSizeBytes = DEFAULT_CHUNK_BYTES,
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = 0L,
+                    state = UploadState.QUEUED.name,
+                    attemptCount = 0,
+                    isDryRun = false,
+                    errorMessage = null,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now
+                )
+                uploadDao.upsertUpload(entity)
+                scheduleBackgroundWorker()
+                startUploadJob(taskId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val (name, size) = queryFileMeta(uri)
+                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                uploadDao.upsertUpload(
+                    UploadTaskEntity(
+                        id = taskId,
+                        accountId = telegramRepository.activeAccountId.value,
+                        pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
+                        targetChatId = targetChatId,
+                        fileUri = rawUriString,
+                        fileName = name,
+                        mimeType = mimeType,
+                        totalBytes = max(size, 1L),
+                        uploadedBytes = 0L,
+                        chunkSizeBytes = DEFAULT_CHUNK_BYTES,
+                        speedBytesPerSec = 0.0,
+                        etaSeconds = 0L,
+                        state = UploadState.FAILED.name,
+                        attemptCount = 1,
+                        isDryRun = false,
+                        errorMessage = t.message ?: "Unable to read selected file for upload.",
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now
+                    )
+                )
+            }
         }
     }
 
@@ -150,6 +229,7 @@ class UploadEngine @Inject constructor(
         scope.launch {
             activeJobs.remove(taskId)?.cancel()
             val existing = uploadDao.getUploadById(taskId) ?: return@launch
+            cleanupStagedTaskUri(existing.fileUri)
             uploadDao.upsertUpload(
                 existing.copy(
                     state = UploadState.CANCELLED.name,
@@ -177,64 +257,86 @@ class UploadEngine @Inject constructor(
     private fun startUploadJob(taskId: String) {
         if (activeJobs[taskId]?.isActive == true) return
         activeJobs[taskId] = scope.launch {
-            executeTask(taskId)
-            activeJobs.remove(taskId)
+            try {
+                executeTask(taskId)
+            } finally {
+                activeJobs.remove(taskId)
+            }
         }
     }
 
     private suspend fun executeTask(taskId: String) {
-        val initial = uploadDao.getUploadById(taskId) ?: return
-        if (initial.state == UploadState.PAUSED.name || initial.state == UploadState.CANCELLED.name) return
+        val mutex = taskMutexes.getOrPut(taskId) { Mutex() }
+        mutex.withLock {
+            val initial = uploadDao.getUploadById(taskId) ?: return
+            if (initial.state == UploadState.PAUSED.name ||
+                initial.state == UploadState.CANCELLED.name ||
+                initial.state == UploadState.COMPLETED.name
+            ) return
 
+            uploadDao.upsertUpload(
+                initial.copy(
+                    state = UploadState.UPLOADING.name,
+                    attemptCount = initial.attemptCount + 1,
+                    errorMessage = null,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+
+            if (initial.fileUri.startsWith("memory://")) {
+                uploadDao.deleteUpload(taskId)
+                return
+            }
+
+            try {
+                val uri = Uri.parse(initial.fileUri)
+                val resolvedChatId = when {
+                    initial.targetChatId == TARGET_SAVED_MESSAGES -> {
+                        telegramRepository.openSavedMessages().getOrElse { err ->
+                            markTaskFailed(taskId, err.message ?: "Sign in to Telegram to upload to Saved Messages.")
+                            return
+                        }.id
+                    }
+                    else -> initial.targetChatId.toLongOrNull()
+                }
+                val result = if (resolvedChatId != null) {
+                    telegramRepository.sendMediaFromUri(resolvedChatId, uri)
+                } else {
+                    telegramRepository.preliminaryUploadFromUri(uri)
+                }
+                result.onSuccess {
+                    uploadDao.deleteUpload(taskId)
+                    taskMutexes.remove(taskId)
+                }.onFailure { err ->
+                    markTaskFailed(taskId, err.message ?: "Telegram TDLib upload failed.")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val current = uploadDao.getUploadById(taskId) ?: return
+                if (current.state != UploadState.PAUSED.name && current.state != UploadState.CANCELLED.name) {
+                    markTaskFailed(taskId, t.message ?: "Network upload failed. Retry when online.")
+                }
+            }
+        }
+    }
+
+    private suspend fun markTaskFailed(taskId: String, message: String) {
+        val current = uploadDao.getUploadById(taskId) ?: return
         uploadDao.upsertUpload(
-            initial.copy(
-                state = UploadState.UPLOADING.name,
-                attemptCount = initial.attemptCount + 1,
-                errorMessage = null,
+            current.copy(
+                state = UploadState.FAILED.name,
+                speedBytesPerSec = 0.0,
+                errorMessage = message,
                 updatedAtEpochMs = System.currentTimeMillis()
             )
         )
+    }
 
-        if (initial.fileUri.startsWith("memory://")) {
-            uploadDao.deleteUpload(taskId)
-            return
-        }
-
-        try {
-            val uri = Uri.parse(initial.fileUri)
-            val chatId = initial.targetChatId.toLongOrNull()
-            val result = if (chatId != null) {
-                telegramRepository.sendMediaFromUri(chatId, uri)
-            } else {
-                telegramRepository.preliminaryUploadFromUri(uri)
-            }
-            result.onSuccess {
-                uploadDao.deleteUpload(taskId)
-            }.onFailure { err ->
-                val current = uploadDao.getUploadById(taskId) ?: return
-                uploadDao.upsertUpload(
-                    current.copy(
-                        state = UploadState.FAILED.name,
-                        speedBytesPerSec = 0.0,
-                        errorMessage = err.message ?: "Telegram TDLib upload failed.",
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                )
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            val current = uploadDao.getUploadById(taskId) ?: return
-            if (current.state != UploadState.PAUSED.name && current.state != UploadState.CANCELLED.name) {
-                uploadDao.upsertUpload(
-                    current.copy(
-                        state = UploadState.FAILED.name,
-                        speedBytesPerSec = 0.0,
-                        errorMessage = t.message ?: "Network upload failed. Retry when online.",
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                )
-            }
+    private fun cleanupStagedTaskUri(fileUri: String) {
+        val parsed = runCatching { Uri.parse(fileUri) }.getOrNull() ?: return
+        if (parsed.scheme == "file") {
+            mediaStaging.cleanupStagedFile(parsed.path, tdLibEnvironment.stagingDir)
         }
     }
 
@@ -298,7 +400,8 @@ class UploadEngine @Inject constructor(
         return name to size
     }
 
-    private companion object {
-        const val DEFAULT_CHUNK_BYTES = 512 * 1024
+    companion object {
+        const val TARGET_SAVED_MESSAGES = "saved_messages"
+        private const val DEFAULT_CHUNK_BYTES = 512 * 1024
     }
 }

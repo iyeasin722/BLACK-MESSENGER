@@ -133,12 +133,15 @@ class TelegramRepository private constructor(
     private val transferLock = Any()
 
     private var activeDriver: TdLibSessionDriver? = null
+    private var activeDriverParametersSent: Boolean = false
     private var collectorJobs: List<Job> = emptyList()
     private var restartAfterClose = false
     private var lastSubmittedPhone: String = ""
     private var currentSessionAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
     private var previousAccountBeforePendingAdd: String? = null
     private var pendingRemoveAccountId: String? = null
+    @Volatile
+    private var meUserId: Long = 0L
 
     private val rawChats = ConcurrentHashMap<Long, Chat>()
     private val archivedChatIds = ConcurrentHashMap.newKeySet<Long>()
@@ -152,6 +155,10 @@ class TelegramRepository private constructor(
     private val activeDownloadFileIds = ConcurrentHashMap.newKeySet<Int>()
     private val autoDownloadAttemptedIds = ConcurrentHashMap.newKeySet<Int>()
     private val downloadedAvatarPathsByFileId = ConcurrentHashMap<Int, String>()
+    private val avatarFileIds = ConcurrentHashMap.newKeySet<Int>()
+    private val meAvatarFileIds = ConcurrentHashMap.newKeySet<Int>()
+    private val messageIdToTransferFileId = ConcurrentHashMap<Pair<Long, Long>, Int>()
+    private val fileIdToMessageKey = ConcurrentHashMap<Int, Pair<Long, Long>>()
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -238,83 +245,89 @@ class TelegramRepository private constructor(
 
     suspend fun initializeClient(forceRestart: Boolean = false) {
         initMutex.withLock {
-            val currentAuth = _authState.value
-            if (!forceRestart && activeDriver != null &&
-                currentAuth !is TdLibAuthState.Closed &&
-                currentAuth !is TdLibAuthState.Error
-            ) {
-                if (currentAuth is TdLibAuthState.Uninitialized) {
-                    val synced = runCatching { activeDriver?.getAuthorizationState() }.getOrNull()
-                    if (synced is TdlResult.Success) {
-                        activeDriver?.let { handleAuthorizationState(it, synced.result) }
-                    }
-                }
-                return
-            }
+            initializeClientLocked(forceRestart = forceRestart)
+        }
+    }
 
-            val accountId = accountStore.getActiveAccountId()
-                .ifBlank { TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID }
-            _activeAccountId.value = accountId
-            currentSessionAccountId = accountId
-            runCatching { localCacheStore.markActiveAccount(accountId) }
-            if (rawChats.isEmpty()) {
-                val cachedChats = runCatching { localCacheStore.getCachedChats(accountId) }.getOrDefault(emptyList())
-                if (cachedChats.isNotEmpty() && rawChats.isEmpty() && currentSessionAccountId == accountId) {
-                    _chats.value = cachedChats
+    private suspend fun initializeClientLocked(forceRestart: Boolean = false) {
+        val currentAuth = _authState.value
+        if (!forceRestart && activeDriver != null &&
+            currentAuth !is TdLibAuthState.Closed &&
+            currentAuth !is TdLibAuthState.Error
+        ) {
+            if (currentAuth is TdLibAuthState.Uninitialized) {
+                val synced = runCatching { activeDriver?.getAuthorizationState() }.getOrNull()
+                if (synced is TdlResult.Success) {
+                    activeDriver?.let { handleAuthorizationState(it, synced.result) }
                 }
             }
+            return
+        }
 
-            environment.databaseDirFor(accountId).mkdirs()
-            environment.filesDirFor(accountId).mkdirs()
-            environment.stagingDir.mkdirs()
+        val accountId = accountStore.getActiveAccountId()
+            .ifBlank { TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID }
+        _activeAccountId.value = accountId
+        currentSessionAccountId = accountId
+        runCatching { localCacheStore.markActiveAccount(accountId) }
+        if (rawChats.isEmpty()) {
+            val cachedChats = runCatching { localCacheStore.getCachedChats(accountId) }.getOrDefault(emptyList())
+            if (cachedChats.isNotEmpty() && rawChats.isEmpty() && currentSessionAccountId == accountId) {
+                _chats.value = cachedChats
+            }
+        }
 
-            val nativeLoaded = environment.ensureNativeLibraryLoaded()
-            val report = buildEnvironmentReport(nativeLoaded, accountId)
-            _environmentReport.value = report
-            _callCapabilityStatus.value = TdLibCallCapabilityStatus(
-                isSupported = false,
-                hasNativeVoipEngine = false,
-                tdlibVersion = report.tdlibVersion
+        environment.databaseDirFor(accountId).mkdirs()
+        environment.filesDirFor(accountId).mkdirs()
+        environment.stagingDir.mkdirs()
+
+        val nativeLoaded = environment.ensureNativeLibraryLoaded()
+        val report = buildEnvironmentReport(nativeLoaded, accountId)
+        _environmentReport.value = report
+        _callCapabilityStatus.value = TdLibCallCapabilityStatus(
+            isSupported = false,
+            hasNativeVoipEngine = false,
+            tdlibVersion = report.tdlibVersion
+        )
+
+        if (!report.apiIdConfigured || !report.apiHashConfigured || !report.nativeLibraryLoaded) {
+            _authState.value = TdLibAuthState.EnvironmentIncomplete(
+                hasApiId = report.apiIdConfigured,
+                hasApiHash = report.apiHashConfigured,
+                hasNativeTdJni = report.nativeLibraryLoaded,
+                detail = buildMissingRequirementsMessage(report)
             )
+            return
+        }
 
-            if (!report.apiIdConfigured || !report.apiHashConfigured || !report.nativeLibraryLoaded) {
-                _authState.value = TdLibAuthState.EnvironmentIncomplete(
-                    hasApiId = report.apiIdConfigured,
-                    hasApiHash = report.apiHashConfigured,
-                    hasNativeTdJni = report.nativeLibraryLoaded,
-                    detail = buildMissingRequirementsMessage(report)
-                )
-                return
-            }
+        val previousDriver = activeDriver
+        activeDriver = null
+        activeDriverParametersSent = false
+        tearDownCollectorsLocked()
+        if (previousDriver != null) {
+            runCatching { previousDriver.close() }
+        }
+        _authState.value = TdLibAuthState.Uninitialized
+        _connectionState.value = TdLibConnectionState.UNKNOWN
 
-            val previousDriver = activeDriver
-            activeDriver = null
-            tearDownCollectorsLocked()
-            if (previousDriver != null) {
-                runCatching { previousDriver.close() }
-            }
-            _authState.value = TdLibAuthState.Uninitialized
-            _connectionState.value = TdLibConnectionState.UNKNOWN
+        val driver = try {
+            driverFactory.create()
+        } catch (t: Throwable) {
+            _authState.value = TdLibAuthState.Error(
+                t.message ?: "Failed to initialize TDLib native client."
+            )
+            return
+        }
 
-            val driver = try {
-                driverFactory.create()
-            } catch (t: Throwable) {
-                _authState.value = TdLibAuthState.Error(
-                    t.message ?: "Failed to initialize TDLib native client."
-                )
-                return
-            }
+        activeDriver = driver
+        activeDriverParametersSent = false
+        // Subscribe collectors BEFORE triggering TDLib requests so no initial AuthorizationState update is missed.
+        startCollectors(driver)
+        runCatching { driver.setLogVerbosityLevel(1) }
 
-            activeDriver = driver
-            // Subscribe collectors BEFORE triggering TDLib requests so no initial AuthorizationState update is missed.
-            startCollectors(driver)
-            runCatching { driver.setLogVerbosityLevel(1) }
-
-            if (_authState.value is TdLibAuthState.Uninitialized) {
-                val initialStateRes = runCatching { driver.getAuthorizationState() }.getOrNull()
-                if (initialStateRes is TdlResult.Success && _authState.value is TdLibAuthState.Uninitialized) {
-                    handleAuthorizationState(driver, initialStateRes.result)
-                }
+        if (_authState.value is TdLibAuthState.Uninitialized) {
+            val initialStateRes = runCatching { driver.getAuthorizationState() }.getOrNull()
+            if (initialStateRes is TdlResult.Success && _authState.value is TdLibAuthState.Uninitialized) {
+                handleAuthorizationState(driver, initialStateRes.result)
             }
         }
     }
@@ -417,21 +430,60 @@ class TelegramRepository private constructor(
 
     suspend fun refreshMeProfile() {
         val driver = activeDriver ?: return
+        refreshMeProfileInternal(driver, currentSessionAccountId)
+    }
+
+    private suspend fun refreshMeProfileInternal(
+        driver: TdLibSessionDriver,
+        sessionAccountId: String
+    ) {
+        if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
         val me = (driver.getMe() as? TdlResult.Success)?.result ?: return
+        if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
+        meUserId = me.id
         rawUsers[me.id] = me
         val full = (driver.getUserFullInfo(me.id) as? TdlResult.Success)?.result
+        if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
         val bioText = full?.bio?.text.orEmpty()
-        var photoPath: String? = null
-        val photoFile = me.profilePhoto?.small
-        if (photoFile != null) {
-            photoPath = photoFile.local.path.takeIf { it.isNotBlank() && JavaFile(it).exists() }
-            if (photoPath == null && photoFile.local.canBeDownloaded) {
-                val dl = driver.downloadFile(photoFile.id, priority = 16)
-                if (dl is TdlResult.Success) {
-                    photoPath = dl.result.local.path.takeIf { it.isNotBlank() && JavaFile(it).exists() }
+
+        val smallPhoto = me.profilePhoto?.small
+        val bigPhoto = me.profilePhoto?.big
+        smallPhoto?.id?.let {
+            avatarFileIds.add(it)
+            meAvatarFileIds.add(it)
+        }
+        bigPhoto?.id?.let {
+            avatarFileIds.add(it)
+            meAvatarFileIds.add(it)
+        }
+
+        var photoPath: String? = TdLibDtoMappers.completedFilePath(smallPhoto)
+            ?: TdLibDtoMappers.completedFilePath(bigPhoto)
+            ?: smallPhoto?.id?.let { downloadedAvatarPathsByFileId[it] }
+            ?: bigPhoto?.id?.let { downloadedAvatarPathsByFileId[it] }
+
+        if (photoPath != null && smallPhoto != null) {
+            downloadedAvatarPathsByFileId[smallPhoto.id] = photoPath
+        } else if (photoPath == null && smallPhoto != null && smallPhoto.local.canBeDownloaded &&
+            autoDownloadAttemptedIds.add(smallPhoto.id)
+        ) {
+            val dl = runCatching { driver.downloadFile(smallPhoto.id, priority = 16) }.getOrNull()
+            if (dl is TdlResult.Success) {
+                val dlFile = dl.result
+                avatarFileIds.add(dlFile.id)
+                meAvatarFileIds.add(dlFile.id)
+                val completed = TdLibDtoMappers.completedFilePath(dlFile)
+                if (completed != null) {
+                    downloadedAvatarPathsByFileId[dlFile.id] = completed
+                    photoPath = completed
                 }
+            } else {
+                autoDownloadAttemptedIds.remove(smallPhoto.id)
             }
         }
+
+        if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
+
         val displayName = TdLibDtoMappers.resolveUserName(me) ?: "Telegram User"
         val phone = me.phoneNumber.takeIf { it.isNotBlank() }
             ?.let { maskPhoneNumber("+$it") }
@@ -447,6 +499,7 @@ class TelegramRepository private constructor(
         )
         _authState.value = readyState
         persistActiveAccountSummary(
+            accountId = sessionAccountId,
             userId = me.id,
             displayName = displayName,
             phoneMasked = phone,
@@ -460,63 +513,103 @@ class TelegramRepository private constructor(
         if (targetId.isEmpty()) {
             return Result.failure(IllegalArgumentException("Invalid Telegram account identifier."))
         }
-        val saved = accountStore.accountsFlow.first()
-        if (saved.none { it.accountId == targetId }) {
-            return Result.failure(IllegalArgumentException("Saved Telegram account not found."))
+        return initMutex.withLock {
+            val saved = accountStore.accountsFlow.first()
+            if (saved.none { it.accountId == targetId }) {
+                return@withLock Result.failure(IllegalArgumentException("Saved Telegram account not found."))
+            }
+            if (targetId == currentSessionAccountId && activeDriver != null && _authState.value is TdLibAuthState.Ready) {
+                return@withLock Result.success(Unit)
+            }
+            val currentId = currentSessionAccountId
+            if (currentId != targetId && _authState.value !is TdLibAuthState.Ready && saved.none { it.accountId == currentId }) {
+                accountStore.clearDbKeyForAccount(currentId)
+                environment.deleteAccountDirectories(currentId)
+            }
+            previousAccountBeforePendingAdd = null
+            pendingRemoveAccountId = null
+            restartAfterClose = false
+            lastSubmittedPhone = ""
+            accountStore.setActiveAccountId(targetId)
+            _activeAccountId.value = targetId
+            clearInMemoryCaches()
+            initializeClientLocked(forceRestart = true)
+            Result.success(Unit)
         }
-        if (targetId == currentSessionAccountId && activeDriver != null && _authState.value is TdLibAuthState.Ready) {
-            return Result.success(Unit)
-        }
-        previousAccountBeforePendingAdd = null
-        pendingRemoveAccountId = null
-        restartAfterClose = false
-        lastSubmittedPhone = ""
-        accountStore.setActiveAccountId(targetId)
-        _activeAccountId.value = targetId
-        clearInMemoryCaches()
-        initializeClient(forceRestart = true)
-        return Result.success(Unit)
     }
 
     suspend fun startAddAccount(): Result<Unit> {
-        val currentId = currentSessionAccountId
-        val saved = accountStore.accountsFlow.first()
-        if (_authState.value is TdLibAuthState.Ready || saved.any { it.accountId == currentId }) {
-            previousAccountBeforePendingAdd = currentId
+        return initMutex.withLock {
+            val currentId = currentSessionAccountId
+            val saved = accountStore.accountsFlow.first()
+            if (_authState.value is TdLibAuthState.Ready || saved.any { it.accountId == currentId }) {
+                previousAccountBeforePendingAdd = currentId
+            } else if (saved.none { it.accountId == currentId }) {
+                accountStore.clearDbKeyForAccount(currentId)
+                environment.deleteAccountDirectories(currentId)
+            }
+            val newAccountId = "acct_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            pendingRemoveAccountId = null
+            restartAfterClose = false
+            lastSubmittedPhone = ""
+            accountStore.setActiveAccountId(newAccountId)
+            _activeAccountId.value = newAccountId
+            clearInMemoryCaches()
+            initializeClientLocked(forceRestart = true)
+            Result.success(Unit)
         }
-        val newAccountId = "acct_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        pendingRemoveAccountId = null
-        restartAfterClose = false
-        lastSubmittedPhone = ""
-        accountStore.setActiveAccountId(newAccountId)
-        _activeAccountId.value = newAccountId
-        clearInMemoryCaches()
-        initializeClient(forceRestart = true)
-        return Result.success(Unit)
     }
 
     suspend fun cancelPendingAddAccount() {
-        val auth = _authState.value
-        if (auth is TdLibAuthState.Ready) {
-            previousAccountBeforePendingAdd = null
-            return
-        }
-        val pendingId = currentSessionAccountId
-        val saved = accountStore.accountsFlow.first()
-        val fallbackId = previousAccountBeforePendingAdd
-            ?.takeIf { it != pendingId && saved.any { acct -> acct.accountId == it } }
-            ?: saved.firstOrNull { it.accountId != pendingId }?.accountId
-            ?: return
+        initMutex.withLock {
+            val auth = _authState.value
+            if (auth is TdLibAuthState.Ready) {
+                previousAccountBeforePendingAdd = null
+                return@withLock
+            }
+            val pendingId = currentSessionAccountId
+            val saved = accountStore.accountsFlow.first()
+            val fallbackId = previousAccountBeforePendingAdd
+                ?.takeIf { it != pendingId && saved.any { acct -> acct.accountId == it } }
+                ?: saved.firstOrNull { it.accountId != pendingId }?.accountId
+                ?: return@withLock
 
-        previousAccountBeforePendingAdd = null
-        if (saved.none { it.accountId == pendingId }) {
-            accountStore.clearDbKeyForAccount(pendingId)
-            environment.deleteAccountDirectories(pendingId)
+            previousAccountBeforePendingAdd = null
+            if (saved.none { it.accountId == pendingId }) {
+                accountStore.clearDbKeyForAccount(pendingId)
+                environment.deleteAccountDirectories(pendingId)
+            }
+            accountStore.setActiveAccountId(fallbackId)
+            _activeAccountId.value = fallbackId
+            clearInMemoryCaches()
+            initializeClientLocked(forceRestart = true)
         }
-        accountStore.setActiveAccountId(fallbackId)
-        _activeAccountId.value = fallbackId
-        clearInMemoryCaches()
-        initializeClient(forceRestart = true)
+    }
+
+    suspend fun restartPendingPhoneLogin(): Result<Unit> {
+        return initMutex.withLock {
+            val acctId = currentSessionAccountId
+            val isReady = _authState.value is TdLibAuthState.Ready
+            if (isReady) {
+                return@withLock Result.success(Unit)
+            }
+            val previousDriver = activeDriver
+            activeDriver = null
+            activeDriverParametersSent = false
+            tearDownCollectorsLocked()
+            if (previousDriver != null) {
+                runCatching { previousDriver.close() }
+            }
+            val saved = accountStore.accountsFlow.first()
+            if (saved.none { it.accountId == acctId }) {
+                accountStore.clearDbKeyForAccount(acctId)
+                environment.deleteAccountDirectories(acctId)
+            }
+            lastSubmittedPhone = ""
+            clearInMemoryCaches()
+            initializeClientLocked(forceRestart = true)
+            Result.success(Unit)
+        }
     }
 
     suspend fun removeAccount(accountId: String): Result<Unit> {
@@ -524,15 +617,19 @@ class TelegramRepository private constructor(
         if (targetId.isEmpty()) {
             return Result.failure(IllegalArgumentException("Invalid Telegram account identifier."))
         }
-        if (targetId == currentSessionAccountId) {
-            pendingRemoveAccountId = targetId
-            return logOut()
+        val shouldLogoutActive = initMutex.withLock {
+            if (targetId == currentSessionAccountId) {
+                pendingRemoveAccountId = targetId
+                true
+            } else {
+                accountStore.removeAccount(targetId)
+                accountStore.clearDbKeyForAccount(targetId)
+                environment.deleteAccountDirectories(targetId)
+                localCacheStore.clearAccountCache(targetId)
+                false
+            }
         }
-        accountStore.removeAccount(targetId)
-        accountStore.clearDbKeyForAccount(targetId)
-        environment.deleteAccountDirectories(targetId)
-        localCacheStore.clearAccountCache(targetId)
-        return Result.success(Unit)
+        return if (shouldLogoutActive) logOut() else Result.success(Unit)
     }
 
     suspend fun logOut(): Result<Unit> {
@@ -569,8 +666,10 @@ class TelegramRepository private constructor(
             archivedChatIds.clear()
             for (id in archRes.result.chatIds) {
                 archivedChatIds.add(id)
-                if (!rawChats.containsKey(id)) {
-                    (driver.getChat(id) as? TdlResult.Success)?.result?.let { rawChats[it.id] = it }
+                val chat = rawChats[id]
+                    ?: (driver.getChat(id) as? TdlResult.Success)?.result?.also { rawChats[it.id] = it }
+                if (chat != null) {
+                    hydrateChatPeerMetadata(driver, chat)
                 }
             }
         }
@@ -578,12 +677,10 @@ class TelegramRepository private constructor(
         return when (val chatsRes = driver.getChats(ChatListMain(), limit)) {
             is TdlResult.Success -> {
                 for (id in chatsRes.result.chatIds) {
-                    if (!rawChats.containsKey(id)) {
-                        val c = driver.getChat(id)
-                        if (c is TdlResult.Success) {
-                            rawChats[c.result.id] = c.result
-                            hydrateChatPeerMetadata(driver, c.result)
-                        }
+                    val chat = rawChats[id]
+                        ?: (driver.getChat(id) as? TdlResult.Success)?.result?.also { rawChats[it.id] = it }
+                    if (chat != null) {
+                        hydrateChatPeerMetadata(driver, chat)
                     }
                 }
                 publishSortedChats()
@@ -594,12 +691,25 @@ class TelegramRepository private constructor(
     }
 
     private suspend fun hydrateChatPeerMetadata(driver: TdLibSessionDriver, chat: Chat) {
-        scheduleAvatarDownloadIfNeeded(driver, chat.photo?.small)
+        scheduleAvatarDownloadIfNeeded(driver, chat.photo?.small ?: chat.photo?.big)
         when (val t = chat.type) {
             is dev.g000sha256.tdl.dto.ChatTypePrivate -> {
                 val user = rawUsers[t.userId]
                     ?: (driver.getUser(t.userId) as? TdlResult.Success)?.result?.also { rawUsers[t.userId] = it }
-                scheduleAvatarDownloadIfNeeded(driver, user?.profilePhoto?.small)
+                scheduleAvatarDownloadIfNeeded(
+                    driver,
+                    user?.profilePhoto?.small ?: user?.profilePhoto?.big,
+                    isMeAvatar = (user?.id == meUserId && meUserId != 0L)
+                )
+            }
+            is ChatTypeSecret -> {
+                val user = rawUsers[t.userId]
+                    ?: (driver.getUser(t.userId) as? TdlResult.Success)?.result?.also { rawUsers[t.userId] = it }
+                scheduleAvatarDownloadIfNeeded(
+                    driver,
+                    user?.profilePhoto?.small ?: user?.profilePhoto?.big,
+                    isMeAvatar = (user?.id == meUserId && meUserId != 0L)
+                )
             }
             is ChatTypeSupergroup -> {
                 if (t.isChannel) {
@@ -940,8 +1050,18 @@ class TelegramRepository private constructor(
 
                 val mapped = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, rawChats[chatId]?.lastReadOutboxMessageId ?: 0L)
                 val fileId = mapped.media?.fileId ?: msg.id.toInt()
-                if (staged.isTemporaryCopy) {
-                    stagedPathsByFileId[fileId] = staged.localPath
+                val completedImmediately = mapped.media?.isUploadingCompleted == true
+                if (completedImmediately) {
+                    if (staged.isTemporaryCopy) {
+                        mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+                    }
+                } else {
+                    val msgKey = chatId to msg.id
+                    messageIdToTransferFileId[msgKey] = fileId
+                    fileIdToMessageKey[fileId] = msgKey
+                    if (staged.isTemporaryCopy) {
+                        stagedPathsByFileId[fileId] = staged.localPath
+                    }
                 }
                 val transfer = TdLibFileTransfer(
                     fileId = fileId,
@@ -950,11 +1070,11 @@ class TelegramRepository private constructor(
                     mimeType = staged.mimeType,
                     direction = TdLibTransferDirection.UPLOAD,
                     totalBytes = max(staged.sizeBytes, 1L),
-                    transferredBytes = mapped.media?.uploadedBytes ?: 0L,
+                    transferredBytes = mapped.media?.uploadedBytes ?: if (completedImmediately) staged.sizeBytes else 0L,
                     speedBytesPerSec = 0.0,
                     etaSeconds = 0L,
-                    isActive = true,
-                    isCompleted = mapped.media?.isUploadingCompleted == true,
+                    isActive = !completedImmediately,
+                    isCompleted = completedImmediately,
                     localPath = staged.localPath,
                     sourceUri = sourceKey
                 )
@@ -962,7 +1082,9 @@ class TelegramRepository private constructor(
                 Result.success(transfer)
             }
             is TdlResult.Failure -> {
-                if (staged.isTemporaryCopy) mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+                if (staged.isTemporaryCopy && !sourceKey.startsWith("file://")) {
+                    mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+                }
                 Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
             }
         }
@@ -1032,7 +1154,9 @@ class TelegramRepository private constructor(
                 Result.success(transfer)
             }
             is TdlResult.Failure -> {
-                if (staged.isTemporaryCopy) mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+                if (staged.isTemporaryCopy && !sourceKey.startsWith("file://")) {
+                    mediaStaging.cleanupStagedFile(staged.localPath, environment.stagingDir)
+                }
                 Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
             }
         }
@@ -1050,7 +1174,15 @@ class TelegramRepository private constructor(
     suspend fun cancelTransfer(fileId: Int, direction: TdLibTransferDirection): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         val res = when (direction) {
-            TdLibTransferDirection.UPLOAD -> driver.cancelPreliminaryUploadFile(fileId)
+            TdLibTransferDirection.UPLOAD -> {
+                val msgKey = fileIdToMessageKey.remove(fileId)
+                if (msgKey != null) {
+                    messageIdToTransferFileId.remove(msgKey)
+                    driver.deleteMessages(msgKey.first, longArrayOf(msgKey.second), revoke = true)
+                } else {
+                    driver.cancelPreliminaryUploadFile(fileId)
+                }
+            }
             TdLibTransferDirection.DOWNLOAD -> driver.cancelDownloadFile(fileId)
         }
         val current = _fileTransfers.value.firstOrNull { it.fileId == fileId }
@@ -1066,6 +1198,7 @@ class TelegramRepository private constructor(
             )
         }
         activeDownloadFileIds.remove(fileId)
+        transferSpeeds.remove(fileId)
         stagedPathsByFileId.remove(fileId)?.let { mediaStaging.cleanupStagedFile(it, environment.stagingDir) }
         return res.toUnitResult()
     }
@@ -1095,7 +1228,7 @@ class TelegramRepository private constructor(
                     etaSeconds = 0L,
                     isActive = file.local.isDownloadingActive,
                     isCompleted = file.local.isDownloadingCompleted,
-                    localPath = file.local.path.takeIf { it.isNotBlank() }
+                    localPath = TdLibDtoMappers.completedFilePath(file)
                 )
                 upsertTransfer(transfer)
                 handleFileUpdate(file)
@@ -1118,7 +1251,7 @@ class TelegramRepository private constructor(
                         val cached = rawUsers[uid]
                         val user = cached ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
                         if (user != null) {
-                            scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small)
+                            scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small ?: user.profilePhoto?.big)
                             add(mapUserToContact(user))
                         }
                     }
@@ -1149,7 +1282,7 @@ class TelegramRepository private constructor(
                 for (uid in res.result.userIds) {
                     val user = rawUsers[uid] ?: (driver.getUser(uid) as? TdlResult.Success)?.result?.also { rawUsers[uid] = it }
                     if (user != null) {
-                        scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small)
+                        scheduleAvatarDownloadIfNeeded(driver, user.profilePhoto?.small ?: user.profilePhoto?.big)
                         add(mapUserToContact(user))
                     }
                 }
@@ -1161,6 +1294,9 @@ class TelegramRepository private constructor(
                 it.phoneNumber.contains(trimmed, ignoreCase = true)
         }
     }
+
+    fun getPeerCallTarget(userId: Long): TdLibContact? =
+        rawUsers[userId]?.let { mapUserToContact(it) }
 
     suspend fun openSavedMessages(): Result<TdLibChat> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
@@ -1513,18 +1649,21 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.authorizationStateUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 handleAuthorizationState(driver, update.authorizationState)
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.connectionStateUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val mapped = TdLibDtoMappers.mapConnectionState(update.state)
                 val previous = _connectionState.value
                 _connectionState.value = mapped
                 if (mapped == TdLibConnectionState.READY && _authState.value is TdLibAuthState.Ready) {
                     if (previous != TdLibConnectionState.READY || rawChats.isEmpty() || _contacts.value.isEmpty()) {
                         scope.launch {
+                            if (driver !== activeDriver) return@launch
                             refreshChats()
                             loadContacts()
                         }
@@ -1535,9 +1674,11 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.newChatUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 rawChats[update.chat.id] = update.chat
                 publishSortedChats()
                 scope.launch {
+                    if (driver !== activeDriver) return@launch
                     hydrateChatPeerMetadata(driver, update.chat)
                     publishSortedChats()
                 }
@@ -1546,6 +1687,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatTitleUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     rawChats[update.chatId] = copyChatWithUpdates(
@@ -1555,7 +1697,9 @@ class TelegramRepository private constructor(
                     publishSortedChats()
                 } else {
                     scope.launch {
+                        if (driver !== activeDriver) return@launch
                         (driver.getChat(update.chatId) as? TdlResult.Success)?.result?.let {
+                            if (driver !== activeDriver) return@launch
                             rawChats[it.id] = it
                             hydrateChatPeerMetadata(driver, it)
                             publishSortedChats()
@@ -1567,13 +1711,14 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatPhotoUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     rawChats[update.chatId] = copyChatWithUpdates(
                         chat = existing,
                         photo = update.photo
                     )
-                    scheduleAvatarDownloadIfNeeded(driver, update.photo?.small)
+                    scheduleAvatarDownloadIfNeeded(driver, update.photo?.small ?: update.photo?.big)
                     publishSortedChats()
                 }
             }
@@ -1581,6 +1726,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatLastMessageUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     rawChats[update.chatId] = copyChatWithUpdates(
@@ -1591,7 +1737,9 @@ class TelegramRepository private constructor(
                     publishSortedChats()
                 } else {
                     scope.launch {
+                        if (driver !== activeDriver) return@launch
                         (driver.getChat(update.chatId) as? TdlResult.Success)?.result?.let {
+                            if (driver !== activeDriver) return@launch
                             rawChats[it.id] = it
                             hydrateChatPeerMetadata(driver, it)
                             publishSortedChats()
@@ -1603,6 +1751,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatPositionUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     if (update.position.list is ChatListArchive && update.position.order > 0L) {
@@ -1624,6 +1773,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatReadInboxUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     rawChats[update.chatId] = copyChatWithUpdates(
@@ -1638,6 +1788,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatReadOutboxUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId]
                 if (existing != null) {
                     rawChats[update.chatId] = copyChatWithUpdates(
@@ -1651,6 +1802,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.chatNotificationSettingsUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val existing = rawChats[update.chatId] ?: return@collect
                 rawChats[update.chatId] = copyChatWithUpdates(
                     chat = existing,
@@ -1662,6 +1814,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.newMessageUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val msg = update.message
                 rawMessages.getOrPut(msg.chatId) { ConcurrentHashMap() }[msg.id] = msg
                 ensureSenderLoaded(msg)
@@ -1679,7 +1832,9 @@ class TelegramRepository private constructor(
                     }
                 } else {
                     scope.launch {
+                        if (driver !== activeDriver) return@launch
                         (driver.getChat(msg.chatId) as? TdlResult.Success)?.result?.let { fetched ->
+                            if (driver !== activeDriver) return@launch
                             rawChats[fetched.id] = fetched
                             hydrateChatPeerMetadata(driver, fetched)
                             publishSortedChats()
@@ -1691,35 +1846,68 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageSendSucceededUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val msg = update.message
                 val chatMap = rawMessages.getOrPut(msg.chatId) { ConcurrentHashMap() }
                 chatMap.remove(update.oldMessageId)
                 chatMap[msg.id] = msg
+                val oldKey = msg.chatId to update.oldMessageId
+                val newKey = msg.chatId to msg.id
+                val trackedFileId = messageIdToTransferFileId.remove(oldKey) ?: messageIdToTransferFileId.remove(newKey)
+                if (trackedFileId != null) {
+                    val mapped = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, 0L)
+                    val finalFileId = mapped.media?.fileId ?: trackedFileId
+                    if (finalFileId != trackedFileId) {
+                        migrateTransferFileId(trackedFileId, finalFileId)
+                    }
+                    fileIdToMessageKey.remove(trackedFileId)
+                    fileIdToMessageKey.remove(finalFileId)
+                    markChatUploadCompleted(finalFileId)
+                }
                 publishChatMessages(msg.chatId)
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageSendFailedUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val msg = update.message
                 val chatMap = rawMessages.getOrPut(msg.chatId) { ConcurrentHashMap() }
                 chatMap.remove(update.oldMessageId)
                 chatMap[msg.id] = msg
+                val oldKey = msg.chatId to update.oldMessageId
+                val newKey = msg.chatId to msg.id
+                val trackedFileId = messageIdToTransferFileId.remove(oldKey) ?: messageIdToTransferFileId.remove(newKey)
+                if (trackedFileId != null) {
+                    fileIdToMessageKey.remove(trackedFileId)
+                    markChatUploadFailed(trackedFileId, "TDLib (${update.error.code}): ${update.error.message}")
+                }
                 publishChatMessages(msg.chatId)
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageContentUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val chatMap = rawMessages[update.chatId] ?: return@collect
                 val existing = chatMap[update.messageId] ?: return@collect
-                chatMap[update.messageId] = copyMessageWithUpdates(existing, content = update.newContent)
+                val updatedMsg = copyMessageWithUpdates(existing, content = update.newContent)
+                chatMap[update.messageId] = updatedMsg
+                val msgKey = update.chatId to update.messageId
+                val trackedFileId = messageIdToTransferFileId[msgKey]
+                if (trackedFileId != null) {
+                    val newMediaFileId = TdLibDtoMappers.mapMessage(updatedMsg, rawUsers, rawChats, 0L).media?.fileId
+                    if (newMediaFileId != null && newMediaFileId != trackedFileId) {
+                        migrateTransferFileId(trackedFileId, newMediaFileId)
+                    }
+                }
                 publishChatMessages(update.chatId)
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageEditedUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val chatMap = rawMessages[update.chatId] ?: return@collect
                 val existing = chatMap[update.messageId] ?: return@collect
                 chatMap[update.messageId] = copyMessageWithUpdates(existing, editDate = update.editDate)
@@ -1729,6 +1917,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageIsPinnedUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val chatMap = rawMessages[update.chatId] ?: return@collect
                 val existing = chatMap[update.messageId] ?: return@collect
                 chatMap[update.messageId] = copyMessageWithUpdates(existing, isPinned = update.isPinned)
@@ -1738,6 +1927,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.messageInteractionInfoUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val chatMap = rawMessages[update.chatId] ?: return@collect
                 val existing = chatMap[update.messageId] ?: return@collect
                 chatMap[update.messageId] = copyMessageWithUpdates(existing, interactionInfo = update.interactionInfo)
@@ -1747,9 +1937,15 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.deleteMessagesUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 if (!update.fromCache) {
                     val chatMap = rawMessages[update.chatId] ?: return@collect
-                    update.messageIds.forEach { chatMap.remove(it) }
+                    update.messageIds.forEach { msgId ->
+                        chatMap.remove(msgId)
+                        messageIdToTransferFileId.remove(update.chatId to msgId)?.let { fid ->
+                            fileIdToMessageKey.remove(fid)
+                        }
+                    }
                     publishChatMessages(update.chatId)
                     val accountId = currentSessionAccountId
                     val deletedIds = update.messageIds.toList()
@@ -1762,8 +1958,44 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.userUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 val updatedUser = update.user
                 rawUsers[updatedUser.id] = updatedUser
+                val isMe = (updatedUser.id == meUserId && meUserId != 0L)
+                val resolvedAvatarPath = scheduleAvatarDownloadIfNeeded(
+                    driver = driver,
+                    file = updatedUser.profilePhoto?.small ?: updatedUser.profilePhoto?.big,
+                    isMeAvatar = isMe
+                )
+                if (isMe) {
+                    val ready = _authState.value as? TdLibAuthState.Ready
+                    if (ready != null) {
+                        val displayName = TdLibDtoMappers.resolveUserName(updatedUser) ?: ready.userDisplayName
+                        val phone = updatedUser.phoneNumber.takeIf { it.isNotBlank() }
+                            ?.let { maskPhoneNumber("+$it") }
+                            ?: ready.phoneMasked
+                        val username = updatedUser.usernames?.activeUsernames?.firstOrNull() ?: ready.username
+                        val nextPhoto = if (updatedUser.profilePhoto == null) null else (resolvedAvatarPath ?: ready.profilePhotoPath)
+                        _authState.value = ready.copy(
+                            userDisplayName = displayName,
+                            phoneMasked = phone,
+                            username = username,
+                            profilePhotoPath = nextPhoto
+                        )
+                        val sessionAccountId = currentSessionAccountId
+                        scope.launch {
+                            if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return@launch
+                            persistActiveAccountSummary(
+                                accountId = sessionAccountId,
+                                userId = updatedUser.id,
+                                displayName = displayName,
+                                phoneMasked = phone,
+                                username = username,
+                                profilePhotoPath = nextPhoto
+                            )
+                        }
+                    }
+                }
                 publishSortedChats()
                 val accountId = currentSessionAccountId
                 val cachedUser = updatedUser.toCacheEntity(
@@ -1777,7 +2009,7 @@ class TelegramRepository private constructor(
                 val currentContacts = _contacts.value
                 val inContacts = currentContacts.any { it.userId == updatedUser.id }
                 if (inContacts || updatedUser.isContact) {
-                    val mappedContact = TdLibDtoMappers.mapContact(updatedUser, blockedUserIds)
+                    val mappedContact = mapUserToContact(updatedUser)
                     _contacts.value = if (inContacts) {
                         currentContacts.map { if (it.userId == updatedUser.id) mappedContact else it }
                     } else {
@@ -1797,6 +2029,7 @@ class TelegramRepository private constructor(
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.fileUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
                 handleFileUpdate(update.file)
             }
         }
@@ -1811,12 +2044,14 @@ class TelegramRepository private constructor(
         var shouldRestartAfterUnlock = false
         var closedAccountToRemove: String? = null
         authMutex.withLock {
+            if (driver !== activeDriver) return@withLock
             try {
                 when (state) {
                     is AuthorizationStateWaitTdlibParameters -> {
-                        if (_authState.value is TdLibAuthState.WaitTdlibParameters) {
+                        if (activeDriverParametersSent) {
                             return@withLock
                         }
+                        activeDriverParametersSent = true
                         _authState.value = TdLibAuthState.WaitTdlibParameters
                         val acctId = currentSessionAccountId
                         val dbDir = environment.databaseDirFor(acctId).apply { mkdirs() }
@@ -1834,6 +2069,7 @@ class TelegramRepository private constructor(
                             applicationVersion = environment.applicationVersion
                         )
                         if (res is TdlResult.Failure) {
+                            activeDriverParametersSent = false
                             _authState.value = TdLibAuthState.Error("SetTdlibParameters failed (${res.code}): ${res.message}")
                         }
                     }
@@ -1868,11 +2104,26 @@ class TelegramRepository private constructor(
                     }
 
                     is AuthorizationStateReady -> {
+                        val sessionAccountId = currentSessionAccountId
                         previousAccountBeforePendingAdd = null
                         val meRes = driver.getMe()
                         val me = (meRes as? TdlResult.Success)?.result
                         if (me != null) {
+                            meUserId = me.id
                             rawUsers[me.id] = me
+                            me.profilePhoto?.small?.id?.let {
+                                avatarFileIds.add(it)
+                                meAvatarFileIds.add(it)
+                            }
+                            me.profilePhoto?.big?.id?.let {
+                                avatarFileIds.add(it)
+                                meAvatarFileIds.add(it)
+                            }
+                        }
+                        val initialPhoto = TdLibDtoMappers.completedFilePath(me?.profilePhoto?.small)
+                            ?: TdLibDtoMappers.completedFilePath(me?.profilePhoto?.big)
+                        if (initialPhoto != null) {
+                            me?.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] = initialPhoto }
                         }
                         val displayName = TdLibDtoMappers.resolveUserName(me) ?: "Telegram User"
                         val phone = me?.phoneNumber?.takeIf { it.isNotBlank() }
@@ -1883,19 +2134,23 @@ class TelegramRepository private constructor(
                             userDisplayName = displayName,
                             phoneMasked = phone,
                             userId = me?.id ?: 0L,
-                            username = username
+                            username = username,
+                            profilePhotoPath = initialPhoto
                         )
                         if (me != null) {
                             persistActiveAccountSummary(
+                                accountId = sessionAccountId,
                                 userId = me.id,
                                 displayName = displayName,
                                 phoneMasked = phone,
                                 username = username,
-                                profilePhotoPath = null
+                                profilePhotoPath = initialPhoto
                             )
                         }
                         scope.launch {
-                            refreshMeProfile()
+                            if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return@launch
+                            refreshMeProfileInternal(driver, sessionAccountId)
+                            if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return@launch
                             refreshChats()
                             loadContacts()
                         }
@@ -1918,6 +2173,7 @@ class TelegramRepository private constructor(
                         pendingRemoveAccountId = null
                         tearDownCollectorsLocked()
                         activeDriver = null
+                        activeDriverParametersSent = false
                         shouldRestartAfterUnlock = shouldRestart
                     }
 
@@ -1946,6 +2202,7 @@ class TelegramRepository private constructor(
     }
 
     private suspend fun persistActiveAccountSummary(
+        accountId: String = currentSessionAccountId,
         userId: Long,
         displayName: String,
         phoneMasked: String,
@@ -1955,39 +2212,42 @@ class TelegramRepository private constructor(
         if (userId == 0L) return
         val saved = accountStore.accountsFlow.first()
         val duplicateOldSlot = saved.firstOrNull {
-            it.userId == userId && it.accountId != currentSessionAccountId
+            it.userId == userId && it.accountId != accountId
         }
         if (duplicateOldSlot != null) {
+            accountStore.removeAccount(duplicateOldSlot.accountId)
             accountStore.clearDbKeyForAccount(duplicateOldSlot.accountId)
             environment.deleteAccountDirectories(duplicateOldSlot.accountId)
             localCacheStore.clearAccountCache(duplicateOldSlot.accountId)
         }
-        val unreadTotal = _chats.value.sumOf { it.unreadCount }
+        val unreadTotal = if (accountId == currentSessionAccountId) _chats.value.sumOf { it.unreadCount } else 0
         accountStore.upsertAccount(
             TelegramAccountSummary(
-                accountId = currentSessionAccountId,
+                accountId = accountId,
                 userId = userId,
                 displayName = displayName,
                 phoneMasked = phoneMasked,
                 username = username,
                 profilePhotoPath = profilePhotoPath,
                 unreadCount = unreadTotal,
-                isActive = true
+                isActive = accountId == currentSessionAccountId
             )
         )
         localCacheStore.upsertAccountCache(
             TgAccountCacheEntity(
-                accountId = currentSessionAccountId,
+                accountId = accountId,
                 tgUserId = userId,
                 displayName = displayName,
                 phoneMasked = phoneMasked,
                 username = username,
                 profilePhotoPath = profilePhotoPath,
                 unreadTotal = unreadTotal,
-                isActive = true
+                isActive = accountId == currentSessionAccountId
             )
         )
-        localCacheStore.markActiveAccount(currentSessionAccountId)
+        if (accountId == currentSessionAccountId) {
+            localCacheStore.markActiveAccount(accountId)
+        }
     }
 
     private suspend fun finalizeRemovedAccount(removedId: String) {
@@ -2000,6 +2260,75 @@ class TelegramRepository private constructor(
         accountStore.setActiveAccountId(nextActiveId)
         _activeAccountId.value = nextActiveId
         localCacheStore.markActiveAccount(nextActiveId)
+    }
+
+    private fun migrateTransferFileId(oldFileId: Int, newFileId: Int) {
+        if (oldFileId == newFileId) return
+        stagedPathsByFileId.remove(oldFileId)?.let { stagedPathsByFileId[newFileId] = it }
+        transferSpeeds.remove(oldFileId)?.let { transferSpeeds[newFileId] = it }
+        fileIdToMessageKey.remove(oldFileId)?.let { key ->
+            messageIdToTransferFileId[key] = newFileId
+            fileIdToMessageKey[newFileId] = key
+        }
+        synchronized(transferLock) {
+            val current = _fileTransfers.value.toMutableList()
+            val idx = current.indexOfFirst { it.fileId == oldFileId }
+            if (idx >= 0) {
+                current[idx] = current[idx].copy(
+                    fileId = newFileId,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+                _fileTransfers.value = current
+            }
+        }
+    }
+
+    private fun markChatUploadCompleted(fileId: Int) {
+        transferSpeeds.remove(fileId)
+        stagedPathsByFileId.remove(fileId)?.let {
+            mediaStaging.cleanupStagedFile(it, environment.stagingDir)
+        }
+        synchronized(transferLock) {
+            val current = _fileTransfers.value.toMutableList()
+            val idx = current.indexOfFirst { it.fileId == fileId }
+            if (idx >= 0) {
+                val existing = current[idx]
+                if (!existing.isCancelled && existing.errorMessage == null) {
+                    current[idx] = existing.copy(
+                        transferredBytes = max(existing.totalBytes, existing.transferredBytes),
+                        speedBytesPerSec = 0.0,
+                        etaSeconds = 0L,
+                        isActive = false,
+                        isCompleted = true,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                    _fileTransfers.value = current
+                }
+            }
+        }
+    }
+
+    private fun markChatUploadFailed(fileId: Int, reason: String) {
+        transferSpeeds.remove(fileId)
+        stagedPathsByFileId.remove(fileId)?.let {
+            mediaStaging.cleanupStagedFile(it, environment.stagingDir)
+        }
+        synchronized(transferLock) {
+            val current = _fileTransfers.value.toMutableList()
+            val idx = current.indexOfFirst { it.fileId == fileId }
+            if (idx >= 0) {
+                val existing = current[idx]
+                current[idx] = existing.copy(
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = 0L,
+                    isActive = false,
+                    isCompleted = false,
+                    errorMessage = reason,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+                _fileTransfers.value = current
+            }
+        }
     }
 
     private fun handleFileUpdate(file: File) {
@@ -2037,12 +2366,14 @@ class TelegramRepository private constructor(
             transferSpeeds.remove(fileId)
             activeDownloadFileIds.remove(fileId)
             if (isUpload) {
+                fileIdToMessageKey.remove(fileId)?.let { messageIdToTransferFileId.remove(it) }
                 stagedPathsByFileId.remove(fileId)?.let {
                     mediaStaging.cleanupStagedFile(it, environment.stagingDir)
                 }
             }
         }
 
+        val completedLocalPath = TdLibDtoMappers.completedFilePath(file)
         if (existing != null) {
             upsertTransfer(
                 existing.copy(
@@ -2052,15 +2383,14 @@ class TelegramRepository private constructor(
                     etaSeconds = eta,
                     isActive = isActive && !isCompleted,
                     isCompleted = isCompleted,
-                    localPath = file.local.path.takeIf { it.isNotBlank() } ?: existing.localPath,
+                    localPath = completedLocalPath ?: existing.localPath,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
             )
         }
 
-        val downloadedPath = file.local.path.takeIf { it.isNotBlank() }
-        if (downloadedPath != null) {
-            downloadedAvatarPathsByFileId[fileId] = downloadedPath
+        if (completedLocalPath != null) {
+            downloadedAvatarPathsByFileId[fileId] = completedLocalPath
         }
 
         var touchedAnyChat = false
@@ -2074,22 +2404,61 @@ class TelegramRepository private constructor(
                 publishChatMessages(chatId, updatedFile = file)
             }
         }
-        val avatarUsedInChats = downloadedPath != null && rawChats.values.any { c ->
-            c.photo?.small?.id == fileId ||
-                ((c.type as? dev.g000sha256.tdl.dto.ChatTypePrivate)?.userId?.let { rawUsers[it]?.profilePhoto?.small?.id == fileId } == true) ||
-                ((c.type as? ChatTypeSecret)?.userId?.let { rawUsers[it]?.profilePhoto?.small?.id == fileId } == true)
+
+        val meUser = meUserId.takeIf { it != 0L }?.let { rawUsers[it] }
+        val isMeAvatar = meAvatarFileIds.contains(fileId) ||
+            (meUser != null && (meUser.profilePhoto?.small?.id == fileId || meUser.profilePhoto?.big?.id == fileId))
+        if (isMeAvatar && completedLocalPath != null) {
+            val ready = _authState.value as? TdLibAuthState.Ready
+            if (ready != null && ready.profilePhotoPath != completedLocalPath) {
+                val updatedReady = ready.copy(profilePhotoPath = completedLocalPath)
+                _authState.value = updatedReady
+                val sessionAccountId = currentSessionAccountId
+                val expectedDriver = activeDriver
+                if (updatedReady.userId != 0L) {
+                    scope.launch {
+                        if (expectedDriver !== activeDriver || sessionAccountId != currentSessionAccountId) return@launch
+                        persistActiveAccountSummary(
+                            accountId = sessionAccountId,
+                            userId = updatedReady.userId,
+                            displayName = updatedReady.userDisplayName,
+                            phoneMasked = updatedReady.phoneMasked,
+                            username = updatedReady.username,
+                            profilePhotoPath = completedLocalPath
+                        )
+                    }
+                }
+            }
         }
-        if (avatarUsedInChats) {
+
+        val isAvatarFile = avatarFileIds.contains(fileId) || isMeAvatar
+        val avatarUsedInChats = completedLocalPath != null && rawChats.values.any { c ->
+            c.photo?.small?.id == fileId || c.photo?.big?.id == fileId ||
+                ((c.type as? dev.g000sha256.tdl.dto.ChatTypePrivate)?.userId?.let { uid ->
+                    val u = rawUsers[uid]
+                    u?.profilePhoto?.small?.id == fileId || u?.profilePhoto?.big?.id == fileId
+                } == true) ||
+                ((c.type as? ChatTypeSecret)?.userId?.let { uid ->
+                    val u = rawUsers[uid]
+                    u?.profilePhoto?.small?.id == fileId || u?.profilePhoto?.big?.id == fileId
+                } == true)
+        }
+        if (avatarUsedInChats || (isMeAvatar && completedLocalPath != null)) {
             publishSortedChats()
         }
-        if (downloadedPath != null && _contacts.value.any { c -> rawUsers[c.userId]?.profilePhoto?.small?.id == fileId }) {
+        if (completedLocalPath != null && _contacts.value.any { c ->
+                val u = rawUsers[c.userId]
+                u?.profilePhoto?.small?.id == fileId || u?.profilePhoto?.big?.id == fileId
+            }
+        ) {
             _contacts.value = _contacts.value.map { c ->
-                if (rawUsers[c.userId]?.profilePhoto?.small?.id == fileId) {
-                    c.copy(photoPath = downloadedPath)
+                val u = rawUsers[c.userId]
+                if (u?.profilePhoto?.small?.id == fileId || u?.profilePhoto?.big?.id == fileId) {
+                    c.copy(photoPath = completedLocalPath)
                 } else c
             }
         }
-        if (!touchedAnyChat && !avatarUsedInChats && existing == null && (isActive || isCompleted)) {
+        if (!touchedAnyChat && !avatarUsedInChats && !isAvatarFile && existing == null && (isActive || isCompleted)) {
             upsertTransfer(
                 TdLibFileTransfer(
                     fileId = fileId,
@@ -2103,7 +2472,7 @@ class TelegramRepository private constructor(
                     etaSeconds = eta,
                     isActive = isActive && !isCompleted,
                     isCompleted = isCompleted,
-                    localPath = downloadedPath
+                    localPath = completedLocalPath
                 )
             )
         }
@@ -2130,9 +2499,14 @@ class TelegramRepository private constructor(
             canPostChannelOverride = channelCanPostMap[chat.id]
         )
         if (!base.photoPath.isNullOrBlank()) return base
-        val avatarId = chat.photo?.small?.id
-            ?: base.privateUserId?.let { rawUsers[it]?.profilePhoto?.small?.id }
-        val resolved = avatarId?.let { downloadedAvatarPathsByFileId[it] }
+        val peerUser = base.privateUserId?.let { rawUsers[it] }
+        val candidateIds = listOfNotNull(
+            chat.photo?.small?.id,
+            chat.photo?.big?.id,
+            peerUser?.profilePhoto?.small?.id,
+            peerUser?.profilePhoto?.big?.id
+        )
+        val resolved = candidateIds.firstNotNullOfOrNull { downloadedAvatarPathsByFileId[it] }
         return if (resolved != null) base.copy(photoPath = resolved) else base
     }
 
@@ -2140,21 +2514,41 @@ class TelegramRepository private constructor(
         val base = TdLibDtoMappers.mapContact(user, blockedUserIds)
         if (!base.photoPath.isNullOrBlank()) return base
         val resolved = user.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] }
+            ?: user.profilePhoto?.big?.id?.let { downloadedAvatarPathsByFileId[it] }
         return if (resolved != null) base.copy(photoPath = resolved) else base
     }
 
-    private fun scheduleAvatarDownloadIfNeeded(driver: TdLibSessionDriver, file: File?) {
-        if (file == null) return
-        val path = file.local.path
-        if (path.isNotBlank()) {
-            downloadedAvatarPathsByFileId[file.id] = path
-            return
+    private fun scheduleAvatarDownloadIfNeeded(
+        driver: TdLibSessionDriver,
+        file: File?,
+        isMeAvatar: Boolean = false
+    ): String? {
+        if (file == null) return null
+        avatarFileIds.add(file.id)
+        if (isMeAvatar) {
+            meAvatarFileIds.add(file.id)
         }
+        val path = TdLibDtoMappers.completedFilePath(file)
+        if (path != null) {
+            downloadedAvatarPathsByFileId[file.id] = path
+            return path
+        }
+        val cached = downloadedAvatarPathsByFileId[file.id]
+        if (cached != null) return cached
+
         if (file.local.canBeDownloaded && !file.local.isDownloadingCompleted && autoDownloadAttemptedIds.add(file.id)) {
             scope.launch {
-                runCatching { driver.downloadFile(file.id, priority = 8) }
+                if (driver !== activeDriver) return@launch
+                val dl = runCatching { driver.downloadFile(file.id, priority = if (isMeAvatar) 16 else 8) }.getOrNull()
+                if (dl is TdlResult.Success) {
+                    if (driver !== activeDriver) return@launch
+                    handleFileUpdate(dl.result)
+                } else {
+                    autoDownloadAttemptedIds.remove(file.id)
+                }
             }
         }
+        return null
     }
 
     private fun scheduleMessageMediaAutoDownloadIfNeeded(driver: TdLibSessionDriver, msg: Message) {
@@ -2163,7 +2557,11 @@ class TelegramRepository private constructor(
         val thumbId = media.thumbnailFileId
         if (thumbId != null && media.thumbnailLocalPath.isNullOrBlank() && autoDownloadAttemptedIds.add(thumbId)) {
             scope.launch {
-                runCatching { driver.downloadFile(thumbId, priority = 12) }
+                if (driver !== activeDriver) return@launch
+                val dl = runCatching { driver.downloadFile(thumbId, priority = 12) }.getOrNull()
+                if (dl is TdlResult.Success && driver === activeDriver) {
+                    handleFileUpdate(dl.result)
+                }
             }
         }
         val shouldAutoDownloadMain = when {
@@ -2174,7 +2572,11 @@ class TelegramRepository private constructor(
         }
         if (shouldAutoDownloadMain && !media.isDownloadingCompleted && !media.isDownloadingActive && autoDownloadAttemptedIds.add(media.fileId)) {
             scope.launch {
-                runCatching { driver.downloadFile(media.fileId, priority = 10) }
+                if (driver !== activeDriver) return@launch
+                val dl = runCatching { driver.downloadFile(media.fileId, priority = 10) }.getOrNull()
+                if (dl is TdlResult.Success && driver === activeDriver) {
+                    handleFileUpdate(dl.result)
+                }
             }
         }
     }
@@ -2253,6 +2655,7 @@ class TelegramRepository private constructor(
     }
 
     private fun clearInMemoryCaches() {
+        meUserId = 0L
         rawChats.clear()
         archivedChatIds.clear()
         channelCanPostMap.clear()
@@ -2260,10 +2663,15 @@ class TelegramRepository private constructor(
         rawMessages.clear()
         blockedUserIds.clear()
         transferSpeeds.clear()
+        stagedPathsByFileId.clear()
         activeUploadUriKeys.clear()
         activeDownloadFileIds.clear()
         autoDownloadAttemptedIds.clear()
         downloadedAvatarPathsByFileId.clear()
+        avatarFileIds.clear()
+        meAvatarFileIds.clear()
+        messageIdToTransferFileId.clear()
+        fileIdToMessageKey.clear()
         _chats.value = emptyList()
         _messagesByChat.value = emptyMap()
         _contacts.value = emptyList()

@@ -262,6 +262,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val forwardedCalls = mutableListOf<Triple<Long, Long, LongArray>>()
     val cancelledUploadIds = mutableListOf<Int>()
     val cancelledDownloadIds = mutableListOf<Int>()
+    val downloadedFileIds = mutableListOf<Int>()
     val deletedMessagesCalls = mutableListOf<Pair<Long, List<Long>>>()
     val reactionAdditions = mutableListOf<Triple<Long, Long, String>>()
     val pinnedCalls = mutableListOf<Pair<Long, Long>>()
@@ -334,6 +335,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var nextDownloadFileResult: TdlResult<File> = tdlSuccess(
         TdLibTestFactories.makeFile(id = 88, size = 5_000L, isDownloadingActive = true, isDownloadingCompleted = false, downloadedSize = 1_000L)
     )
+    var downloadFileProvider: ((Int) -> TdlResult<File>)? = null
 
     private var currentAuthState: AuthorizationState = AuthorizationStateWaitTdlibParameters()
 
@@ -361,6 +363,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     fun emitSendFailed(oldMessageId: Long, message: Message, code: Int, reason: String) {
         _msgSendFailedUpdates.tryEmit(UpdateMessageSendFailed(message, oldMessageId, dev.g000sha256.tdl.dto.Error(code, reason)))
+    }
+
+    fun emitMessageContent(chatId: Long, messageId: Long, newContent: MessageContent) {
+        _msgContentUpdates.tryEmit(UpdateMessageContent(chatId, messageId, newContent))
     }
 
     fun emitReadOutbox(chatId: Long, lastReadOutboxId: Long) {
@@ -570,7 +576,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(Messages(forwarded.size, forwarded.toTypedArray()))
     }
 
-    override suspend fun downloadFile(fileId: Int, priority: Int): TdlResult<File> = nextDownloadFileResult
+    override suspend fun downloadFile(fileId: Int, priority: Int): TdlResult<File> {
+        downloadedFileIds.add(fileId)
+        return downloadFileProvider?.invoke(fileId) ?: nextDownloadFileResult
+    }
 
     override suspend fun cancelDownloadFile(fileId: Int): TdlResult<Ok> {
         cancelledDownloadIds.add(fileId)
@@ -937,7 +946,8 @@ internal object TdLibTestFactories {
         lastName: String = "",
         username: String? = null,
         phone: String = "8801700000000",
-        status: UserStatus = UserStatusOnline(expires = Int.MAX_VALUE)
+        status: UserStatus = UserStatusOnline(expires = Int.MAX_VALUE),
+        profilePhoto: dev.g000sha256.tdl.dto.ProfilePhoto? = null
     ): User = User(
         id = id,
         firstName = firstName,
@@ -945,7 +955,7 @@ internal object TdLibTestFactories {
         usernames = username?.let { Usernames(arrayOf(it), emptyArray(), it, emptyArray(), "") },
         phoneNumber = phone,
         status = status,
-        profilePhoto = null,
+        profilePhoto = profilePhoto,
         accentColorId = 0,
         backgroundCustomEmojiId = 0L,
         upgradedGiftColors = null,
@@ -968,18 +978,43 @@ internal object TdLibTestFactories {
         addedToAttachmentMenu = false
     )
 
+    fun makeProfilePhoto(
+        id: Long,
+        smallFile: File,
+        bigFile: File = smallFile
+    ): dev.g000sha256.tdl.dto.ProfilePhoto = dev.g000sha256.tdl.dto.ProfilePhoto(
+        id = id,
+        small = smallFile,
+        big = bigFile,
+        minithumbnail = null,
+        hasAnimation = false,
+        isPersonal = false
+    )
+
+    fun makeChatPhoto(
+        smallFile: File,
+        bigFile: File = smallFile
+    ): dev.g000sha256.tdl.dto.ChatPhotoInfo = dev.g000sha256.tdl.dto.ChatPhotoInfo(
+        small = smallFile,
+        big = bigFile,
+        minithumbnail = null,
+        hasAnimation = false,
+        isPersonal = false
+    )
+
     fun makeChat(
         id: Long,
         title: String,
         privateUserId: Long = 200L,
         unreadCount: Int = 0,
         lastReadOutboxId: Long = 0L,
-        lastMessage: Message? = null
+        lastMessage: Message? = null,
+        photo: dev.g000sha256.tdl.dto.ChatPhotoInfo? = null
     ): Chat = Chat(
         id = id,
         type = ChatTypePrivate(privateUserId),
         title = title,
-        photo = null,
+        photo = photo,
         accentColorId = 0,
         backgroundCustomEmojiId = 0L,
         upgradedGiftColors = null,

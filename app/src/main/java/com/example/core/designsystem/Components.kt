@@ -51,6 +51,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -187,7 +190,12 @@ fun BlackMonogramTile(
         Brush.verticalGradient(listOf(pair.first, pair.second))
     }
 
-    val localPhoto = photoPath?.let { File(it) }?.takeIf { it.exists() }
+    val localPhoto = remember(photoPath) {
+        photoPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    }
+    var imageLoadFailed by remember(localPhoto?.absolutePath, localPhoto?.lastModified()) {
+        mutableStateOf(false)
+    }
 
     Box(modifier = modifier.size(sizeDp.dp)) {
         Box(
@@ -197,20 +205,20 @@ fun BlackMonogramTile(
                 .background(brush),
             contentAlignment = Alignment.Center
         ) {
-            if (localPhoto != null) {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = (sizeDp * 0.36f).sp
+            )
+            if (localPhoto != null && !imageLoadFailed) {
                 AsyncImage(
                     model = localPhoto,
                     contentDescription = clean,
                     contentScale = ContentScale.Crop,
+                    onError = { imageLoadFailed = true },
                     modifier = Modifier.matchParentSize()
-                )
-            } else {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = (sizeDp * 0.36f).sp
                 )
             }
         }

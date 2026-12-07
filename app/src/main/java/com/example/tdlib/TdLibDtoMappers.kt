@@ -76,6 +76,9 @@ import dev.g000sha256.tdl.dto.UserTypeBot
 
 internal object TdLibDtoMappers {
 
+    fun completedFilePath(file: File?): String? =
+        file?.takeIf { it.local.isDownloadingCompleted && it.local.path.isNotBlank() }?.local?.path
+
     fun mapConnectionState(state: ConnectionState): TdLibConnectionState = when (state) {
         is ConnectionStateWaitingForNetwork -> TdLibConnectionState.WAITING_FOR_NETWORK
         is ConnectionStateConnecting -> TdLibConnectionState.CONNECTING
@@ -148,8 +151,10 @@ internal object TdLibDtoMappers {
         val isMuted = chat.notificationSettings.muteFor > 0
         val isChannel = (chat.type as? ChatTypeSupergroup)?.isChannel == true
 
-        val chatPhotoPath = chat.photo?.small?.local?.path?.takeIf { it.isNotBlank() }
-            ?: peerUser?.profilePhoto?.small?.local?.path?.takeIf { it.isNotBlank() }
+        val chatPhotoPath = completedFilePath(chat.photo?.small)
+            ?: completedFilePath(chat.photo?.big)
+            ?: completedFilePath(peerUser?.profilePhoto?.small)
+            ?: completedFilePath(peerUser?.profilePhoto?.big)
 
         return TdLibChat(
             id = chat.id,
@@ -271,7 +276,8 @@ internal object TdLibDtoMappers {
             statusLabel = statusLabel,
             isBot = user.type is UserTypeBot,
             isBlocked = blockedUserIds.contains(user.id),
-            photoPath = user.profilePhoto?.small?.local?.path?.takeIf { it.isNotBlank() }
+            photoPath = completedFilePath(user.profilePhoto?.small)
+                ?: completedFilePath(user.profilePhoto?.big)
         )
     }
 
@@ -355,13 +361,13 @@ internal object TdLibDtoMappers {
     fun mapFileToMedia(file: File, previous: TdLibMediaAttachment): TdLibMediaAttachment {
         if (previous.thumbnailFileId == file.id) {
             return previous.copy(
-                thumbnailLocalPath = file.local.path.takeIf { it.isNotBlank() } ?: previous.thumbnailLocalPath
+                thumbnailLocalPath = completedFilePath(file) ?: previous.thumbnailLocalPath
             )
         }
         val total = maxOf(file.expectedSize, file.size, previous.expectedSizeBytes)
         return previous.copy(
             expectedSizeBytes = total,
-            localPath = file.local.path.takeIf { it.isNotBlank() } ?: previous.localPath,
+            localPath = completedFilePath(file) ?: previous.localPath,
             isDownloadingActive = file.local.isDownloadingActive,
             isDownloadingCompleted = file.local.isDownloadingCompleted,
             downloadedBytes = file.local.downloadedSize,
@@ -551,7 +557,7 @@ internal object TdLibDtoMappers {
             fileName = name,
             mimeType = mime,
             expectedSizeBytes = total,
-            localPath = file.local.path.takeIf { it.isNotBlank() },
+            localPath = completedFilePath(file),
             isDownloadingActive = file.local.isDownloadingActive,
             isDownloadingCompleted = file.local.isDownloadingCompleted,
             downloadedBytes = file.local.downloadedSize,
@@ -560,7 +566,7 @@ internal object TdLibDtoMappers {
             uploadedBytes = file.remote.uploadedSize,
             voiceDurationSec = voiceDuration,
             thumbnailFileId = thumbFile?.id,
-            thumbnailLocalPath = thumbFile?.local?.path?.takeIf { it.isNotBlank() },
+            thumbnailLocalPath = completedFilePath(thumbFile),
             isSticker = isSticker,
             isAnimation = isAnimation
         )

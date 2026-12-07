@@ -125,6 +125,9 @@ class AndroidTelegramMediaStaging @Inject constructor(
                     val mime = guessMimeFromExtension(directFile.name)
                     val kind = classifyKind(mime, directFile.name)
                     val meta = probeMediaMetadata(directFile.absolutePath, kind)
+                    val isInStagingDir = runCatching {
+                        directFile.parentFile?.canonicalPath == stagingDir.canonicalPath
+                    }.getOrDefault(false)
                     return@withContext StagedTdLibMedia(
                         localPath = directFile.absolutePath,
                         fileName = directFile.name,
@@ -137,7 +140,7 @@ class AndroidTelegramMediaStaging @Inject constructor(
                         durationSec = meta.durationSec,
                         title = meta.title,
                         performer = meta.performer,
-                        isTemporaryCopy = false
+                        isTemporaryCopy = isInStagingDir
                     )
                 }
             }

@@ -429,7 +429,8 @@ fun BlackMessengerNavHost(
                             CallsScreen(
                                 onBack = { navController.popBackStack() },
                                 onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) }
+                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                onOpenChat = { chat -> openChatDetail(chat) }
                             )
                         }
                         composable<ProfileRoute> {
@@ -462,6 +463,11 @@ fun BlackMessengerNavHost(
                                 onReplayOnboarding = {
                                     navController.navigate(OnboardingRoute) {
                                         popUpTo<HomeRoute> { inclusive = true }
+                                    }
+                                },
+                                onAddAccount = {
+                                    drawerViewModel.startAddAccount {
+                                        navController.navigate(LoginRoute) { launchSingleTop = true }
                                     }
                                 }
                             )
@@ -613,7 +619,9 @@ private fun TelegramNavigationDrawerSheet(
     onNavigate: (Any) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
-    var isAccountsExpanded by remember { mutableStateOf(false) }
+    var isAccountsExpanded by remember(drawerTelemetry.accounts.size) {
+        mutableStateOf(drawerTelemetry.accounts.size > 1)
+    }
     var accountPendingRemoval by remember { mutableStateOf<TelegramAccountSummary?>(null) }
 
     ModalDrawerSheet(
@@ -633,7 +641,6 @@ private fun TelegramNavigationDrawerSheet(
                     .fillMaxWidth()
                     .background(ext.drawerHeaderBackground)
                     .statusBarsPadding()
-                    .clickable { onHeaderClick() }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -642,11 +649,18 @@ private fun TelegramNavigationDrawerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
-                    BlackMonogramTile(
-                        name = drawerTelemetry.displayName,
-                        sizeDp = 64,
-                        photoPath = drawerTelemetry.profilePhotoPath
-                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onHeaderClick() }
+                            .testTag("drawer_profile_avatar_btn")
+                    ) {
+                        BlackMonogramTile(
+                            name = drawerTelemetry.displayName,
+                            sizeDp = 64,
+                            photoPath = drawerTelemetry.profilePhotoPath
+                        )
+                    }
                     IconButton(
                         onClick = onToggleTheme,
                         modifier = Modifier
