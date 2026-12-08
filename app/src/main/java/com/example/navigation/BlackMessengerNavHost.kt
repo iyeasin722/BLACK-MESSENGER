@@ -502,7 +502,8 @@ fun BlackMessengerNavHost(
                                 title = args.title,
                                 onBack = { navController.popBackStack() },
                                 onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) }
+                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                onOpenChat = { chat -> openChatDetail(chat) }
                             )
                         }
                         composable<UploadManagerRoute> {

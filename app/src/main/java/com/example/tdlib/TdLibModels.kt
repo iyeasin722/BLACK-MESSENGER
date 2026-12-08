@@ -6,7 +6,10 @@ import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ContactProfile
 import com.example.core.model.MessageDeliveryStatus
+import com.example.core.model.MessageInlineButtonUi
+import com.example.core.model.MessagePollUi
 import com.example.core.model.MessageReactionUi
+import com.example.core.model.MessageTextEntityUi
 import com.example.upload.UploadPipeline
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
@@ -52,7 +55,20 @@ sealed interface TdLibAuthState {
     data class WaitCode(
         val phoneNumberMasked: String,
         val deliveryMethod: String = "Telegram / SMS",
-        val timeoutSec: Int = 0
+        val timeoutSec: Int = 0,
+        val canResend: Boolean = true
+    ) : TdLibAuthState
+
+    data class WaitEmailAddress(
+        val allowAppleId: Boolean = false,
+        val allowGoogleId: Boolean = false
+    ) : TdLibAuthState
+
+    data class WaitEmailCode(
+        val emailPattern: String = "",
+        val length: Int = 6,
+        val allowAppleId: Boolean = false,
+        val allowGoogleId: Boolean = false
     ) : TdLibAuthState
 
     data class WaitRegistration(
@@ -132,6 +148,18 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
         upper.contains("PASSWORD_HASH_INVALID") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_PASSWORD,
             "Incorrect two-step verification password. Check your password or hint and try again."
+        )
+        upper.contains("CAN'T BE RESEND") || upper.contains("CANNOT BE RESEND") || upper.contains("CODE_RESEND") -> TdLibAuthError(
+            TdLibAuthErrorKind.RATE_LIMIT,
+            "Telegram delivered this code directly in your Telegram app or call, so SMS resend isn't available."
+        )
+        upper.contains("EMAIL_INVALID") || upper.contains("EMAIL_NOT_ALLOWED") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_PHONE,
+            "Please enter a valid email address supported by Telegram."
+        )
+        upper.contains("EMAIL_VERIFY") || upper.contains("EMAIL_CODE") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_CODE,
+            "Invalid email verification code. Check your inbox and try again."
         )
         upper.contains("RECOVERY_CODE_INVALID") || upper.contains("CODE_INVALID") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_CODE,
@@ -284,7 +312,12 @@ data class TdLibMessage(
     val replyToSender: String? = null,
     val replyToSnippet: String? = null,
     val forwardFromLabel: String? = null,
-    val media: TdLibMediaAttachment? = null
+    val media: TdLibMediaAttachment? = null,
+    val textEntities: List<MessageTextEntityUi> = emptyList(),
+    val inlineKeyboardRows: List<List<MessageInlineButtonUi>> = emptyList(),
+    val poll: MessagePollUi? = null,
+    val viaBotUserId: Long = 0L,
+    val isScheduled: Boolean = false
 ) {
     fun toChatMessage(): ChatMessage {
         val status = when {
@@ -330,9 +363,40 @@ data class TdLibMessage(
             thumbnailLocalPath = media?.thumbnailLocalPath,
             attachmentMimeType = media?.mimeType,
             isSticker = media?.isSticker == true,
-            isAnimation = media?.isAnimation == true
+            isAnimation = media?.isAnimation == true,
+            textEntities = textEntities,
+            inlineKeyboardRows = inlineKeyboardRows,
+            poll = poll,
+            viaBotUserId = viaBotUserId,
+            isScheduled = isScheduled
         )
     }
+}
+
+data class TelegramWebAppLaunch(
+    val launchId: Long,
+    val url: String,
+    val title: String,
+    val botUserId: Long = 0L
+)
+
+sealed interface TelegramLinkResolution {
+    data class OpenChat(
+        val chat: ChatSummary,
+        val notice: String? = null
+    ) : TelegramLinkResolution
+
+    data class OpenWebApp(
+        val launch: TelegramWebAppLaunch
+    ) : TelegramLinkResolution
+
+    data class OpenExternalUrl(
+        val url: String
+    ) : TelegramLinkResolution
+
+    data class Notice(
+        val message: String
+    ) : TelegramLinkResolution
 }
 
 data class TdLibContact(
@@ -359,6 +423,30 @@ data class TdLibContact(
         photoPath = photoPath
     )
 }
+
+data class TdLibPeerProfile(
+    val userId: Long,
+    val firstName: String,
+    val lastName: String,
+    val displayName: String,
+    val username: String?,
+    val allUsernames: List<String> = emptyList(),
+    val phoneNumber: String,
+    val bio: String = "",
+    val birthdateLabel: String? = null,
+    val statusLabel: String,
+    val isOnline: Boolean = false,
+    val isBot: Boolean = false,
+    val isVerified: Boolean = false,
+    val isPremium: Boolean = false,
+    val isContact: Boolean = false,
+    val isMutualContact: Boolean = false,
+    val isBlocked: Boolean = false,
+    val canBeCalled: Boolean = false,
+    val groupInCommonCount: Int = 0,
+    val photoPath: String? = null,
+    val botDescription: String? = null
+)
 
 data class TdLibFileTransfer(
     val fileId: Int,

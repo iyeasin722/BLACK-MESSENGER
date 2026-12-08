@@ -34,12 +34,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
@@ -47,15 +51,25 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,8 +119,11 @@ import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.model.AttachmentKind
+import com.example.core.model.BotReplyButtonUi
 import com.example.core.model.ChatMessage
+import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
+import com.example.core.model.MessageInlineButtonUi
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAdminAction
 import com.example.ui.theme.BlackMessengerTheme
@@ -122,6 +139,7 @@ fun ChatDetailScreen(
     onBack: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
+    onOpenChat: (ChatSummary) -> Unit = {},
     viewModel: ChatDetailViewModel = hiltViewModel()
 ) {
     LaunchedEffect(chatId, title) {
@@ -200,16 +218,41 @@ fun ChatDetailScreen(
         onToggleMuteChat = viewModel::toggleMuteChat,
         onCloseSecretChat = viewModel::closeSecretChat,
         onLeaveChat = { viewModel.leaveCurrentChat(onBack) },
-        onBlockPeer = viewModel::blockPeerUser,
+        onBlockPeer = viewModel::toggleBlockPeer,
         onOpenGroupInfo = viewModel::openGroupInfoSheet,
         onDismissGroupInfo = viewModel::dismissGroupInfoSheet,
         onUpdateGroupInfo = viewModel::updateGroupInfo,
         onApplyAdminAction = viewModel::applyMemberAdminAction,
+        onOpenPeerProfile = { uid -> viewModel.openPeerProfile(uid) },
+        onDismissPeerProfile = viewModel::dismissPeerProfile,
+        onAddPeerContact = viewModel::addPeerAsContact,
+        onRemovePeerContact = viewModel::removePeerFromContacts,
+        onDismissPeerContactBanner = viewModel::dismissPeerContactBanner,
+        onStartPeerSecretChat = { viewModel.startSecretChatWithPeer(onOpenChat) },
         onDismissFeedback = {
             micDeniedBanner = null
             viewModel.dismissFeedbackBanner()
         },
-        onRetryLoad = viewModel::retryLoad
+        onRetryLoad = viewModel::retryLoad,
+        onStartBot = { viewModel.startBot() },
+        onSendBotCommand = viewModel::sendBotCommand,
+        onInlineButtonClick = { msg, btn, copyAction ->
+            viewModel.pressInlineButton(msg, btn, onOpenChat, copyAction)
+        },
+        onReplyKeyboardClick = viewModel::pressReplyButton,
+        onToggleReplyKeyboardHidden = viewModel::toggleReplyKeyboardHidden,
+        onLaunchBotMenuWebApp = viewModel::launchBotMenuWebApp,
+        onCloseWebApp = viewModel::closeWebApp,
+        onDismissCallbackAlert = viewModel::dismissCallbackAlert,
+        onVotePoll = viewModel::votePoll,
+        onTranslateMessage = viewModel::translateMessage,
+        onSelectTranslationLang = viewModel::setTranslationTargetLang,
+        onLinkClick = { raw -> viewModel.handleClickedLink(raw, onOpenChat) },
+        onToggleGhostRead = viewModel::toggleGhostRead,
+        onMarkChatReadNow = viewModel::markChatReadNow,
+        onClearGhostEvents = viewModel::clearGhostEvents,
+        onScheduleMessage = viewModel::sendScheduledMessage,
+        onCreatePoll = viewModel::createPoll
     )
 }
 
@@ -248,8 +291,31 @@ fun ChatDetailContent(
     onDismissGroupInfo: () -> Unit = {},
     onUpdateGroupInfo: (String, String) -> Unit = { _, _ -> },
     onApplyAdminAction: (Long, TdLibAdminAction) -> Unit = { _, _ -> },
+    onOpenPeerProfile: (Long?) -> Unit = {},
+    onDismissPeerProfile: () -> Unit = {},
+    onAddPeerContact: (String, String) -> Unit = { _, _ -> },
+    onRemovePeerContact: () -> Unit = {},
+    onDismissPeerContactBanner: () -> Unit = {},
+    onStartPeerSecretChat: () -> Unit = {},
     onDismissFeedback: () -> Unit = {},
-    onRetryLoad: () -> Unit = {}
+    onRetryLoad: () -> Unit = {},
+    onStartBot: () -> Unit = {},
+    onSendBotCommand: (String) -> Unit = {},
+    onInlineButtonClick: (ChatMessage, MessageInlineButtonUi, (String) -> Unit) -> Unit = { _, _, _ -> },
+    onReplyKeyboardClick: (BotReplyButtonUi) -> Unit = {},
+    onToggleReplyKeyboardHidden: (Boolean) -> Unit = {},
+    onLaunchBotMenuWebApp: () -> Unit = {},
+    onCloseWebApp: () -> Unit = {},
+    onDismissCallbackAlert: () -> Unit = {},
+    onVotePoll: (ChatMessage, Int) -> Unit = { _, _ -> },
+    onTranslateMessage: (ChatMessage) -> Unit = {},
+    onSelectTranslationLang: (String) -> Unit = {},
+    onLinkClick: (String) -> Unit = {},
+    onToggleGhostRead: (Boolean) -> Unit = {},
+    onMarkChatReadNow: () -> Unit = {},
+    onClearGhostEvents: () -> Unit = {},
+    onScheduleMessage: (Int) -> Unit = {},
+    onCreatePoll: (String, List<String>, Boolean, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -261,6 +327,11 @@ fun ChatDetailContent(
     var menuExpanded by remember { mutableStateOf(false) }
     var activeMediaMessageId by remember { mutableStateOf<String?>(null) }
     var pendingDestructiveAction by remember { mutableStateOf<String?>(null) }
+    var showBotCommandsSheet by remember { mutableStateOf(false) }
+    var showPowerToolsSheet by remember { mutableStateOf(false) }
+    var showCreatePollDialog by remember { mutableStateOf(false) }
+    var showAddContactDialog by remember { mutableStateOf(false) }
+    val isBotChat = chatMeta?.isBot == true || chatMeta?.chatType == ChatType.BOT || state.botInfo != null
 
     BackHandler(enabled = state.isInChatSearchActive) {
         onToggleSearch(false)
@@ -345,11 +416,18 @@ fun ChatDetailContent(
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                            val isGroupOrChannel = chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL
+                            val canOpenHeaderProfile = isGroupOrChannel || chatMeta?.privateUserId != null
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable(enabled = chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
-                                        onOpenGroupInfo()
+                                    .testTag("chat_header_profile_btn")
+                                    .clickable(enabled = canOpenHeaderProfile) {
+                                        if (isGroupOrChannel) {
+                                            onOpenGroupInfo()
+                                        } else {
+                                            chatMeta?.privateUserId?.let { onOpenPeerProfile(it) }
+                                        }
                                     },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -391,12 +469,26 @@ fun ChatDetailContent(
                                 Icon(Icons.Filled.Search, contentDescription = "Search messages", tint = accent)
                             }
                             IconButton(
-                                onClick = onOpenUploadManager,
+                                onClick = { showPowerToolsSheet = true },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("chat_detail_uploads_btn")
+                                    .testTag("chat_power_tools_btn")
                             ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = "Transfer queue", tint = accent)
+                                val powerCount = state.ghostEvents.size
+                                BadgedBox(
+                                    badge = {
+                                        if (state.ghostReadEnabled || powerCount > 0) {
+                                            Badge(
+                                                containerColor = if (state.ghostReadEnabled) ext.warning else accent,
+                                                contentColor = Color(0xFF061018)
+                                            ) {
+                                                Text(if (powerCount > 0) powerCount.toString() else "G")
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = "BLACK+ Power Tools", tint = accent)
+                                }
                             }
                             Box {
                                 IconButton(
@@ -411,6 +503,41 @@ fun ChatDetailContent(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("BLACK+ Power Tools") },
+                                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = accent) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            showPowerToolsSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Create Poll") },
+                                        leadingIcon = { Icon(Icons.Filled.Poll, contentDescription = null, tint = accent) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            showCreatePollDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Transfer Queue") },
+                                        leadingIcon = { Icon(Icons.Filled.CloudUpload, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenUploadManager()
+                                        },
+                                        modifier = Modifier.testTag("chat_detail_uploads_btn")
+                                    )
+                                    if (isBotChat) {
+                                        DropdownMenuItem(
+                                            text = { Text("Bot Commands & Mini App") },
+                                            leadingIcon = { Icon(Icons.Filled.SmartToy, contentDescription = null, tint = accent) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showBotCommandsSheet = true
+                                            }
+                                        )
+                                    }
                                     if (chatMeta?.privateUserId != null &&
                                         (!state.peerPhoneNumber.isNullOrBlank() || !state.peerUsername.isNullOrBlank())
                                     ) {
@@ -488,11 +615,49 @@ fun ChatDetailContent(
                                     }
                                     if (chatMeta?.privateUserId != null) {
                                         DropdownMenuItem(
-                                            text = { Text("Block User on Telegram", color = ext.danger) },
+                                            text = { Text("View Profile") },
+                                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null, tint = accent) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onOpenPeerProfile(chatMeta.privateUserId)
+                                            }
+                                        )
+                                        if (!isBotChat) {
+                                            if (!state.isPeerContact) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Add to Contacts") },
+                                                    leadingIcon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = ext.success) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        showAddContactDialog = true
+                                                    }
+                                                )
+                                            } else {
+                                                DropdownMenuItem(
+                                                    text = { Text("Remove from Contacts", color = ext.danger) },
+                                                    leadingIcon = { Icon(Icons.Filled.PersonRemove, contentDescription = null, tint = ext.danger) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        pendingDestructiveAction = "remove_contact"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (state.isPeerBlocked) "Unblock User on Telegram" else "Block User on Telegram",
+                                                    color = ext.danger
+                                                )
+                                            },
                                             leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger) },
                                             onClick = {
                                                 menuExpanded = false
-                                                pendingDestructiveAction = "block_user"
+                                                if (state.isPeerBlocked) {
+                                                    onBlockPeer()
+                                                } else {
+                                                    pendingDestructiveAction = "block_user"
+                                                }
                                             }
                                         )
                                     }
@@ -500,6 +665,140 @@ fun ChatDetailContent(
                             }
                         }
                         HorizontalDivider(thickness = 1.dp, color = ext.divider)
+                        if (chatMeta?.privateUserId != null &&
+                            !isBotChat &&
+                            !state.isPeerContact &&
+                            !state.isPeerContactBannerDismissed
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { showAddContactDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chat_add_contact_bar_btn")
+                                ) {
+                                    Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add Contact", color = accent, fontWeight = FontWeight.SemiBold)
+                                }
+                                Box(modifier = Modifier.width(1.dp).height(20.dp).background(ext.divider))
+                                TextButton(
+                                    onClick = {
+                                        if (state.isPeerBlocked) {
+                                            onBlockPeer()
+                                        } else {
+                                            pendingDestructiveAction = "block_user"
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chat_block_bar_btn")
+                                ) {
+                                    Icon(Icons.Filled.Block, contentDescription = null, tint = ext.danger, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (state.isPeerBlocked) "Unblock User" else "Block User",
+                                        color = ext.danger,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismissPeerContactBanner,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chat_dismiss_contact_bar_btn")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Dismiss contact suggestion", tint = ext.subtleText, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                        }
+                        if (isBotChat) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onStartBot() }
+                                        .testTag("bot_bar_start_btn"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = accent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                                        Text("Start Bot", style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showBotCommandsSheet = true }
+                                        .testTag("bot_bar_commands_btn"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ext.cardSurface,
+                                    border = BorderStroke(1.dp, ext.cardBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Filled.MenuBook, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = if (state.botInfo?.commands?.isNotEmpty() == true) {
+                                                "Commands (${state.botInfo.commands.size})"
+                                            } else "Commands",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                if (!state.botInfo?.menuButtonUrl.isNullOrBlank()) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onLaunchBotMenuWebApp() }
+                                            .testTag("bot_bar_webapp_btn"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ext.telegramAccent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, ext.telegramAccent.copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Apps, contentDescription = null, tint = ext.telegramAccent, modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = state.botInfo?.menuButtonText?.ifBlank { "Open Mini App" } ?: "Open Mini App",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ext.telegramAccent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                        }
                     }
                 }
             }
@@ -700,6 +999,8 @@ fun ChatDetailContent(
                                     message = message,
                                     accent = accent,
                                     isPlayingAudio = isPlaying,
+                                    translatedText = state.translatedTextsByMsgId[message.id],
+                                    isTranslating = message.id in state.translatingMsgIds,
                                     onToggleAudio = { onToggleAudioPlayback(message) },
                                     onOpenMedia = {
                                         when (message.attachmentKind) {
@@ -730,6 +1031,14 @@ fun ChatDetailContent(
                                         }
                                     },
                                     onJumpToMessage = { replyId -> scrollToNumericMessage(replyId) },
+                                    onLinkClick = onLinkClick,
+                                    onInlineButtonClick = { btn ->
+                                        onInlineButtonClick(message, btn) { textToCopy ->
+                                            clipboardManager.setText(AnnotatedString(textToCopy))
+                                        }
+                                    },
+                                    onVotePoll = { optIdx -> onVotePoll(message, optIdx) },
+                                    onTranslate = { onTranslateMessage(message) },
                                     onCopyText = { textToCopy ->
                                         clipboardManager.setText(AnnotatedString(textToCopy))
                                         Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
@@ -903,6 +1212,22 @@ fun ChatDetailContent(
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (isBotChat) {
+                                    IconButton(
+                                        onClick = { showBotCommandsSheet = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("composer_bot_cmd_btn")
+                                    ) {
+                                        Icon(Icons.Filled.SmartToy, contentDescription = "Bot commands", tint = accent)
+                                    }
+                                }
+                                if (state.replyKeyboard != null && state.isReplyKeyboardHidden) {
+                                    IconButton(
+                                        onClick = { onToggleReplyKeyboardHidden(false) },
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("show_bot_keyboard_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Keyboard, contentDescription = "Show bot keyboard", tint = accent)
+                                    }
+                                }
                                 IconButton(
                                     onClick = onPickMedia,
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("pick_media_btn")
@@ -973,6 +1298,15 @@ fun ChatDetailContent(
                                     }
                                 }
                             }
+                            if (state.replyKeyboard != null && !state.isReplyKeyboardHidden) {
+                                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                                BotReplyKeyboardBar(
+                                    keyboard = state.replyKeyboard,
+                                    accent = accent,
+                                    onButtonClick = onReplyKeyboardClick,
+                                    onHide = { onToggleReplyKeyboardHidden(true) }
+                                )
+                            }
                         }
                     }
                 }
@@ -1002,7 +1336,48 @@ fun ChatDetailContent(
             isLoading = state.isLoadingGroupInfo,
             onDismiss = onDismissGroupInfo,
             onUpdateInfo = onUpdateGroupInfo,
-            onAdminAction = onApplyAdminAction
+            onAdminAction = onApplyAdminAction,
+            onMemberClick = { memberId ->
+                onDismissGroupInfo()
+                onOpenPeerProfile(memberId)
+            }
+        )
+    }
+
+    if (state.showPeerProfileSheet) {
+        val targetIsSameChatPeer = state.peerProfile == null || state.peerProfile.userId == chatMeta?.privateUserId
+        PeerProfileBottomSheet(
+            profile = state.peerProfile,
+            isLoading = state.isLoadingPeerProfile,
+            fallbackName = state.title,
+            fallbackPhotoPath = if (targetIsSameChatPeer) chatMeta?.photoPath else null,
+            isMuted = targetIsSameChatPeer && chatMeta?.isMuted == true,
+            canToggleMute = targetIsSameChatPeer && chatMeta != null,
+            canStartSecretChat = true,
+            onDismiss = onDismissPeerProfile,
+            onMessageClick = onDismissPeerProfile,
+            onAddOrEditContact = { first, last -> onAddPeerContact(first, last) },
+            onRemoveContact = onRemovePeerContact,
+            onToggleBlock = onBlockPeer,
+            onToggleMute = onToggleMuteChat,
+            onStartSecretChat = onStartPeerSecretChat,
+            onLinkClick = onLinkClick
+        )
+    }
+
+    if (showAddContactDialog) {
+        val nameParts = state.title.trim().split(" ", limit = 2)
+        AddOrEditContactDialog(
+            title = "Add Contact",
+            requirePhoneOrUsername = false,
+            initialFirstName = nameParts.getOrElse(0) { "" },
+            initialLastName = nameParts.getOrElse(1) { "" },
+            confirmLabel = "Add Contact",
+            onConfirm = { _, first, last ->
+                showAddContactDialog = false
+                onAddPeerContact(first, last)
+            },
+            onDismiss = { showAddContactDialog = false }
         )
     }
 
@@ -1017,6 +1392,11 @@ fun ChatDetailContent(
                 "Block ${state.title}?",
                 "Blocked users cannot send you messages or see your online status.",
                 "Block User"
+            )
+            "remove_contact" -> Triple(
+                "Remove ${state.title}?",
+                "Remove this user from your Telegram contacts?",
+                "Remove Contact"
             )
             else -> Triple(
                 "Leave ${chatMeta?.chatType?.label ?: "Chat"}?",
@@ -1036,6 +1416,7 @@ fun ChatDetailContent(
                         when (action) {
                             "close_secret" -> onCloseSecretChat()
                             "block_user" -> onBlockPeer()
+                            "remove_contact" -> onRemovePeerContact()
                             else -> onLeaveChat()
                         }
                     },
@@ -1048,6 +1429,73 @@ fun ChatDetailContent(
             dismissButton = {
                 TextButton(onClick = { pendingDestructiveAction = null }) {
                     Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
+    }
+
+    if (showBotCommandsSheet) {
+        BotCommandsSheet(
+            title = state.title,
+            botInfo = state.botInfo,
+            accent = accent,
+            onSelectCommand = onSendBotCommand,
+            onStartBot = onStartBot,
+            onLaunchMenuWebApp = onLaunchBotMenuWebApp,
+            onDismiss = { showBotCommandsSheet = false }
+        )
+    }
+
+    if (showPowerToolsSheet) {
+        BlackPowerToolsSheet(
+            ghostReadEnabled = state.ghostReadEnabled,
+            ghostEvents = state.ghostEvents,
+            translationTargetLang = state.translationTargetLang,
+            hasComposerText = state.composerText.isNotBlank(),
+            accent = accent,
+            onToggleGhostRead = onToggleGhostRead,
+            onMarkReadNow = onMarkChatReadNow,
+            onClearGhostEvents = onClearGhostEvents,
+            onSelectTranslationLang = onSelectTranslationLang,
+            onScheduleComposer = onScheduleMessage,
+            onOpenCreatePoll = { showCreatePollDialog = true },
+            onDismiss = { showPowerToolsSheet = false }
+        )
+    }
+
+    if (showCreatePollDialog) {
+        CreatePollDialog(
+            accent = accent,
+            onCreatePoll = onCreatePoll,
+            onDismiss = { showCreatePollDialog = false }
+        )
+    }
+
+    state.activeWebApp?.let { webLaunch ->
+        TelegramWebAppDialog(
+            launch = webLaunch,
+            onClose = onCloseWebApp,
+            onOpenExternal = { externalUrl ->
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    state.callbackAlertDialog?.let { alertMessage ->
+        AlertDialog(
+            onDismissRequest = onDismissCallbackAlert,
+            containerColor = ext.elevatedSurface,
+            title = { Text(state.title) },
+            text = { Text(alertMessage) },
+            confirmButton = {
+                TextButton(onClick = onDismissCallbackAlert) {
+                    Text("OK", color = accent)
                 }
             }
         )

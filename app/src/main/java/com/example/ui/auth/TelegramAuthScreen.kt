@@ -28,9 +28,11 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -379,17 +381,19 @@ fun TelegramAuthScreen(
                                     Text(if (state.isSubmitting) "Verifying..." else "Verify OTP", fontWeight = FontWeight.Bold)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = viewModel::resendCode,
-                                        enabled = !state.isSubmitting && state.resendCountdownSec == 0,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .minimumInteractiveComponentSize()
-                                    ) {
-                                        Text(
-                                            if (state.resendCountdownSec > 0) "Resend (${state.resendCountdownSec}s)" else "Resend Code"
-                                        )
+                                    if (auth.canResend) {
+                                        OutlinedButton(
+                                            onClick = viewModel::resendCode,
+                                            enabled = !state.isSubmitting && state.resendCountdownSec == 0,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                if (state.resendCountdownSec > 0) "Resend (${state.resendCountdownSec}s)" else "Resend Code"
+                                            )
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::recheckEnvironment,
@@ -401,6 +405,104 @@ fun TelegramAuthScreen(
                                     ) {
                                         Text("Change Phone")
                                     }
+                                }
+                            }
+                        }
+
+                        is TdLibAuthState.WaitEmailAddress -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Email, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+                                }
+                                Text("Add Email", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Please enter your valid email address to protect your account.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedTextField(
+                                    value = state.emailInput,
+                                    onValueChange = viewModel::updateEmail,
+                                    label = { Text("Your email") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tg_email_input")
+                                )
+                                Button(
+                                    onClick = viewModel::submitEmail,
+                                    enabled = !state.isSubmitting,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("tg_submit_email_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+                                ) {
+                                    Text(if (state.isSubmitting) "Sending..." else "Continue", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        is TdLibAuthState.WaitEmailCode -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.MarkEmailRead, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+                                }
+                                Text("Verify Email", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Enter the code sent to ${auth.emailPattern.ifBlank { "your email" }}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedTextField(
+                                    value = state.emailCodeInput,
+                                    onValueChange = viewModel::updateEmailCode,
+                                    label = { Text("Email Verification Code") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tg_email_code_input")
+                                )
+                                Button(
+                                    onClick = viewModel::submitEmailCode,
+                                    enabled = !state.isSubmitting,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("tg_submit_email_code_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+                                ) {
+                                    Text(if (state.isSubmitting) "Verifying..." else "Verify Email", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

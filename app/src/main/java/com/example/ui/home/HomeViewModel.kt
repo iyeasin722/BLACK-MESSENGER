@@ -12,7 +12,9 @@ import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentReport
 import com.example.tdlib.TdLibFileTransfer
+import com.example.tdlib.TelegramLinkResolution
 import com.example.tdlib.TelegramRepository
+import com.example.tdlib.TelegramWebAppLaunch
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
@@ -54,7 +56,8 @@ data class HomeUiState(
     val isKeystoreReady: Boolean = false,
     val isRefreshing: Boolean = false,
     val actionBanner: String? = null,
-    val userProfile: UserProfilePrefs = UserProfilePrefs()
+    val userProfile: UserProfilePrefs = UserProfilePrefs(),
+    val activeWebApp: TelegramWebAppLaunch? = null
 )
 
 @HiltViewModel
@@ -71,6 +74,7 @@ class HomeViewModel @Inject constructor(
     private val isSearchingPublic = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
     private val actionBanner = MutableStateFlow<String?>(null)
+    private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
     private var publicSearchJob: Job? = null
 
     val uiState: StateFlow<HomeUiState> = combine<Any?, HomeUiState>(
@@ -87,7 +91,8 @@ class HomeViewModel @Inject constructor(
         publicResults,
         isSearchingPublic,
         isRefreshing,
-        actionBanner
+        actionBanner,
+        activeWebApp
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as ChatFeedFilter
@@ -107,6 +112,7 @@ class HomeViewModel @Inject constructor(
         val searchingPub = values[11] as Boolean
         val refreshing = values[12] as Boolean
         val banner = values[13] as String?
+        val webApp = values[14] as TelegramWebAppLaunch?
 
         val allChats = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
             tdChats.map { it.toChatSummary() }
@@ -153,7 +159,8 @@ class HomeViewModel @Inject constructor(
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
             isRefreshing = refreshing,
             actionBanner = banner,
-            userProfile = profile
+            userProfile = profile,
+            activeWebApp = webApp
         )
     }.stateIn(
         scope = viewModelScope,
@@ -268,6 +275,57 @@ class HomeViewModel @Inject constructor(
             telegramRepository.createChannel(title, description)
                 .onSuccess { onChatReady(it.toChatSummary()) }
                 .onFailure { actionBanner.value = it.message ?: "Could not create Telegram channel." }
+        }
+    }
+
+    fun openTelegramTarget(rawInput: String, onOpenChat: (ChatSummary) -> Unit) {
+        val cleaned = rawInput.trim()
+        if (cleaned.isEmpty()) return
+        val normalized = if (!cleaned.startsWith("@") &&
+            !cleaned.contains("://") &&
+            !cleaned.startsWith("t.me/", ignoreCase = true) &&
+            !cleaned.startsWith("telegram.me/", ignoreCase = true)
+        ) {
+            "@$cleaned"
+        } else {
+            cleaned
+        }
+        viewModelScope.launch {
+            telegramRepository.resolveAndOpenTelegramLink(normalized).onSuccess { res ->
+                when (res) {
+                    is TelegramLinkResolution.OpenChat -> {
+                        if (!res.notice.isNullOrBlank()) {
+                            actionBanner.value = res.notice
+                        }
+                        onOpenChat(res.chat)
+                    }
+                    is TelegramLinkResolution.OpenWebApp -> {
+                        activeWebApp.value = res.launch
+                    }
+                    is TelegramLinkResolution.OpenExternalUrl -> {
+                        activeWebApp.value = TelegramWebAppLaunch(
+                            launchId = 0L,
+                            url = res.url,
+                            title = res.url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                        )
+                    }
+                    is TelegramLinkResolution.Notice -> {
+                        actionBanner.value = res.message
+                    }
+                }
+            }.onFailure { err ->
+                actionBanner.value = err.message ?: "Unable to open Telegram bot or link."
+            }
+        }
+    }
+
+    fun closeWebApp() {
+        val current = activeWebApp.value
+        activeWebApp.value = null
+        if (current != null && current.launchId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.closeBotWebApp(current.launchId)
+            }
         }
     }
 

@@ -314,23 +314,22 @@ fun SettingsSoftwareUpdateCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Current Version + Last Checked
-            Row(
+            // Current Version + Package ID chip (stacked cleanly so version text never wraps vertically)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SystemUpdate,
                         contentDescription = null,
                         tint = ext.cyanAccent
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Current Version",
                             style = MaterialTheme.typography.titleSmall,
@@ -340,7 +339,9 @@ fun SettingsSoftwareUpdateCard(
                             text = "v${state.installedVersionName} (code ${state.installedVersionCode})",
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.cyanAccent,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

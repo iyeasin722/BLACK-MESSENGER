@@ -10,8 +10,12 @@ import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
 import dev.g000sha256.tdl.dto.BlockListMain
+import dev.g000sha256.tdl.dto.CallbackQueryAnswer
+import dev.g000sha256.tdl.dto.CallbackQueryPayload
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatAdministratorRights
+import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
+import dev.g000sha256.tdl.dto.ChatJoinResult
 import dev.g000sha256.tdl.dto.ChatList
 import dev.g000sha256.tdl.dto.ChatListMain
 import dev.g000sha256.tdl.dto.ChatMemberStatus
@@ -22,16 +26,21 @@ import dev.g000sha256.tdl.dto.ChatMemberStatusRestricted
 import dev.g000sha256.tdl.dto.ChatNotificationSettings
 import dev.g000sha256.tdl.dto.ChatPermissions
 import dev.g000sha256.tdl.dto.Chats
+import dev.g000sha256.tdl.dto.EmailAddressAuthenticationCode
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FileType
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.FoundChatMessages
+import dev.g000sha256.tdl.dto.ImportedContact
+import dev.g000sha256.tdl.dto.ImportedContacts
 import dev.g000sha256.tdl.dto.InputChatPhotoStatic
 import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputMessageContent
 import dev.g000sha256.tdl.dto.InputMessageReplyToMessage
 import dev.g000sha256.tdl.dto.InputMessageText
+import dev.g000sha256.tdl.dto.InternalLinkType
 import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageSendOptions
 import dev.g000sha256.tdl.dto.MessageSenders
 import dev.g000sha256.tdl.dto.MessageSenderUser
 import dev.g000sha256.tdl.dto.Messages
@@ -45,6 +54,7 @@ import dev.g000sha256.tdl.dto.StorageStatisticsFast
 import dev.g000sha256.tdl.dto.Supergroup
 import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
+import dev.g000sha256.tdl.dto.ThemeParameters
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
 import dev.g000sha256.tdl.dto.UpdateChatNotificationSettings
@@ -52,6 +62,7 @@ import dev.g000sha256.tdl.dto.UpdateChatPhoto
 import dev.g000sha256.tdl.dto.UpdateChatPosition
 import dev.g000sha256.tdl.dto.UpdateChatReadInbox
 import dev.g000sha256.tdl.dto.UpdateChatReadOutbox
+import dev.g000sha256.tdl.dto.UpdateChatReplyMarkup
 import dev.g000sha256.tdl.dto.UpdateChatTitle
 import dev.g000sha256.tdl.dto.UpdateConnectionState
 import dev.g000sha256.tdl.dto.UpdateDeleteMessages
@@ -64,12 +75,16 @@ import dev.g000sha256.tdl.dto.UpdateMessageSendFailed
 import dev.g000sha256.tdl.dto.UpdateMessageSendSucceeded
 import dev.g000sha256.tdl.dto.UpdateNewChat
 import dev.g000sha256.tdl.dto.UpdateNewMessage
+import dev.g000sha256.tdl.dto.UpdatePoll
 import dev.g000sha256.tdl.dto.UpdateUser
 import dev.g000sha256.tdl.dto.User
 import dev.g000sha256.tdl.dto.UserFullInfo
 import dev.g000sha256.tdl.dto.UserPrivacySetting
 import dev.g000sha256.tdl.dto.UserPrivacySettingRules
 import dev.g000sha256.tdl.dto.Users
+import dev.g000sha256.tdl.dto.WebAppInfo
+import dev.g000sha256.tdl.dto.WebAppOpenModeFullSize
+import dev.g000sha256.tdl.dto.WebAppOpenParameters
 import kotlinx.coroutines.flow.Flow
 import java.util.Locale
 import javax.inject.Inject
@@ -182,6 +197,8 @@ interface TdLibSessionDriver {
     val deleteMessagesUpdates: Flow<UpdateDeleteMessages>
     val userUpdates: Flow<UpdateUser>
     val fileUpdates: Flow<UpdateFile>
+    val chatReplyMarkupUpdates: Flow<UpdateChatReplyMarkup>
+    val pollUpdates: Flow<UpdatePoll>
 
     suspend fun getAuthorizationState(): TdlResult<AuthorizationState>
     suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok>
@@ -200,6 +217,8 @@ interface TdLibSessionDriver {
     suspend fun setAuthenticationPhoneNumber(phoneE164: String): TdlResult<Ok>
     suspend fun checkAuthenticationCode(code: String): TdlResult<Ok>
     suspend fun resendAuthenticationCode(): TdlResult<Ok>
+    suspend fun setAuthenticationEmailAddress(emailAddress: String): TdlResult<Ok>
+    suspend fun checkAuthenticationEmailCode(code: String): TdlResult<Ok>
     suspend fun checkAuthenticationPassword(password: String): TdlResult<Ok>
     suspend fun requestAuthenticationPasswordRecovery(): TdlResult<Ok>
     suspend fun checkAuthenticationPasswordRecoveryCode(recoveryCode: String): TdlResult<Ok>
@@ -221,11 +240,32 @@ interface TdLibSessionDriver {
     suspend fun getChatHistory(chatId: Long, fromMessageId: Long, offset: Int, limit: Int): TdlResult<Messages>
     suspend fun searchChatMessages(chatId: Long, query: String, limit: Int = 30): TdlResult<FoundChatMessages>
     suspend fun searchPublicChats(query: String): TdlResult<Chats>
+    suspend fun searchPublicChat(username: String): TdlResult<Chat>
+    suspend fun checkChatInviteLink(inviteLink: String): TdlResult<ChatInviteLinkInfo>
+    suspend fun joinChatByInviteLink(inviteLink: String): TdlResult<ChatJoinResult>
+    suspend fun getInternalLinkType(link: String): TdlResult<InternalLinkType>
     suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
         content: InputMessageContent
     ): TdlResult<Message>
+    suspend fun sendMessageWithOptions(
+        chatId: Long,
+        replyToMessageId: Long?,
+        options: MessageSendOptions?,
+        content: InputMessageContent
+    ): TdlResult<Message> = sendMessage(chatId, replyToMessageId, content)
+
+    suspend fun sendBotStartMessage(botUserId: Long, chatId: Long, parameter: String): TdlResult<Message>
+    suspend fun getCallbackQueryAnswer(
+        chatId: Long,
+        messageId: Long,
+        payload: CallbackQueryPayload
+    ): TdlResult<CallbackQueryAnswer>
+    suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo>
+    suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok>
+    suspend fun setPollAnswer(chatId: Long, messageId: Long, optionIds: IntArray): TdlResult<Ok>
+    suspend fun translateText(text: FormattedText, toLanguageCode: String): TdlResult<FormattedText>
 
     suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TdlResult<Message>
     suspend fun deleteMessages(chatId: Long, messageIds: LongArray, revoke: Boolean): TdlResult<Ok>
@@ -253,6 +293,15 @@ interface TdLibSessionDriver {
     suspend fun getUserFullInfo(userId: Long): TdlResult<UserFullInfo>
     suspend fun getContacts(): TdlResult<Users>
     suspend fun searchContacts(query: String, limit: Int): TdlResult<Users>
+    suspend fun addContact(
+        userId: Long,
+        firstName: String,
+        lastName: String,
+        phoneNumber: String = "",
+        sharePhoneNumber: Boolean = false
+    ): TdlResult<Ok>
+    suspend fun importContact(phoneNumber: String, firstName: String, lastName: String = ""): TdlResult<ImportedContacts>
+    suspend fun removeContacts(userIds: LongArray): TdlResult<Ok>
     suspend fun createPrivateChat(userId: Long): TdlResult<Chat>
     suspend fun createNewSecretChat(userId: Long): TdlResult<Chat>
     suspend fun createNewBasicGroupChat(userIds: LongArray, title: String): TdlResult<Chat>
@@ -362,6 +411,12 @@ class TdlCoroutinesSessionDriver(
     override val fileUpdates: Flow<UpdateFile>
         get() = client.fileUpdates
 
+    override val chatReplyMarkupUpdates: Flow<UpdateChatReplyMarkup>
+        get() = client.chatReplyMarkupUpdates
+
+    override val pollUpdates: Flow<UpdatePoll>
+        get() = client.pollUpdates
+
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         client.getAuthorizationState()
 
@@ -414,6 +469,12 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun resendAuthenticationCode(): TdlResult<Ok> =
         client.resendAuthenticationCode(reason = null)
+
+    override suspend fun setAuthenticationEmailAddress(emailAddress: String): TdlResult<Ok> =
+        client.setAuthenticationEmailAddress(emailAddress = emailAddress)
+
+    override suspend fun checkAuthenticationEmailCode(code: String): TdlResult<Ok> =
+        client.checkAuthenticationEmailCode(code = EmailAddressAuthenticationCode(code))
 
     override suspend fun checkAuthenticationPassword(password: String): TdlResult<Ok> =
         client.checkAuthenticationPassword(password = password)
@@ -494,9 +555,28 @@ class TdlCoroutinesSessionDriver(
     override suspend fun searchPublicChats(query: String): TdlResult<Chats> =
         client.searchPublicChats(query = query)
 
+    override suspend fun searchPublicChat(username: String): TdlResult<Chat> =
+        client.searchPublicChat(username = username)
+
+    override suspend fun checkChatInviteLink(inviteLink: String): TdlResult<ChatInviteLinkInfo> =
+        client.checkChatInviteLink(inviteLink = inviteLink)
+
+    override suspend fun joinChatByInviteLink(inviteLink: String): TdlResult<ChatJoinResult> =
+        client.joinChatByInviteLink(inviteLink = inviteLink)
+
+    override suspend fun getInternalLinkType(link: String): TdlResult<InternalLinkType> =
+        client.getInternalLinkType(link = link)
+
     override suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
+        content: InputMessageContent
+    ): TdlResult<Message> = sendMessageWithOptions(chatId, replyToMessageId, null, content)
+
+    override suspend fun sendMessageWithOptions(
+        chatId: Long,
+        replyToMessageId: Long?,
+        options: MessageSendOptions?,
         content: InputMessageContent
     ): TdlResult<Message> = client.sendMessage(
         chatId = chatId,
@@ -509,10 +589,74 @@ class TdlCoroutinesSessionDriver(
                 pollOptionId = ""
             )
         },
-        options = null,
+        options = options,
         replyMarkup = null,
         inputMessageContent = content
     )
+
+    override suspend fun sendBotStartMessage(botUserId: Long, chatId: Long, parameter: String): TdlResult<Message> =
+        client.sendBotStartMessage(
+            botUserId = botUserId,
+            chatId = chatId,
+            parameter = parameter
+        )
+
+    override suspend fun getCallbackQueryAnswer(
+        chatId: Long,
+        messageId: Long,
+        payload: CallbackQueryPayload
+    ): TdlResult<CallbackQueryAnswer> = client.getCallbackQueryAnswer(
+        chatId = chatId,
+        messageId = messageId,
+        payload = payload
+    )
+
+    override suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo> =
+        client.openWebApp(
+            chatId = chatId,
+            botUserId = botUserId,
+            url = url,
+            topicId = null,
+            replyTo = null,
+            parameters = WebAppOpenParameters(
+                theme = ThemeParameters(
+                    backgroundColor = 0x0B0F14,
+                    secondaryBackgroundColor = 0x111722,
+                    headerBackgroundColor = 0x111722,
+                    bottomBarBackgroundColor = 0x111722,
+                    sectionBackgroundColor = 0x141C28,
+                    sectionSeparatorColor = 0x222D3D,
+                    textColor = 0xFFFFFF,
+                    accentTextColor = 0x33D6FF,
+                    sectionHeaderTextColor = 0x33D6FF,
+                    subtitleTextColor = 0x8B9BB4,
+                    destructiveTextColor = 0xFF5252,
+                    hintColor = 0x6F7F96,
+                    linkColor = 0x33D6FF,
+                    buttonColor = 0x33D6FF,
+                    buttonTextColor = 0x05080D
+                ),
+                applicationName = "BLACK MESSENGER",
+                mode = WebAppOpenModeFullSize()
+            )
+        )
+
+    override suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok> =
+        client.closeWebApp(webAppLaunchId = webAppLaunchId)
+
+    override suspend fun setPollAnswer(chatId: Long, messageId: Long, optionIds: IntArray): TdlResult<Ok> =
+        client.setPollAnswer(
+            chatId = chatId,
+            messageId = messageId,
+            optionIds = optionIds
+        )
+
+    override suspend fun translateText(text: FormattedText, toLanguageCode: String): TdlResult<FormattedText> =
+        client.translateText(
+            text = text,
+            toLanguageCode = toLanguageCode,
+            tone = ""
+        )
 
     override suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TdlResult<Message> =
         client.editMessageText(
@@ -615,6 +759,41 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun searchContacts(query: String, limit: Int): TdlResult<Users> =
         client.searchContacts(query = query, limit = limit)
+
+    override suspend fun addContact(
+        userId: Long,
+        firstName: String,
+        lastName: String,
+        phoneNumber: String,
+        sharePhoneNumber: Boolean
+    ): TdlResult<Ok> = client.addContact(
+        userId = userId,
+        contact = ImportedContact(
+            phoneNumber = phoneNumber,
+            firstName = firstName,
+            lastName = lastName,
+            note = FormattedText("", emptyArray())
+        ),
+        sharePhoneNumber = sharePhoneNumber
+    )
+
+    override suspend fun importContact(
+        phoneNumber: String,
+        firstName: String,
+        lastName: String
+    ): TdlResult<ImportedContacts> = client.importContacts(
+        contacts = arrayOf(
+            ImportedContact(
+                phoneNumber = phoneNumber,
+                firstName = firstName,
+                lastName = lastName,
+                note = FormattedText("", emptyArray())
+            )
+        )
+    )
+
+    override suspend fun removeContacts(userIds: LongArray): TdlResult<Ok> =
+        client.removeContacts(userIds = userIds)
 
     override suspend fun createPrivateChat(userId: Long): TdlResult<Chat> =
         client.createPrivateChat(userId = userId, force = false)

@@ -112,6 +112,8 @@ class ChatListViewModel @Inject constructor(
             is TdLibAuthState.EnvironmentIncomplete -> tdState.detail
             is TdLibAuthState.Ready -> "${tdConn.label} · Signed in as ${tdState.userDisplayName} (${tdState.phoneMasked})"
             is TdLibAuthState.WaitCode -> "Awaiting OTP code sent to ${tdState.phoneNumberMasked} via ${tdState.deliveryMethod}."
+            is TdLibAuthState.WaitEmailAddress -> "Enter your email address to protect your Telegram account."
+            is TdLibAuthState.WaitEmailCode -> "Enter email verification code sent to ${tdState.emailPattern.ifBlank { "your email" }}."
             is TdLibAuthState.WaitPassword -> "Awaiting Telegram two-step verification password."
             is TdLibAuthState.WaitRegistration -> "Complete Telegram registration (first & last name)."
             is TdLibAuthState.Error -> tdState.message
@@ -120,6 +122,8 @@ class ChatListViewModel @Inject constructor(
         val title = when (tdState) {
             is TdLibAuthState.Ready -> tdState.username?.let { "${tdState.userDisplayName} (@$it)" } ?: tdState.userDisplayName
             is TdLibAuthState.WaitCode -> "Awaiting OTP (${tdState.phoneNumberMasked})"
+            is TdLibAuthState.WaitEmailAddress -> "Email Required"
+            is TdLibAuthState.WaitEmailCode -> "Verify Email Code"
             is TdLibAuthState.WaitPassword -> "Awaiting 2FA Password"
             is TdLibAuthState.WaitRegistration -> "Complete Registration"
             is TdLibAuthState.EnvironmentIncomplete -> "Telegram API Keys Required"

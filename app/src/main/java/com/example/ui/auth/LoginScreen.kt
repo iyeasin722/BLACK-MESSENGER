@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -43,9 +44,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -76,8 +79,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -157,6 +163,10 @@ fun LoginScreen(
         onSubmitOtp = viewModel::submitOtp,
         onResendCode = viewModel::resendCode,
         onEditPhoneNumber = viewModel::editPhoneNumber,
+        onEmailChange = viewModel::updateEmail,
+        onSubmitEmail = viewModel::submitEmail,
+        onEmailCodeChange = viewModel::updateEmailCode,
+        onSubmitEmailCode = viewModel::submitEmailCode,
         onFirstNameChange = viewModel::updateFirstName,
         onLastNameChange = viewModel::updateLastName,
         onPickRegistrationPhoto = {
@@ -234,6 +244,10 @@ fun LoginContent(
     onSubmitOtp: () -> Unit = {},
     onResendCode: () -> Unit = {},
     onEditPhoneNumber: () -> Unit = {},
+    onEmailChange: (String) -> Unit = {},
+    onSubmitEmail: () -> Unit = {},
+    onEmailCodeChange: (String) -> Unit = {},
+    onSubmitEmailCode: () -> Unit = {},
     onFirstNameChange: (String) -> Unit = {},
     onLastNameChange: (String) -> Unit = {},
     onPickRegistrationPhoto: () -> Unit = {},
@@ -343,6 +357,8 @@ fun LoginContent(
                     TdLibAuthState.WaitTdlibParameters,
                     TdLibAuthState.WaitPhoneNumber -> "phone"
                     is TdLibAuthState.WaitCode -> "code"
+                    is TdLibAuthState.WaitEmailAddress -> "email"
+                    is TdLibAuthState.WaitEmailCode -> "email_code"
                     is TdLibAuthState.WaitRegistration -> "register"
                     is TdLibAuthState.WaitPassword -> "password"
                     is TdLibAuthState.Ready -> "ready"
@@ -400,6 +416,7 @@ fun LoginContent(
                             VerificationCodeStep(
                                 phoneMasked = auth.phoneNumberMasked,
                                 deliveryMethod = auth.deliveryMethod,
+                                canResend = auth.canResend,
                                 otpInput = state.otpInput,
                                 resendCountdownSec = state.resendCountdownSec,
                                 isSubmitting = state.isSubmitting,
@@ -408,6 +425,32 @@ fun LoginContent(
                                 onOtpChange = onOtpChange,
                                 onSubmitOtp = onSubmitOtp,
                                 onResendCode = onResendCode,
+                                onEditPhone = onEditPhoneNumber
+                            )
+                        }
+
+                        is TdLibAuthState.WaitEmailAddress -> {
+                            EmailAddressStep(
+                                emailInput = state.emailInput,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onEmailChange = onEmailChange,
+                                onSubmitEmail = onSubmitEmail,
+                                onEditPhone = onEditPhoneNumber
+                            )
+                        }
+
+                        is TdLibAuthState.WaitEmailCode -> {
+                            EmailVerificationCodeStep(
+                                emailPattern = auth.emailPattern,
+                                codeLength = auth.length,
+                                emailCodeInput = state.emailCodeInput,
+                                isSubmitting = state.isSubmitting,
+                                accent = accent,
+                                onAccent = onAccent,
+                                onEmailCodeChange = onEmailCodeChange,
+                                onSubmitEmailCode = onSubmitEmailCode,
                                 onEditPhone = onEditPhoneNumber
                             )
                         }
@@ -762,6 +805,7 @@ private fun PhoneNumberStep(
 private fun VerificationCodeStep(
     phoneMasked: String,
     deliveryMethod: String,
+    canResend: Boolean,
     otpInput: String,
     resendCountdownSec: Int,
     isSubmitting: Boolean,
@@ -773,6 +817,8 @@ private fun VerificationCodeStep(
     onEditPhone: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
+    val focusRequester = remember { FocusRequester() }
+    val digitBoxCount = 5
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -798,19 +844,13 @@ private fun VerificationCodeStep(
             )
         }
 
-        OutlinedTextField(
+        // Official Telegram 5-box OTP digit display backed by BasicTextField for IME & testTag input
+        BasicTextField(
             value = otpInput,
-            onValueChange = onOtpChange,
-            label = { Text("Verification code") },
-            placeholder = { Text("•••••") },
+            onValueChange = { raw -> onOtpChange(raw.filter { it.isDigit() }.take(8)) },
             singleLine = true,
-            textStyle = TextStyle(
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 8.sp,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurface
-            ),
+            cursorBrush = SolidColor(Color.Transparent),
+            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Number,
                 imeAction = ImeAction.Done
@@ -818,16 +858,57 @@ private fun VerificationCodeStep(
             keyboardActions = KeyboardActions(
                 onDone = { if (!isSubmitting) onSubmitOtp() }
             ),
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = accent,
-                unfocusedBorderColor = ext.cardBorder,
-                focusedLabelColor = accent
-            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("login_otp_input")
+                .focusRequester(focusRequester)
+                .clickable { focusRequester.requestFocus() }
+                .testTag("login_otp_input"),
+            decorationBox = { innerTextField ->
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    innerTextField()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (index in 0 until digitBoxCount) {
+                            val charAt = otpInput.getOrNull(index)
+                            val isActive = index == otpInput.length.coerceAtMost(digitBoxCount - 1)
+                            Surface(
+                                modifier = Modifier
+                                    .size(width = 50.dp, height = 58.dp)
+                                    .clickable { focusRequester.requestFocus() },
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.cardSurface,
+                                border = BorderStroke(
+                                    width = if (isActive) 2.dp else 1.2.dp,
+                                    color = if (isActive || charAt != null) accent else ext.cardBorder
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = charAt?.toString() ?: "",
+                                        style = TextStyle(
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         )
+
+        if (otpInput.length > digitBoxCount) {
+            Text(
+                text = "Code entered: $otpInput",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
+            )
+        }
 
         Button(
             onClick = onSubmitOtp,
@@ -846,27 +927,38 @@ private fun VerificationCodeStep(
             Text(if (isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
         }
 
+        if (!canResend) {
+            Text(
+                text = "Delivered directly via $deliveryMethod. Check your Telegram app or call.",
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
-                onClick = onResendCode,
-                enabled = !isSubmitting && resendCountdownSec == 0,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .testTag("login_resend_code_btn")
-            ) {
-                Text(
-                    text = if (resendCountdownSec > 0) {
-                        "Resend (${resendCountdownSec}s)"
-                    } else {
-                        "Resend Code"
-                    },
-                    maxLines = 1
-                )
+            if (canResend) {
+                OutlinedButton(
+                    onClick = onResendCode,
+                    enabled = !isSubmitting && resendCountdownSec == 0,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("login_resend_code_btn")
+                ) {
+                    Text(
+                        text = if (resendCountdownSec > 0) {
+                            "Resend (${resendCountdownSec}s)"
+                        } else {
+                            "Resend Code"
+                        },
+                        maxLines = 1
+                    )
+                }
             }
 
             OutlinedButton(
@@ -880,6 +972,193 @@ private fun VerificationCodeStep(
             ) {
                 Text("Wrong Number?", maxLines = 1)
             }
+        }
+    }
+}
+
+@Composable
+private fun EmailAddressStep(
+    emailInput: String,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onEmailChange: (String) -> Unit,
+    onSubmitEmail: () -> Unit,
+    onEditPhone: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.Email, accent = accent)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Add Email",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Please enter your valid email address to protect your account.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        OutlinedTextField(
+            value = emailInput,
+            onValueChange = onEmailChange,
+            label = { Text("Your email") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { if (!isSubmitting) onSubmitEmail() }
+            ),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = accent,
+                unfocusedBorderColor = ext.cardBorder,
+                focusedLabelColor = accent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("login_email_input")
+        )
+
+        Button(
+            onClick = onSubmitEmail,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_submit_email_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            Text(if (isSubmitting) "Sending..." else "Continue", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onEditPhone,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+        ) {
+            Text("Wrong Number?")
+        }
+    }
+}
+
+@Composable
+private fun EmailVerificationCodeStep(
+    emailPattern: String,
+    codeLength: Int,
+    emailCodeInput: String,
+    isSubmitting: Boolean,
+    accent: Color,
+    onAccent: Color,
+    onEmailCodeChange: (String) -> Unit,
+    onSubmitEmailCode: () -> Unit,
+    onEditPhone: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LoginStepEmblem(icon = Icons.Filled.MarkEmailRead, accent = accent)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Verify Email",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Enter the ${if (codeLength > 0) "$codeLength-digit " else ""}code sent to ${emailPattern.ifBlank { "your email" }}.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        OutlinedTextField(
+            value = emailCodeInput,
+            onValueChange = onEmailCodeChange,
+            label = { Text("Email verification code") },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 6.sp,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { if (!isSubmitting) onSubmitEmailCode() }
+            ),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = accent,
+                unfocusedBorderColor = ext.cardBorder,
+                focusedLabelColor = accent
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("login_email_code_input")
+        )
+
+        Button(
+            onClick = onSubmitEmailCode,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("login_submit_email_code_btn"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            )
+        ) {
+            Text(if (isSubmitting) "Verifying..." else "Verify Email", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onEditPhone,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+        ) {
+            Text("Start Over")
         }
     }
 }

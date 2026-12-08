@@ -9,6 +9,8 @@ import dev.g000sha256.tdl.dto.AuthorizationStateClosing
 import dev.g000sha256.tdl.dto.AuthorizationStateLoggingOut
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitCode
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitEmailAddress
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitEmailCode
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitPassword
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitRegistration
@@ -304,7 +306,24 @@ class TelegramClient private constructor(
                         _authState.value = TdLibAuthState.WaitCode(
                             phoneNumberMasked = masked,
                             deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(state.codeInfo.type),
-                            timeoutSec = state.codeInfo.timeout
+                            timeoutSec = state.codeInfo.timeout,
+                            canResend = state.codeInfo.nextType != null
+                        )
+                    }
+
+                    is AuthorizationStateWaitEmailAddress -> {
+                        _authState.value = TdLibAuthState.WaitEmailAddress(
+                            allowAppleId = state.allowAppleId,
+                            allowGoogleId = state.allowGoogleId
+                        )
+                    }
+
+                    is AuthorizationStateWaitEmailCode -> {
+                        _authState.value = TdLibAuthState.WaitEmailCode(
+                            emailPattern = state.codeInfo.emailAddressPattern,
+                            length = state.codeInfo.length,
+                            allowAppleId = state.allowAppleId,
+                            allowGoogleId = state.allowGoogleId
                         )
                     }
 

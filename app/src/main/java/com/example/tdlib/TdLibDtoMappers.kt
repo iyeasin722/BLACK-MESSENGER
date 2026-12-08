@@ -1,8 +1,18 @@
 package com.example.tdlib
 
 import com.example.core.model.AttachmentKind
+import com.example.core.model.BotChatInfoUi
+import com.example.core.model.BotCommandUi
+import com.example.core.model.BotReplyButtonUi
+import com.example.core.model.BotReplyKeyboardUi
 import com.example.core.model.ChatType
+import com.example.core.model.InlineButtonKind
+import com.example.core.model.MessageInlineButtonUi
+import com.example.core.model.MessagePollUi
 import com.example.core.model.MessageReactionUi
+import com.example.core.model.MessageTextEntityUi
+import com.example.core.model.PollOptionUi
+import com.example.core.model.TextEntityKind
 import dev.g000sha256.tdl.dto.AuthenticationCodeType
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeCall
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFirebaseAndroid
@@ -14,6 +24,7 @@ import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSms
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsPhrase
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsWord
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeTelegramMessage
+import dev.g000sha256.tdl.dto.Birthdate
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatListArchive
 import dev.g000sha256.tdl.dto.ChatListMain
@@ -33,6 +44,17 @@ import dev.g000sha256.tdl.dto.ConnectionStateReady
 import dev.g000sha256.tdl.dto.ConnectionStateUpdating
 import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
 import dev.g000sha256.tdl.dto.File
+import dev.g000sha256.tdl.dto.FormattedText
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeCallback
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeCopyText
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeLoginUrl
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeSwitchInline
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUrl
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUser
+import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeWebApp
+import dev.g000sha256.tdl.dto.KeyboardButtonTypeRequestLocation
+import dev.g000sha256.tdl.dto.KeyboardButtonTypeRequestPhoneNumber
+import dev.g000sha256.tdl.dto.KeyboardButtonTypeWebApp
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageAnimation
 import dev.g000sha256.tdl.dto.MessageAudio
@@ -57,12 +79,37 @@ import dev.g000sha256.tdl.dto.MessageText
 import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.MessageVideoNote
 import dev.g000sha256.tdl.dto.MessageVoiceNote
+import dev.g000sha256.tdl.dto.Poll
+import dev.g000sha256.tdl.dto.PollTypeQuiz
 import dev.g000sha256.tdl.dto.ReactionTypeEmoji
+import dev.g000sha256.tdl.dto.ReplyMarkup
+import dev.g000sha256.tdl.dto.ReplyMarkupInlineKeyboard
+import dev.g000sha256.tdl.dto.ReplyMarkupShowKeyboard
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.Session
 import dev.g000sha256.tdl.dto.StickerFormatTgs
 import dev.g000sha256.tdl.dto.StickerFormatWebm
+import dev.g000sha256.tdl.dto.TextEntityTypeBlockQuote
+import dev.g000sha256.tdl.dto.TextEntityTypeBold
+import dev.g000sha256.tdl.dto.TextEntityTypeBotCommand
+import dev.g000sha256.tdl.dto.TextEntityTypeCashtag
+import dev.g000sha256.tdl.dto.TextEntityTypeCode
+import dev.g000sha256.tdl.dto.TextEntityTypeEmailAddress
+import dev.g000sha256.tdl.dto.TextEntityTypeExpandableBlockQuote
+import dev.g000sha256.tdl.dto.TextEntityTypeHashtag
+import dev.g000sha256.tdl.dto.TextEntityTypeItalic
+import dev.g000sha256.tdl.dto.TextEntityTypeMention
+import dev.g000sha256.tdl.dto.TextEntityTypeMentionName
+import dev.g000sha256.tdl.dto.TextEntityTypePhoneNumber
+import dev.g000sha256.tdl.dto.TextEntityTypePre
+import dev.g000sha256.tdl.dto.TextEntityTypePreCode
+import dev.g000sha256.tdl.dto.TextEntityTypeSpoiler
+import dev.g000sha256.tdl.dto.TextEntityTypeStrikethrough
+import dev.g000sha256.tdl.dto.TextEntityTypeTextUrl
+import dev.g000sha256.tdl.dto.TextEntityTypeUnderline
+import dev.g000sha256.tdl.dto.TextEntityTypeUrl
 import dev.g000sha256.tdl.dto.User
+import dev.g000sha256.tdl.dto.UserFullInfo
 import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowAll
 import dev.g000sha256.tdl.dto.UserPrivacySettingRuleAllowContacts
 import dev.g000sha256.tdl.dto.UserPrivacySettingRules
@@ -73,6 +120,49 @@ import dev.g000sha256.tdl.dto.UserStatusOffline
 import dev.g000sha256.tdl.dto.UserStatusOnline
 import dev.g000sha256.tdl.dto.UserStatusRecently
 import dev.g000sha256.tdl.dto.UserTypeBot
+
+internal object TdBase64 {
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    fun encode(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val out = StringBuilder((bytes.size + 2) / 3 * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+            out.append(ALPHABET[b0 ushr 2])
+            out.append(ALPHABET[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            out.append(if (hasB1) ALPHABET[((b1 and 0x0F) shl 2) or (b2 ushr 6)] else '=')
+            out.append(if (hasB2) ALPHABET[b2 and 0x3F] else '=')
+            i += 3
+        }
+        return out.toString()
+    }
+
+    fun decode(encoded: String): ByteArray {
+        val clean = encoded.filter { !it.isWhitespace() }
+        if (clean.isEmpty()) return ByteArray(0)
+        val out = ArrayList<Byte>(clean.length * 3 / 4)
+        var i = 0
+        while (i + 3 < clean.length) {
+            val c0 = ALPHABET.indexOf(clean[i]).coerceAtLeast(0)
+            val c1 = ALPHABET.indexOf(clean[i + 1]).coerceAtLeast(0)
+            val ch2 = clean[i + 2]
+            val ch3 = clean[i + 3]
+            val c2 = if (ch2 == '=') 0 else ALPHABET.indexOf(ch2).coerceAtLeast(0)
+            val c3 = if (ch3 == '=') 0 else ALPHABET.indexOf(ch3).coerceAtLeast(0)
+            out.add(((c0 shl 2) or (c1 ushr 4)).toByte())
+            if (ch2 != '=') out.add((((c1 and 0x0F) shl 4) or (c2 ushr 2)).toByte())
+            if (ch3 != '=') out.add((((c2 and 0x03) shl 6) or c3).toByte())
+            i += 4
+        }
+        return out.toByteArray()
+    }
+}
 
 internal object TdLibDtoMappers {
 
@@ -228,6 +318,9 @@ internal object TdLibDtoMappers {
             .orEmpty()
 
         val extracted = extractTextAndMedia(message.content)
+        val entities = extractTextEntities(message.content)
+        val inlineRows = mapInlineKeyboard(message.replyMarkup)
+        val mappedPoll = (message.content as? MessagePoll)?.poll?.let(::mapPoll)
         val isReadByPeer = message.isOutgoing &&
             sendState == TdLibMessageSendState.SENT &&
             lastReadOutboxMessageId > 0L &&
@@ -250,8 +343,163 @@ internal object TdLibDtoMappers {
             replyToSender = replySender,
             replyToSnippet = replySnippet,
             forwardFromLabel = forwardLabel,
-            media = extracted.second
+            media = extracted.second,
+            textEntities = entities,
+            inlineKeyboardRows = inlineRows,
+            poll = mappedPoll,
+            viaBotUserId = message.viaBotUserId,
+            isScheduled = message.schedulingState != null
         )
+    }
+
+    fun mapBotInfo(botUserId: Long, fullInfo: UserFullInfo?): BotChatInfoUi? {
+        val info = fullInfo?.botInfo ?: return null
+        val menuUrl = info.menuButton?.url?.takeIf { it.isNotBlank() }
+        val menuText = info.menuButton?.text?.takeIf { it.isNotBlank() }
+        val commands = info.commands
+            .filter { it.command.isNotBlank() }
+            .map { cmd ->
+                BotCommandUi(
+                    command = cmd.command.removePrefix("/"),
+                    description = cmd.description
+                )
+            }
+        return BotChatInfoUi(
+            botUserId = botUserId,
+            shortDescription = info.shortDescription,
+            description = info.description,
+            commands = commands,
+            menuButtonText = menuText,
+            menuButtonUrl = menuUrl
+        )
+    }
+
+    fun mapReplyKeyboard(replyMarkup: ReplyMarkup?): BotReplyKeyboardUi? {
+        val show = replyMarkup as? ReplyMarkupShowKeyboard ?: return null
+        val rows = show.rows.mapNotNull { row ->
+            val mappedRow = row.map { btn ->
+                when (val t = btn.type) {
+                    is KeyboardButtonTypeWebApp -> BotReplyButtonUi(text = btn.text, webAppUrl = t.url)
+                    is KeyboardButtonTypeRequestPhoneNumber -> BotReplyButtonUi(text = btn.text, requestPhone = true)
+                    is KeyboardButtonTypeRequestLocation -> BotReplyButtonUi(text = btn.text, requestLocation = true)
+                    else -> BotReplyButtonUi(text = btn.text)
+                }
+            }
+            mappedRow.takeIf { it.isNotEmpty() }
+        }
+        if (rows.isEmpty()) return null
+        return BotReplyKeyboardUi(
+            rows = rows,
+            isOneTime = show.oneTime,
+            placeholder = show.inputFieldPlaceholder.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun mapInlineKeyboard(replyMarkup: ReplyMarkup?): List<List<MessageInlineButtonUi>> {
+        val inline = replyMarkup as? ReplyMarkupInlineKeyboard ?: return emptyList()
+        return inline.rows.mapNotNull { row ->
+            val mappedRow = row.map { btn ->
+                when (val t = btn.type) {
+                    is InlineKeyboardButtonTypeCallback -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.CALLBACK,
+                        callbackDataBase64 = TdBase64.encode(t.data)
+                    )
+                    is InlineKeyboardButtonTypeUrl -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.URL,
+                        url = t.url
+                    )
+                    is InlineKeyboardButtonTypeWebApp -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.WEB_APP,
+                        url = t.url
+                    )
+                    is InlineKeyboardButtonTypeSwitchInline -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.SWITCH_INLINE,
+                        switchInlineQuery = t.query
+                    )
+                    is InlineKeyboardButtonTypeCopyText -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.COPY_TEXT,
+                        copyText = t.text
+                    )
+                    is InlineKeyboardButtonTypeUser -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.USER,
+                        userId = t.userId
+                    )
+                    is InlineKeyboardButtonTypeLoginUrl -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.LOGIN_URL,
+                        url = t.url
+                    )
+                    else -> MessageInlineButtonUi(
+                        text = btn.text,
+                        kind = InlineButtonKind.UNSUPPORTED
+                    )
+                }
+            }
+            mappedRow.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    fun mapPoll(poll: Poll): MessagePollUi = MessagePollUi(
+        id = poll.id,
+        question = poll.question.text,
+        options = poll.options.map { opt ->
+            PollOptionUi(
+                id = opt.id,
+                text = opt.text.text,
+                voterCount = opt.voterCount,
+                votePercentage = opt.votePercentage,
+                isChosen = opt.isChosen
+            )
+        },
+        totalVoterCount = poll.totalVoterCount,
+        allowsMultipleAnswers = poll.allowsMultipleAnswers,
+        isClosed = poll.isClosed,
+        isAnonymous = poll.isAnonymous,
+        isQuiz = poll.type is PollTypeQuiz
+    )
+
+    private fun extractTextEntities(content: MessageContent): List<MessageTextEntityUi> {
+        val formatted: FormattedText = when (content) {
+            is MessageText -> content.text
+            is MessagePhoto -> content.caption
+            is MessageVideo -> content.caption
+            is MessageAnimation -> content.caption
+            is MessageAudio -> content.caption
+            is MessageDocument -> content.caption
+            is MessageVoiceNote -> content.caption
+            else -> return emptyList()
+        }
+        return formatted.entities.mapNotNull { entity ->
+            if (entity.length <= 0) return@mapNotNull null
+            when (val t = entity.type) {
+                is TextEntityTypeUrl -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.URL)
+                is TextEntityTypeTextUrl -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.TEXT_URL, url = t.url)
+                is TextEntityTypeMention -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.MENTION)
+                is TextEntityTypeMentionName -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.MENTION, userId = t.userId)
+                is TextEntityTypeBotCommand -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.BOT_COMMAND)
+                is TextEntityTypeHashtag -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.HASHTAG)
+                is TextEntityTypeCashtag -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.CASHTAG)
+                is TextEntityTypeEmailAddress -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.EMAIL)
+                is TextEntityTypePhoneNumber -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.PHONE_NUMBER)
+                is TextEntityTypeBold -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.BOLD)
+                is TextEntityTypeItalic -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.ITALIC)
+                is TextEntityTypeCode -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.CODE)
+                is TextEntityTypePre,
+                is TextEntityTypePreCode -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.PRE)
+                is TextEntityTypeStrikethrough -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.STRIKETHROUGH)
+                is TextEntityTypeUnderline -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.UNDERLINE)
+                is TextEntityTypeSpoiler -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.SPOILER)
+                is TextEntityTypeBlockQuote,
+                is TextEntityTypeExpandableBlockQuote -> MessageTextEntityUi(entity.offset, entity.length, TextEntityKind.BLOCKQUOTE)
+                else -> null
+            }
+        }
     }
 
     fun mapContact(user: User, blockedUserIds: Set<Long> = emptySet()): TdLibContact {
@@ -278,6 +526,74 @@ internal object TdLibDtoMappers {
             isBlocked = blockedUserIds.contains(user.id),
             photoPath = completedFilePath(user.profilePhoto?.small)
                 ?: completedFilePath(user.profilePhoto?.big)
+        )
+    }
+
+    fun mapUserStatus(user: User): Pair<String, Boolean> = when {
+        user.type is UserTypeBot -> "bot" to false
+        user.status is UserStatusOnline -> "online" to true
+        user.status is UserStatusRecently -> "last seen recently" to false
+        user.status is UserStatusLastWeek -> "last seen within a week" to false
+        user.status is UserStatusLastMonth -> "last seen within a month" to false
+        user.status is UserStatusOffline -> {
+            val wasOnline = (user.status as UserStatusOffline).wasOnline
+            val formatted = formatUnixTimestamp(wasOnline)
+            (if (formatted.isNotBlank()) "last seen $formatted" else "offline") to false
+        }
+        else -> "last seen a long time ago" to false
+    }
+
+    fun formatBirthdate(birthdate: Birthdate?): String? {
+        if (birthdate == null || birthdate.day <= 0 || birthdate.month !in 1..12) return null
+        val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        val monthName = months[birthdate.month - 1]
+        return if (birthdate.year > 0) {
+            "$monthName ${birthdate.day}, ${birthdate.year}"
+        } else {
+            "$monthName ${birthdate.day}"
+        }
+    }
+
+    fun mapPeerProfile(
+        user: User,
+        fullInfo: UserFullInfo?,
+        isContact: Boolean,
+        isBlocked: Boolean,
+        photoPath: String?
+    ): TdLibPeerProfile {
+        val (statusLabel, isOnline) = mapUserStatus(user)
+        val usernames = user.usernames?.activeUsernames?.toList().orEmpty()
+        val rawPhone = user.phoneNumber.trim()
+        val formattedPhone = when {
+            rawPhone.isBlank() -> ""
+            rawPhone.startsWith("+") -> rawPhone
+            else -> "+$rawPhone"
+        }
+        val displayName = resolveUserName(user) ?: "Telegram User #${user.id}"
+        return TdLibPeerProfile(
+            userId = user.id,
+            firstName = user.firstName,
+            lastName = user.lastName,
+            displayName = displayName,
+            username = usernames.firstOrNull(),
+            allUsernames = usernames,
+            phoneNumber = formattedPhone,
+            bio = fullInfo?.bio?.text.orEmpty(),
+            birthdateLabel = formatBirthdate(fullInfo?.birthdate),
+            statusLabel = statusLabel,
+            isOnline = isOnline,
+            isBot = user.type is UserTypeBot,
+            isVerified = user.verificationStatus?.isVerified == true,
+            isPremium = user.isPremium,
+            isContact = isContact || user.isContact,
+            isMutualContact = user.isMutualContact,
+            isBlocked = isBlocked || (fullInfo?.blockList != null),
+            canBeCalled = fullInfo?.canBeCalled == true,
+            groupInCommonCount = fullInfo?.groupInCommonCount ?: 0,
+            photoPath = photoPath
+                ?: completedFilePath(user.profilePhoto?.big)
+                ?: completedFilePath(user.profilePhoto?.small),
+            botDescription = fullInfo?.botInfo?.shortDescription?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -529,14 +845,7 @@ internal object TdLibDtoMappers {
         }
         is MessageLocation -> "Location: ${content.location.latitude}, ${content.location.longitude}" to null
         is MessageContact -> "Contact: ${content.contact.firstName} ${content.contact.lastName} (${content.contact.phoneNumber})".trim() to null
-        is MessagePoll -> buildString {
-            append("Poll: ")
-            append(content.poll.question.text)
-            if (content.poll.options.isNotEmpty()) {
-                append('\n')
-                append(content.poll.options.joinToString("\n") { opt -> "• ${opt.text.text} (${opt.voterCount})" })
-            }
-        } to null
+        is MessagePoll -> "" to null
         else -> describeMessageContent(content) to null
     }
 

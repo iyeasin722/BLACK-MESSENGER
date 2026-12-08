@@ -85,6 +85,8 @@ class SettingsViewModel @Inject constructor(
         val tdSummary = when (tdState) {
             is TdLibAuthState.Ready -> "${tdState.userDisplayName} (${tdState.phoneMasked}) · ${tdConn.label}"
             is TdLibAuthState.WaitCode -> "Awaiting Telegram OTP (${tdState.phoneNumberMasked})"
+            is TdLibAuthState.WaitEmailAddress -> "Awaiting Telegram account email address"
+            is TdLibAuthState.WaitEmailCode -> "Awaiting email verification code"
             is TdLibAuthState.WaitPassword -> "Awaiting Telegram 2FA Password"
             is TdLibAuthState.EnvironmentIncomplete -> "Telegram API credentials required"
             else -> "TDLib MTProto (${tdConn.label}) · Tap to sign in"

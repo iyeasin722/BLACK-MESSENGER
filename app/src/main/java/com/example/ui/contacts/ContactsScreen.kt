@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -98,7 +100,10 @@ import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibContact
+import com.example.tdlib.TdLibPeerProfile
 import com.example.tdlib.TelegramRepository
+import com.example.ui.chatdetail.AddOrEditContactDialog
+import com.example.ui.chatdetail.PeerProfileBottomSheet
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -121,6 +126,12 @@ enum class ContactFilter(val label: String) {
     BLOCKED("Blocked")
 }
 
+private data class PeerSheetState(
+    val show: Boolean = false,
+    val isLoading: Boolean = false,
+    val profile: TdLibPeerProfile? = null
+)
+
 data class ContactsUiState(
     val searchQuery: String = "",
     val selectedFilter: ContactFilter = ContactFilter.ALL,
@@ -129,6 +140,10 @@ data class ContactsUiState(
     val contacts: List<ContactProfile> = emptyList(),
     val publicDiscoveryChats: List<ChatSummary> = emptyList(),
     val blockedContacts: List<ContactProfile> = emptyList(),
+    val savedContactIds: Set<Long> = emptySet(),
+    val peerProfile: TdLibPeerProfile? = null,
+    val isLoadingPeerProfile: Boolean = false,
+    val showPeerProfileSheet: Boolean = false,
     val statusBanner: String? = null
 )
 
@@ -145,6 +160,7 @@ class ContactsViewModel @Inject constructor(
     private val publicDiscoveryMatches = MutableStateFlow<List<TdLibChat>>(emptyList())
     private val statusBanner = MutableStateFlow<String?>(null)
     private val hasPermission = MutableStateFlow(checkContactsPermission())
+    private val peerSheetState = MutableStateFlow(PeerSheetState())
 
     val uiState: StateFlow<ContactsUiState> = combine<Any?, ContactsUiState>(
         searchQuery,
@@ -156,7 +172,9 @@ class ContactsViewModel @Inject constructor(
         publicDiscoveryMatches,
         telegramRepository.blockedContacts,
         telegramRepository.authState,
-        statusBanner
+        statusBanner,
+        telegramRepository.contactUserIds,
+        peerSheetState
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as ContactFilter
@@ -173,6 +191,9 @@ class ContactsViewModel @Inject constructor(
         val tdBlocked = values[7] as List<TdLibContact>
         val tdAuth = values[8] as TdLibAuthState
         val banner = values[9] as String?
+        @Suppress("UNCHECKED_CAST")
+        val savedIds = values[10] as Set<Long>
+        val sheet = values[11] as PeerSheetState
 
         val blockedUi = tdBlocked.map { it.toContactProfile().copy(isBlocked = true) }
         val blockedIds = tdBlocked.map { it.userId.toString() }.toSet()
@@ -204,6 +225,10 @@ class ContactsViewModel @Inject constructor(
             contacts = combined,
             publicDiscoveryChats = if (query.trim().length >= 3) publicChats.map { it.toChatSummary() } else emptyList(),
             blockedContacts = blockedUi,
+            savedContactIds = savedIds,
+            peerProfile = sheet.profile,
+            isLoadingPeerProfile = sheet.isLoading,
+            showPeerProfileSheet = sheet.show,
             statusBanner = banner
         )
     }.stateIn(
@@ -304,23 +329,110 @@ class ContactsViewModel @Inject constructor(
         }
     }
 
-    fun toggleBlockContact(contact: ContactProfile) {
-        val userId = contact.id.toLongOrNull() ?: return
-        if (contact.isDeviceContact) return
+    fun openPeerProfile(userId: Long) {
+        if (userId <= 0L) return
+        peerSheetState.value = PeerSheetState(show = true, isLoading = true, profile = null)
         viewModelScope.launch {
-            val nextBlocked = !contact.isBlocked
+            val res = telegramRepository.loadPeerProfile(userId)
+            peerSheetState.value = PeerSheetState(
+                show = true,
+                isLoading = false,
+                profile = res.getOrNull()
+            )
+            res.exceptionOrNull()?.let { err ->
+                statusBanner.value = err.message ?: "Unable to load Telegram profile."
+            }
+        }
+    }
+
+    fun dismissPeerProfile() {
+        peerSheetState.value = peerSheetState.value.copy(show = false)
+    }
+
+    fun addContactByPhoneOrUsername(phoneOrUsername: String, firstName: String, lastName: String) {
+        viewModelScope.launch {
+            statusBanner.value = null
+            telegramRepository.addContactByPhoneOrUsername(phoneOrUsername, firstName, lastName)
+                .onSuccess { added ->
+                    val label = added?.displayName ?: firstName.ifBlank { phoneOrUsername }
+                    statusBanner.value = "Added $label to Telegram contacts."
+                }
+                .onFailure { err ->
+                    statusBanner.value = err.message ?: "Unable to add Telegram contact."
+                }
+        }
+    }
+
+    fun addExistingContact(userId: Long, firstName: String, lastName: String) {
+        viewModelScope.launch {
+            telegramRepository.addContact(userId, firstName, lastName)
+                .onSuccess {
+                    statusBanner.value = "Saved ${firstName.trim()} to Telegram contacts."
+                    if (peerSheetState.value.show) {
+                        val refreshed = telegramRepository.loadPeerProfile(userId).getOrNull()
+                        peerSheetState.value = peerSheetState.value.copy(profile = refreshed)
+                    }
+                }
+                .onFailure { err ->
+                    statusBanner.value = err.message ?: "Failed to save Telegram contact."
+                }
+        }
+    }
+
+    fun removeContact(userId: Long, displayName: String) {
+        viewModelScope.launch {
+            telegramRepository.removeContact(userId)
+                .onSuccess {
+                    statusBanner.value = "Removed $displayName from Telegram contacts."
+                    if (peerSheetState.value.show) {
+                        val refreshed = telegramRepository.loadPeerProfile(userId).getOrNull()
+                        peerSheetState.value = peerSheetState.value.copy(profile = refreshed)
+                    }
+                }
+                .onFailure { err ->
+                    statusBanner.value = err.message ?: "Failed to remove contact."
+                }
+        }
+    }
+
+    fun openChatByUserId(userId: Long, onChatReady: (ChatSummary) -> Unit) {
+        peerSheetState.value = peerSheetState.value.copy(show = false)
+        openPrivateTelegramUser(userId, onChatReady)
+    }
+
+    fun startSecretChatByUserId(userId: Long, onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            statusBanner.value = null
+            telegramRepository.createSecretChat(userId)
+                .onSuccess { chat ->
+                    peerSheetState.value = peerSheetState.value.copy(show = false)
+                    onChatReady(chat.toChatSummary())
+                }
+                .onFailure { err -> statusBanner.value = err.message ?: "Unable to start Secret Chat." }
+        }
+    }
+
+    fun toggleBlockByUserId(userId: Long, currentlyBlocked: Boolean, displayName: String) {
+        viewModelScope.launch {
+            val nextBlocked = !currentlyBlocked
             telegramRepository.setUserBlocked(userId, nextBlocked)
                 .onSuccess {
-                    statusBanner.value = if (nextBlocked) {
-                        "Blocked ${contact.displayName} via Telegram."
-                    } else {
-                        "Unblocked ${contact.displayName}."
+                    statusBanner.value = if (nextBlocked) "Blocked $displayName via Telegram." else "Unblocked $displayName."
+                    if (peerSheetState.value.show) {
+                        val refreshed = telegramRepository.loadPeerProfile(userId).getOrNull()
+                        peerSheetState.value = peerSheetState.value.copy(profile = refreshed)
                     }
                 }
                 .onFailure { err ->
                     statusBanner.value = err.message ?: "Failed to update Telegram block status."
                 }
         }
+    }
+
+    fun toggleBlockContact(contact: ContactProfile) {
+        val userId = contact.id.toLongOrNull() ?: return
+        if (contact.isDeviceContact) return
+        toggleBlockByUserId(userId, contact.isBlocked, contact.displayName)
     }
 
     fun onPermissionResult(granted: Boolean) {
@@ -437,6 +549,14 @@ fun ContactsScreen(
         onStartSecretChat = { contact -> viewModel.startSecretChat(contact, onStartChat) },
         onOpenPublicChat = onStartChat,
         onToggleBlock = viewModel::toggleBlockContact,
+        onOpenPeerProfile = viewModel::openPeerProfile,
+        onDismissPeerProfile = viewModel::dismissPeerProfile,
+        onAddContactByInput = viewModel::addContactByPhoneOrUsername,
+        onAddExistingContact = viewModel::addExistingContact,
+        onRemoveContact = viewModel::removeContact,
+        onOpenChatByUserId = { uid -> viewModel.openChatByUserId(uid, onStartChat) },
+        onStartSecretChatByUserId = { uid -> viewModel.startSecretChatByUserId(uid, onStartChat) },
+        onToggleBlockByUserId = viewModel::toggleBlockByUserId,
         onDismissBanner = viewModel::dismissBanner
     )
 }
@@ -457,12 +577,24 @@ fun ContactsContent(
     onStartSecretChat: (ContactProfile) -> Unit,
     onOpenPublicChat: (ChatSummary) -> Unit,
     onToggleBlock: (ContactProfile) -> Unit,
+    onOpenPeerProfile: (Long) -> Unit = {},
+    onDismissPeerProfile: () -> Unit = {},
+    onAddContactByInput: (String, String, String) -> Unit = { _, _, _ -> },
+    onAddExistingContact: (Long, String, String) -> Unit = { _, _, _ -> },
+    onRemoveContact: (Long, String) -> Unit = { _, _ -> },
+    onOpenChatByUserId: (Long) -> Unit = {},
+    onStartSecretChatByUserId: (Long) -> Unit = {},
+    onToggleBlockByUserId: (Long, Boolean, String) -> Unit = { _, _, _ -> },
     onDismissBanner: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
     var selectedContact by remember { mutableStateOf<ContactProfile?>(null) }
     var showPermissionExplanationDialog by remember { mutableStateOf(false) }
+    var showAddContactDialog by remember { mutableStateOf(false) }
+    var prefillPhoneForAdd by remember { mutableStateOf("") }
+    var prefillFirstForAdd by remember { mutableStateOf("") }
+    var prefillLastForAdd by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -504,6 +636,25 @@ fun ContactsContent(
                                 contentDescription = "Search contacts",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                        if (state.isTelegramSignedIn) {
+                            IconButton(
+                                onClick = {
+                                    prefillPhoneForAdd = ""
+                                    prefillFirstForAdd = ""
+                                    prefillLastForAdd = ""
+                                    showAddContactDialog = true
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("contacts_add_btn")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PersonAdd,
+                                    contentDescription = "Add Telegram contact",
+                                    tint = ext.cyanAccent
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onRefreshDirectory,
@@ -1144,6 +1295,65 @@ fun ContactsContent(
                 }
 
                 if (!contact.isDeviceContact) {
+                    val userId = contact.id.toLongOrNull()
+                    if (userId != null) {
+                        OutlinedButton(
+                            onClick = {
+                                selectedContact = null
+                                onOpenPeerProfile(userId)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("contact_sheet_view_profile_btn")
+                        ) {
+                            Icon(Icons.Filled.Person, contentDescription = null, tint = ext.cyanAccent)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("View Full Profile", color = ext.cyanAccent)
+                        }
+
+                        if (!contact.isBot) {
+                            val isSaved = userId in state.savedContactIds
+                            OutlinedButton(
+                                onClick = {
+                                    selectedContact = null
+                                    if (isSaved) {
+                                        onRemoveContact(userId, contact.displayName)
+                                    } else {
+                                        val parts = contact.displayName.trim().split(" ", limit = 2)
+                                        onAddExistingContact(
+                                            userId,
+                                            parts.getOrElse(0) { contact.displayName },
+                                            parts.getOrElse(1) { "" }
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    (if (isSaved) ext.danger else ext.success).copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag(if (isSaved) "contact_sheet_remove_btn" else "contact_sheet_add_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Filled.PersonRemove else Icons.Outlined.PersonAdd,
+                                    contentDescription = null,
+                                    tint = if (isSaved) ext.danger else ext.success
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isSaved) "Remove from Contacts" else "Add to Telegram Contacts",
+                                    color = if (isSaved) ext.danger else ext.success
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = {
                             onToggleBlock(contact)
@@ -1162,9 +1372,78 @@ fun ContactsContent(
                             color = ext.danger
                         )
                     }
+                } else if (state.isTelegramSignedIn) {
+                    OutlinedButton(
+                        onClick = {
+                            val parts = contact.displayName.trim().split(" ", limit = 2)
+                            prefillPhoneForAdd = contact.usernameOrPhone
+                            prefillFirstForAdd = parts.getOrElse(0) { contact.displayName }
+                            prefillLastForAdd = parts.getOrElse(1) { "" }
+                            selectedContact = null
+                            showAddContactDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ext.success.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("contact_sheet_import_to_tg_btn")
+                    ) {
+                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = ext.success)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add to Telegram Contacts", color = ext.success)
+                    }
                 }
             }
         }
+    }
+
+    if (showAddContactDialog) {
+        AddOrEditContactDialog(
+            title = "Add Telegram Contact",
+            requirePhoneOrUsername = true,
+            initialPhoneOrUsername = prefillPhoneForAdd,
+            initialFirstName = prefillFirstForAdd,
+            initialLastName = prefillLastForAdd,
+            confirmLabel = "Add Contact",
+            onConfirm = { identifier, first, last ->
+                showAddContactDialog = false
+                onAddContactByInput(identifier, first, last)
+            },
+            onDismiss = { showAddContactDialog = false }
+        )
+    }
+
+    if (state.showPeerProfileSheet) {
+        val profile = state.peerProfile
+        PeerProfileBottomSheet(
+            profile = profile,
+            isLoading = state.isLoadingPeerProfile,
+            fallbackName = profile?.displayName ?: "Telegram User",
+            fallbackPhotoPath = profile?.photoPath,
+            canToggleMute = false,
+            canStartSecretChat = true,
+            onDismiss = onDismissPeerProfile,
+            onMessageClick = profile?.let { p -> { onOpenChatByUserId(p.userId) } },
+            onAddOrEditContact = profile?.let { p -> { first, last -> onAddExistingContact(p.userId, first, last) } },
+            onRemoveContact = profile?.let { p -> { onRemoveContact(p.userId, p.displayName) } },
+            onToggleBlock = profile?.let { p -> { onToggleBlockByUserId(p.userId, p.isBlocked, p.displayName) } },
+            onStartSecretChat = profile?.let { p -> { onStartSecretChatByUserId(p.userId) } },
+            onLinkClick = { rawUrl ->
+                val resolved = when {
+                    rawUrl.startsWith("@") -> "https://t.me/${rawUrl.removePrefix("@")}"
+                    rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+                    else -> "https://$rawUrl"
+                }
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "No browser app found for $resolved", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 }
 

@@ -15,6 +15,8 @@ import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatAvailableReactionsAll
+import dev.g000sha256.tdl.dto.ChatJoinResult
+import dev.g000sha256.tdl.dto.ChatJoinResultSuccess
 import dev.g000sha256.tdl.dto.ChatList
 import dev.g000sha256.tdl.dto.ChatListArchive
 import dev.g000sha256.tdl.dto.ChatListMain
@@ -92,6 +94,23 @@ import dev.g000sha256.tdl.dto.UserTypeRegular
 import dev.g000sha256.tdl.dto.Usernames
 import dev.g000sha256.tdl.dto.Users
 import dev.g000sha256.tdl.dto.VideoChat
+import dev.g000sha256.tdl.dto.BotCommand
+import dev.g000sha256.tdl.dto.BotInfo
+import dev.g000sha256.tdl.dto.BotMenuButton
+import dev.g000sha256.tdl.dto.CallbackQueryAnswer
+import dev.g000sha256.tdl.dto.CallbackQueryPayload
+import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
+import dev.g000sha256.tdl.dto.InternalLinkType
+import dev.g000sha256.tdl.dto.InternalLinkTypePublicChat
+import dev.g000sha256.tdl.dto.InviteLinkChatTypeBasicGroup
+import dev.g000sha256.tdl.dto.MessageSendOptions
+import dev.g000sha256.tdl.dto.Poll
+import dev.g000sha256.tdl.dto.ReplyMarkup
+import dev.g000sha256.tdl.dto.UpdateChatReplyMarkup
+import dev.g000sha256.tdl.dto.UpdatePoll
+import dev.g000sha256.tdl.dto.UserTypeBot
+import dev.g000sha256.tdl.dto.WebAppInfo
+import dev.g000sha256.tdl.dto.WebAppUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import java.io.File as JavaFile
@@ -208,6 +227,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     private val _deleteMessagesUpdates = MutableSharedFlow<UpdateDeleteMessages>(extraBufferCapacity = 64)
     private val _userUpdates = MutableSharedFlow<UpdateUser>(extraBufferCapacity = 64)
     private val _fileUpdates = MutableSharedFlow<UpdateFile>(extraBufferCapacity = 64)
+    private val _chatReplyMarkupUpdates = MutableSharedFlow<UpdateChatReplyMarkup>(extraBufferCapacity = 64)
+    private val _pollUpdates = MutableSharedFlow<UpdatePoll>(extraBufferCapacity = 64)
 
     override val authorizationStateUpdates: Flow<UpdateAuthorizationState> = _authUpdates
     override val connectionStateUpdates: Flow<UpdateConnectionState> = _connUpdates
@@ -229,6 +250,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val deleteMessagesUpdates: Flow<UpdateDeleteMessages> = _deleteMessagesUpdates
     override val userUpdates: Flow<UpdateUser> = _userUpdates
     override val fileUpdates: Flow<UpdateFile> = _fileUpdates
+    override val chatReplyMarkupUpdates: Flow<UpdateChatReplyMarkup> = _chatReplyMarkupUpdates
+    override val pollUpdates: Flow<UpdatePoll> = _pollUpdates
 
     var logVerbosityLevel: Int? = null
     var capturedDatabaseDir: String? = null
@@ -238,10 +261,15 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var capturedApiHash: String? = null
     var submittedPhone: String? = null
     var submittedCode: String? = null
+    var submittedEmailAddress: String? = null
+    var submittedEmailCode: String? = null
     var resendCodeCount = 0
     var registeredFirstName: String? = null
     var registeredLastName: String? = null
     var submittedPassword: String? = null
+    val addedContactCalls = mutableListOf<Triple<Long, String, String>>()
+    val importedContactCalls = mutableListOf<Triple<String, String, String>>()
+    val removedContactIds = mutableListOf<Long>()
     var logOutCount = 0
     var closeCount = 0
 
@@ -268,6 +296,20 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val pinnedCalls = mutableListOf<Pair<Long, Long>>()
     val terminatedSessionIds = mutableListOf<Long>()
     val privacyRules = mutableMapOf<String, UserPrivacySettingRules>()
+    val viewMessagesCalls = mutableListOf<Pair<Long, List<Long>>>()
+    val sendBotStartCalls = mutableListOf<Triple<Long, Long, String>>()
+    val callbackQueries = mutableListOf<Triple<Long, Long, CallbackQueryPayload>>()
+    val openedWebApps = mutableListOf<Triple<Long, Long, String>>()
+    val closedWebAppIds = mutableListOf<Long>()
+    val pollVotes = mutableListOf<Triple<Long, Long, List<Int>>>()
+    val scheduledPayloads = mutableListOf<Triple<Long, MessageSendOptions?, InputMessageContent>>()
+    val publicChatsByUsername = mutableMapOf<String, Chat>()
+    val inviteChatsByLink = mutableMapOf<String, Chat>()
+    val internalLinksByUrl = mutableMapOf<String, InternalLinkType>()
+    val userFullInfoById = mutableMapOf<Long, UserFullInfo>()
+    var nextCallbackAnswer: CallbackQueryAnswer = CallbackQueryAnswer("Bot action confirmed", false, "")
+    var nextWebAppInfo: WebAppInfo = WebAppInfo(4242L, WebAppUrl("https://t.me/miniapp", true))
+    var translatedPrefix: String = "[Translated]"
     var fakeSessions: List<Session> = listOf(
         Session(
             id = 7001L,
@@ -390,6 +432,18 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         _fileUpdates.tryEmit(UpdateFile(file))
     }
 
+    fun emitDeleteMessages(chatId: Long, messageIds: LongArray, fromCache: Boolean = false) {
+        _deleteMessagesUpdates.tryEmit(UpdateDeleteMessages(chatId, messageIds, true, fromCache))
+    }
+
+    fun emitPoll(poll: Poll) {
+        _pollUpdates.tryEmit(UpdatePoll(poll))
+    }
+
+    fun emitChatReplyMarkup(chatId: Long, message: Message?) {
+        _chatReplyMarkupUpdates.tryEmit(UpdateChatReplyMarkup(chatId, message))
+    }
+
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         tdlSuccess(currentAuthState)
 
@@ -429,6 +483,16 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun resendAuthenticationCode(): TdlResult<Ok> {
         resendCodeCount++
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun setAuthenticationEmailAddress(emailAddress: String): TdlResult<Ok> {
+        submittedEmailAddress = emailAddress
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun checkAuthenticationEmailCode(code: String): TdlResult<Ok> {
+        submittedEmailCode = code
         return tdlSuccess(Ok())
     }
 
@@ -505,10 +569,115 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(Chats(matched.size, matched))
     }
 
+    override suspend fun searchPublicChat(username: String): TdlResult<Chat> {
+        val clean = username.trim().removePrefix("@").lowercase()
+        val found = publicChatsByUsername[clean]
+            ?: publicChatsByUsername.entries.firstOrNull { it.key.equals(clean, ignoreCase = true) }?.value
+            ?: chatsById.values.firstOrNull { c ->
+                val uid = (c.type as? ChatTypePrivate)?.userId ?: return@firstOrNull false
+                usersById[uid]?.usernames?.activeUsernames?.any { it.equals(clean, ignoreCase = true) } == true
+            }
+        return found?.let { tdlSuccess(it) } ?: tdlFailure(400, "USERNAME_NOT_OCCUPIED")
+    }
+
+    override suspend fun checkChatInviteLink(inviteLink: String): TdlResult<ChatInviteLinkInfo> {
+        val chat = inviteChatsByLink[inviteLink]
+        return if (chat != null) {
+            tdlSuccess(
+                ChatInviteLinkInfo(
+                    chatId = chat.id,
+                    accessibleFor = 0,
+                    type = InviteLinkChatTypeBasicGroup(),
+                    title = chat.title,
+                    photo = chat.photo,
+                    accentColorId = 0,
+                    description = "Invite",
+                    memberCount = 10,
+                    memberUserIds = longArrayOf(),
+                    subscriptionInfo = null,
+                    createsJoinRequest = false,
+                    isPublic = false,
+                    verificationStatus = null
+                )
+            )
+        } else {
+            tdlFailure(400, "INVITE_HASH_INVALID")
+        }
+    }
+
+    override suspend fun joinChatByInviteLink(inviteLink: String): TdlResult<ChatJoinResult> {
+        val chat = inviteChatsByLink[inviteLink] ?: return tdlFailure(400, "INVITE_HASH_INVALID")
+        chatsById[chat.id] = chat
+        return tdlSuccess(ChatJoinResultSuccess(chat.id))
+    }
+
+    override suspend fun getInternalLinkType(link: String): TdlResult<InternalLinkType> {
+        val custom = internalLinksByUrl[link]
+        if (custom != null) return tdlSuccess(custom)
+        val clean = link.trim()
+        val username = clean.removePrefix("https://").removePrefix("http://").removePrefix("t.me/")
+            .substringBefore("?").substringBefore("/").removePrefix("@")
+        return if (username.isNotBlank() && !username.startsWith("+")) {
+            tdlSuccess(InternalLinkTypePublicChat(username, "", false, ""))
+        } else {
+            tdlFailure(400, "Unsupported link")
+        }
+    }
+
     override suspend fun sendMessage(chatId: Long, replyToMessageId: Long?, content: InputMessageContent): TdlResult<Message> {
         sentPayloads.add(Triple(chatId, replyToMessageId, content))
         return nextSentMessageProvider(chatId, replyToMessageId, content)
     }
+
+    override suspend fun sendMessageWithOptions(
+        chatId: Long,
+        replyToMessageId: Long?,
+        options: MessageSendOptions?,
+        content: InputMessageContent
+    ): TdlResult<Message> {
+        scheduledPayloads.add(Triple(chatId, options, content))
+        return sendMessage(chatId, replyToMessageId, content)
+    }
+
+    override suspend fun sendBotStartMessage(botUserId: Long, chatId: Long, parameter: String): TdlResult<Message> {
+        sendBotStartCalls.add(Triple(botUserId, chatId, parameter))
+        return tdlSuccess(
+            TdLibTestFactories.makeMessage(
+                id = 9100L + sendBotStartCalls.size,
+                chatId = chatId,
+                senderUserId = meUser.id,
+                isOutgoing = true,
+                text = if (parameter.isBlank()) "/start" else "/start $parameter"
+            )
+        )
+    }
+
+    override suspend fun getCallbackQueryAnswer(
+        chatId: Long,
+        messageId: Long,
+        payload: CallbackQueryPayload
+    ): TdlResult<CallbackQueryAnswer> {
+        callbackQueries.add(Triple(chatId, messageId, payload))
+        return tdlSuccess(nextCallbackAnswer)
+    }
+
+    override suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo> {
+        openedWebApps.add(Triple(chatId, botUserId, url))
+        return tdlSuccess(nextWebAppInfo)
+    }
+
+    override suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok> {
+        closedWebAppIds.add(webAppLaunchId)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun setPollAnswer(chatId: Long, messageId: Long, optionIds: IntArray): TdlResult<Ok> {
+        pollVotes.add(Triple(chatId, messageId, optionIds.toList()))
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun translateText(text: FormattedText, toLanguageCode: String): TdlResult<FormattedText> =
+        tdlSuccess(FormattedText("$translatedPrefix ($toLanguageCode): ${text.text}", emptyArray()))
 
     override suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TdlResult<Message> {
         return tdlSuccess(
@@ -600,7 +769,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         usersById[userId]?.let { tdlSuccess(it) } ?: tdlFailure(404, "User not found")
 
     override suspend fun getUserFullInfo(userId: Long): TdlResult<UserFullInfo> =
-        tdlFailure(404, "Not set")
+        userFullInfoById[userId]?.let { tdlSuccess(it) } ?: tdlFailure(404, "Not set")
 
     override suspend fun getContacts(): TdlResult<Users> =
         tdlSuccess(Users(contactsUserIds.size, contactsUserIds))
@@ -611,6 +780,101 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
             u.firstName.contains(query, ignoreCase = true) || u.phoneNumber.contains(query, ignoreCase = true)
         }.toLongArray()
         return tdlSuccess(Users(matched.size, matched))
+    }
+
+    override suspend fun addContact(
+        userId: Long,
+        firstName: String,
+        lastName: String,
+        phoneNumber: String,
+        sharePhoneNumber: Boolean
+    ): TdlResult<Ok> {
+        addedContactCalls.add(Triple(userId, firstName, lastName))
+        if (!contactsUserIds.contains(userId)) {
+            contactsUserIds = contactsUserIds + userId
+        }
+        usersById[userId]?.let { existing ->
+            val updated = TdLibTestFactories.makeUser(
+                id = existing.id,
+                firstName = firstName.ifBlank { existing.firstName },
+                lastName = lastName,
+                username = existing.usernames?.activeUsernames?.firstOrNull(),
+                phone = phoneNumber.ifBlank { existing.phoneNumber },
+                status = existing.status,
+                profilePhoto = existing.profilePhoto
+            )
+            usersById[userId] = updated
+            _userUpdates.tryEmit(UpdateUser(updated))
+        }
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun importContact(
+        phoneNumber: String,
+        firstName: String,
+        lastName: String
+    ): TdlResult<dev.g000sha256.tdl.dto.ImportedContacts> {
+        importedContactCalls.add(Triple(phoneNumber, firstName, lastName))
+        val cleanDigits = phoneNumber.filter { it.isDigit() }
+        val existing = usersById.values.firstOrNull {
+            cleanDigits.isNotEmpty() && it.phoneNumber.filter { c -> c.isDigit() } == cleanDigits
+        }
+        val uid = existing?.id ?: (900_000L + usersById.size + 1)
+        val user = TdLibTestFactories.makeUser(
+            id = uid,
+            firstName = firstName.ifBlank { "New Contact" },
+            lastName = lastName,
+            username = existing?.usernames?.activeUsernames?.firstOrNull(),
+            phone = cleanDigits
+        )
+        usersById[uid] = user
+        if (!contactsUserIds.contains(uid)) {
+            contactsUserIds = contactsUserIds + uid
+        }
+        _userUpdates.tryEmit(UpdateUser(user))
+        return tdlSuccess(dev.g000sha256.tdl.dto.ImportedContacts(longArrayOf(uid), intArrayOf(1)))
+    }
+
+    override suspend fun removeContacts(userIds: LongArray): TdlResult<Ok> {
+        val removeSet = userIds.toSet()
+        removedContactIds.addAll(removeSet)
+        contactsUserIds = contactsUserIds.filterNot { it in removeSet }.toLongArray()
+        for (uid in removeSet) {
+            usersById[uid]?.let { existing ->
+                val nonContact = User(
+                    id = existing.id,
+                    firstName = existing.firstName,
+                    lastName = existing.lastName,
+                    usernames = existing.usernames,
+                    phoneNumber = existing.phoneNumber,
+                    status = existing.status,
+                    profilePhoto = existing.profilePhoto,
+                    accentColorId = existing.accentColorId,
+                    backgroundCustomEmojiId = existing.backgroundCustomEmojiId,
+                    upgradedGiftColors = existing.upgradedGiftColors,
+                    profileAccentColorId = existing.profileAccentColorId,
+                    profileBackgroundCustomEmojiId = existing.profileBackgroundCustomEmojiId,
+                    emojiStatus = existing.emojiStatus,
+                    isContact = false,
+                    isMutualContact = false,
+                    isCloseFriend = existing.isCloseFriend,
+                    verificationStatus = existing.verificationStatus,
+                    isPremium = existing.isPremium,
+                    isSupport = existing.isSupport,
+                    restrictionInfo = existing.restrictionInfo,
+                    activeStoryState = existing.activeStoryState,
+                    restrictsNewChats = existing.restrictsNewChats,
+                    paidMessageStarCount = existing.paidMessageStarCount,
+                    haveAccess = existing.haveAccess,
+                    type = existing.type,
+                    languageCode = existing.languageCode,
+                    addedToAttachmentMenu = existing.addedToAttachmentMenu
+                )
+                usersById[uid] = nonContact
+                _userUpdates.tryEmit(UpdateUser(nonContact))
+            }
+        }
+        return tdlSuccess(Ok())
     }
 
     override suspend fun createPrivateChat(userId: Long): TdlResult<Chat> {
@@ -811,7 +1075,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun closeChat(chatId: Long): TdlResult<Ok> = tdlSuccess(Ok())
 
-    override suspend fun viewMessages(chatId: Long, messageIds: LongArray): TdlResult<Ok> = tdlSuccess(Ok())
+    override suspend fun viewMessages(chatId: Long, messageIds: LongArray): TdlResult<Ok> {
+        viewMessagesCalls.add(chatId to messageIds.toList())
+        return tdlSuccess(Ok())
+    }
 
     override suspend fun getBasicGroup(basicGroupId: Long): TdlResult<BasicGroup> =
         tdlFailure(404, "No basic group")
@@ -1090,6 +1357,64 @@ internal object TdLibTestFactories {
         )
     )
 
+    fun makeBotUser(
+        id: Long,
+        firstName: String,
+        username: String
+    ): User = makeUser(
+        id = id,
+        firstName = firstName,
+        username = username,
+        phone = ""
+    ).let { u ->
+        User(
+            id = u.id,
+            firstName = u.firstName,
+            lastName = u.lastName,
+            usernames = u.usernames,
+            phoneNumber = u.phoneNumber,
+            status = u.status,
+            profilePhoto = u.profilePhoto,
+            accentColorId = u.accentColorId,
+            backgroundCustomEmojiId = u.backgroundCustomEmojiId,
+            upgradedGiftColors = u.upgradedGiftColors,
+            profileAccentColorId = u.profileAccentColorId,
+            profileBackgroundCustomEmojiId = u.profileBackgroundCustomEmojiId,
+            emojiStatus = u.emojiStatus,
+            isContact = false,
+            isMutualContact = false,
+            isCloseFriend = false,
+            verificationStatus = null,
+            isPremium = false,
+            isSupport = false,
+            restrictionInfo = null,
+            activeStoryState = null,
+            restrictsNewChats = false,
+            paidMessageStarCount = 0L,
+            haveAccess = true,
+            type = UserTypeBot(
+                canBeEdited = false,
+                canJoinGroups = true,
+                canReadAllGroupMessages = false,
+                hasMainWebApp = true,
+                hasTopics = false,
+                hasTopicSidebar = false,
+                allowsUsersToCreateTopics = false,
+                canManageBots = false,
+                isInline = true,
+                inlineQueryPlaceholder = "Search...",
+                supportsGuestQueries = false,
+                isGuard = false,
+                needLocation = false,
+                canConnectToBusiness = false,
+                canBeAddedToAttachmentMenu = false,
+                activeUserCount = 100
+            ),
+            languageCode = "en",
+            addedToAttachmentMenu = false
+        )
+    }
+
     fun makeMessage(
         id: Long,
         chatId: Long,
@@ -1098,7 +1423,8 @@ internal object TdLibTestFactories {
         text: String = "Hello",
         sendingState: MessageSendingState? = null,
         content: MessageContent = MessageText(FormattedText(text, emptyArray()), null, null),
-        forwardOriginUserId: Long? = null
+        forwardOriginUserId: Long? = null,
+        replyMarkup: ReplyMarkup? = null
     ): Message = Message(
         id = id,
         senderId = MessageSenderUser(senderUserId),
@@ -1144,7 +1470,7 @@ internal object TdLibTestFactories {
         summaryLanguageCode = "",
         content = content,
         ephemeralContent = null,
-        replyMarkup = null,
+        replyMarkup = replyMarkup,
         ephemeralMessageId = 0,
         chatInstance = 0L
     )

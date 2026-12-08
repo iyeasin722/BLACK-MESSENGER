@@ -80,6 +80,18 @@ import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ThemePreference
 import com.example.ui.settings.SettingsUiState
 import com.example.ui.settings.SettingsViewModel
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import java.io.File
@@ -152,6 +164,8 @@ fun BlackProfileContent(
     onReplayOnboarding: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var showEditDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -229,13 +243,14 @@ fun BlackProfileContent(
                     }
                 }
 
-                // Classic Telegram Profile Header
+                // Classic Telegram Profile Header + 3-Action Bar
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(ext.topBarSurface)
-                            .padding(horizontal = 18.dp, vertical = 18.dp)
+                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -305,6 +320,33 @@ fun BlackProfileContent(
                                 )
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ProfileQuickActionTile(
+                                icon = Icons.Filled.CameraAlt,
+                                label = "Set Photo",
+                                accent = ext.cyanAccent,
+                                modifier = Modifier.weight(1f).testTag("profile_quick_photo_btn"),
+                                onClick = onPickAvatarPhoto
+                            )
+                            ProfileQuickActionTile(
+                                icon = Icons.Filled.Edit,
+                                label = "Edit Info",
+                                accent = ext.cyanAccent,
+                                modifier = Modifier.weight(1f).testTag("profile_quick_edit_btn"),
+                                onClick = { showEditDialog = true }
+                            )
+                            ProfileQuickActionTile(
+                                icon = Icons.Filled.Settings,
+                                label = "Settings",
+                                accent = ext.cyanAccent,
+                                modifier = Modifier.weight(1f).testTag("profile_quick_settings_btn"),
+                                onClick = onOpenSettings
+                            )
+                        }
                     }
                     SectionSeparatorBand()
                 }
@@ -328,14 +370,38 @@ fun BlackProfileContent(
                             label = "Mobile"
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
+                        val usernameText = state.telegramUsername?.takeIf { it.isNotBlank() }
                         ProfileInfoRow(
-                            primary = state.telegramUsername?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Not set",
-                            label = "Username"
+                            primary = usernameText?.let { "@$it" } ?: "Not set",
+                            label = if (usernameText != null) "Username · Tap to copy link" else "Username",
+                            primaryColor = if (usernameText != null) ext.cyanAccent else MaterialTheme.colorScheme.onSurface,
+                            onClick = usernameText?.let { uname ->
+                                {
+                                    clipboardManager.setText(AnnotatedString("https://t.me/$uname"))
+                                    Toast.makeText(context, "Copied https://t.me/$uname", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
-                        ProfileInfoRow(
-                            primary = state.telegramBio.ifBlank { "Your App. Telegram's Infrastructure." },
-                            label = "Bio"
+                        val bioDisplay = state.telegramBio.ifBlank { "Your App. Telegram's Infrastructure." }
+                        ProfileClickableBioRow(
+                            bio = bioDisplay,
+                            linkColor = ext.cyanAccent,
+                            onOpenLink = { rawUrl ->
+                                val resolved = when {
+                                    rawUrl.startsWith("@") -> "https://t.me/${rawUrl.removePrefix("@")}"
+                                    rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+                                    else -> "https://$rawUrl"
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(resolved))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "No browser app found for $resolved", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 18.dp), thickness = 0.6.dp, color = ext.divider)
 
@@ -558,11 +624,112 @@ private fun SectionSeparatorBand() {
 }
 
 @Composable
-private fun ProfileInfoRow(
-    primary: String,
-    label: String
+private fun ProfileQuickActionTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .minimumInteractiveComponentSize()
+            .clickable { onClick() },
+        shape = RoundedCornerShape(12.dp),
+        color = ext.cardSurface,
+        border = BorderStroke(1.dp, ext.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileInfoRow(
+    primary: String,
+    label: String,
+    primaryColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: (() -> Unit)? = null
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable { onClick() }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = primary,
+            style = MaterialTheme.typography.bodyLarge,
+            color = primaryColor
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.subtleText
+        )
+    }
+}
+
+@Composable
+private fun ProfileClickableBioRow(
+    bio: String,
+    linkColor: Color,
+    onOpenLink: (String) -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val baseColor = MaterialTheme.colorScheme.onSurface
+    val annotated = remember(bio, linkColor, baseColor) {
+        buildAnnotatedString {
+            append(bio)
+            val linkStyle = TextLinkStyles(
+                style = SpanStyle(
+                    color = linkColor,
+                    textDecoration = TextDecoration.Underline,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+            val pattern = Regex("""(https?://[^\s]+|t\.me/[A-Za-z0-9_+./-]+|@[A-Za-z0-9_]{3,})""")
+            pattern.findAll(bio).forEachIndexed { idx, match ->
+                val target = match.value
+                addLink(
+                    LinkAnnotation.Clickable(
+                        tag = "profile_bio_link_$idx",
+                        styles = linkStyle,
+                        linkInteractionListener = { onOpenLink(target) }
+                    ),
+                    match.range.first,
+                    match.range.last + 1
+                )
+            }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -570,12 +737,11 @@ private fun ProfileInfoRow(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
-            text = primary,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            text = annotated,
+            style = MaterialTheme.typography.bodyLarge.copy(color = baseColor)
         )
         Text(
-            text = label,
+            text = "Bio",
             style = MaterialTheme.typography.bodySmall,
             color = ext.subtleText
         )

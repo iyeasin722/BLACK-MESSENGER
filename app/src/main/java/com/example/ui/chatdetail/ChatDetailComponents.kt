@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ScheduleSend
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +92,7 @@ import com.example.core.model.AttachmentKind
 import com.example.core.model.ChatMessage
 import com.example.core.model.ChatSummary
 import com.example.core.model.MessageDeliveryStatus
+import com.example.core.model.MessageInlineButtonUi
 import com.example.tdlib.TdLibAdminAction
 import com.example.tdlib.TdLibChatGroupInfo
 import com.example.tdlib.formatByteSize
@@ -106,9 +109,15 @@ internal fun MessageBubble(
     message: ChatMessage,
     accent: Color,
     isPlayingAudio: Boolean,
+    translatedText: String? = null,
+    isTranslating: Boolean = false,
     onToggleAudio: () -> Unit,
     onOpenMedia: () -> Unit = {},
     onJumpToMessage: (Long) -> Unit = {},
+    onLinkClick: (String) -> Unit = {},
+    onInlineButtonClick: (MessageInlineButtonUi) -> Unit = {},
+    onVotePoll: (Int) -> Unit = {},
+    onTranslate: () -> Unit = {},
     onCopyText: (String) -> Unit = {},
     onReply: () -> Unit,
     onForward: () -> Unit,
@@ -224,13 +233,46 @@ internal fun MessageBubble(
                             )
                         }
 
-                        if (message.text.isNotBlank()) {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = primaryTextColor,
-                                lineHeight = 20.sp
+                        if (message.poll != null) {
+                            PollCard(
+                                poll = message.poll,
+                                accent = accent,
+                                onVoteOption = onVotePoll
                             )
+                        }
+
+                        if (message.text.isNotBlank()) {
+                            RichTelegramMessageText(
+                                text = message.text,
+                                entities = message.textEntities,
+                                textColor = primaryTextColor,
+                                linkColor = accent,
+                                onLinkClick = onLinkClick
+                            )
+                        }
+
+                        if (isTranslating) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                                Text("Translating...", style = MaterialTheme.typography.labelSmall, color = accent)
+                            }
+                        } else if (!translatedText.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ext.voidBackground.copy(alpha = if (ext.isDark) 0.45f else 0.7f),
+                                border = BorderStroke(0.8.dp, accent.copy(alpha = 0.28f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text("Translated", style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
+                                    Text(translatedText, style = MaterialTheme.typography.bodySmall, color = primaryTextColor)
+                                }
+                            }
                         }
 
                         if (message.reactions.isNotEmpty()) {
@@ -266,6 +308,14 @@ internal fun MessageBubble(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            if (message.isScheduled) {
+                                Icon(
+                                    imageVector = Icons.Filled.ScheduleSend,
+                                    contentDescription = "Scheduled message",
+                                    tint = accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                             if (message.isPinned) {
                                 Icon(
                                     imageVector = Icons.Filled.PushPin,
@@ -350,6 +400,15 @@ internal fun MessageBubble(
                             onCopyText(message.text)
                         }
                     )
+                    DropdownMenuItem(
+                        text = { Text("Translate") },
+                        leadingIcon = { Icon(Icons.Filled.Translate, contentDescription = null, tint = accent) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            onTranslate()
+                        },
+                        modifier = Modifier.testTag("translate_message_btn_${message.id}")
+                    )
                 }
                 if (message.attachmentKind == AttachmentKind.IMAGE ||
                     message.attachmentKind == AttachmentKind.VIDEO ||
@@ -400,6 +459,14 @@ internal fun MessageBubble(
                     }
                 )
             }
+        }
+        if (message.inlineKeyboardRows.isNotEmpty()) {
+            InlineKeyboardGrid(
+                rows = message.inlineKeyboardRows,
+                accent = accent,
+                isOutgoing = message.isOutgoing,
+                onButtonClick = onInlineButtonClick
+            )
         }
     }
 }
@@ -812,7 +879,8 @@ internal fun GroupInfoBottomSheet(
     isLoading: Boolean,
     onDismiss: () -> Unit,
     onUpdateInfo: (title: String, description: String) -> Unit,
-    onAdminAction: (userId: Long, action: TdLibAdminAction) -> Unit
+    onAdminAction: (userId: Long, action: TdLibAdminAction) -> Unit,
+    onMemberClick: (userId: Long) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
@@ -929,6 +997,10 @@ internal fun GroupInfoBottomSheet(
                         items(groupInfo.members, key = { it.userId }) { member ->
                             var memberMenu by remember { mutableStateOf(false) }
                             Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onMemberClick(member.userId) },
                                 shape = RoundedCornerShape(12.dp),
                                 color = ext.cardSurface,
                                 border = BorderStroke(1.dp, ext.cardBorder)

@@ -35,8 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Sms
@@ -616,13 +618,15 @@ private fun TelegramOnboardingAuthStep(
                         Text(if (authUiState.isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = authViewModel::resendCode,
-                            enabled = !authUiState.isSubmitting && authUiState.resendCountdownSec == 0,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (authUiState.resendCountdownSec > 0) "Resend (${authUiState.resendCountdownSec}s)" else "Resend Code")
+                        if (auth.canResend) {
+                            OutlinedButton(
+                                onClick = authViewModel::resendCode,
+                                enabled = !authUiState.isSubmitting && authUiState.resendCountdownSec == 0,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (authUiState.resendCountdownSec > 0) "Resend (${authUiState.resendCountdownSec}s)" else "Resend Code")
+                            }
                         }
                         OutlinedButton(
                             onClick = authViewModel::recheckEnvironment,
@@ -631,6 +635,92 @@ private fun TelegramOnboardingAuthStep(
                         ) {
                             Text("Change Number")
                         }
+                    }
+                }
+            }
+
+            is TdLibAuthState.WaitEmailAddress -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Email, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(30.dp))
+                    }
+                    Text("Add Email", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Please enter your valid email address to protect your account.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center
+                    )
+                    OutlinedTextField(
+                        value = authUiState.emailInput,
+                        onValueChange = authViewModel::updateEmail,
+                        label = { Text("Your email") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = authViewModel::submitEmail,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                    ) {
+                        Text(if (authUiState.isSubmitting) "Sending..." else "Continue", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            is TdLibAuthState.WaitEmailCode -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.MarkEmailRead, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(30.dp))
+                    }
+                    Text("Verify Email", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Enter the code sent to ${auth.emailPattern.ifBlank { "your email" }}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center
+                    )
+                    OutlinedTextField(
+                        value = authUiState.emailCodeInput,
+                        onValueChange = authViewModel::updateEmailCode,
+                        label = { Text("Email Verification Code") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = authViewModel::submitEmailCode,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                    ) {
+                        Text(if (authUiState.isSubmitting) "Verifying..." else "Verify Email", fontWeight = FontWeight.Bold)
                     }
                 }
             }

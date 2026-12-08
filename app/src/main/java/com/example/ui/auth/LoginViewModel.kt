@@ -49,6 +49,8 @@ class LoginViewModel @Inject constructor(
     private val isSubmitting = MutableStateFlow(false)
     private val feedback = MutableStateFlow<String?>(null)
     private val lastAuthError = MutableStateFlow<TdLibAuthError?>(null)
+    private val emailInput = MutableStateFlow("")
+    private val emailCodeInput = MutableStateFlow("")
 
     private var countdownJob: Job? = null
 
@@ -72,7 +74,9 @@ class LoginViewModel @Inject constructor(
         feedback,
         lastAuthError,
         telegramRepository.accounts,
-        telegramRepository.activeAccountId
+        telegramRepository.activeAccountId,
+        emailInput,
+        emailCodeInput
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         TelegramAuthUiState(
@@ -95,7 +99,9 @@ class LoginViewModel @Inject constructor(
             feedbackMessage = values[16] as String?,
             lastAuthError = values[17] as TdLibAuthError?,
             accounts = values[18] as List<TelegramAccountSummary>,
-            activeAccountId = values[19] as String
+            activeAccountId = values[19] as String,
+            emailInput = values[20] as String,
+            emailCodeInput = values[21] as String
         )
     }.stateIn(
         scope = viewModelScope,
@@ -135,6 +141,18 @@ class LoginViewModel @Inject constructor(
 
     fun updateOtp(value: String) {
         otpInput.value = value.filter { it.isDigit() }.take(8)
+        feedback.value = null
+        lastAuthError.value = null
+    }
+
+    fun updateEmail(value: String) {
+        emailInput.value = value.trim()
+        feedback.value = null
+        lastAuthError.value = null
+    }
+
+    fun updateEmailCode(value: String) {
+        emailCodeInput.value = value.filter { it.isLetterOrDigit() }.take(10)
         feedback.value = null
         lastAuthError.value = null
     }
@@ -292,6 +310,11 @@ class LoginViewModel @Inject constructor(
     }
 
     fun resendCode() {
+        val waitCode = telegramRepository.authState.value as? TdLibAuthState.WaitCode
+        if (waitCode != null && !waitCode.canResend) {
+            feedback.value = "Telegram delivered this code directly in your Telegram app or call, so SMS resend isn't available."
+            return
+        }
         if (resendCountdown.value > 0) return
         viewModelScope.launch {
             isSubmitting.value = true
@@ -303,6 +326,39 @@ class LoginViewModel @Inject constructor(
                 feedback.value = "Requested a new Telegram verification code."
                 startResendCountdown(60)
             }.onFailure { applyError(it) }
+        }
+    }
+
+    fun submitEmail() {
+        val email = emailInput.value.trim()
+        if (!email.contains("@") || !email.contains(".")) {
+            feedback.value = "Please enter a valid email address."
+            return
+        }
+        viewModelScope.launch {
+            isSubmitting.value = true
+            feedback.value = null
+            lastAuthError.value = null
+            val res = telegramRepository.submitAuthEmailAddress(email)
+            isSubmitting.value = false
+            res.onFailure { applyError(it) }
+        }
+    }
+
+    fun submitEmailCode() {
+        val code = emailCodeInput.value.trim()
+        if (code.isEmpty()) {
+            feedback.value = "Enter the verification code sent to your email."
+            return
+        }
+        viewModelScope.launch {
+            isSubmitting.value = true
+            feedback.value = null
+            lastAuthError.value = null
+            val res = telegramRepository.submitAuthEmailCode(code)
+            isSubmitting.value = false
+            res.onSuccess { emailCodeInput.value = "" }
+                .onFailure { applyError(it) }
         }
     }
 

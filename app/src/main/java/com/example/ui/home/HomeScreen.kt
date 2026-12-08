@@ -1,6 +1,10 @@
 package com.example.ui.home
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.MarkChatUnread
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -72,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +98,7 @@ import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.ui.chatdetail.TelegramWebAppDialog
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 
@@ -136,7 +144,9 @@ fun HomeScreen(
         onOpenSecretContacts = onOpenSecretContacts,
         onOpenSettings = onOpenSettings,
         onOpenCalls = onOpenCalls,
-        onOpenChat = onOpenChat
+        onOpenChat = onOpenChat,
+        onOpenTelegramLink = { raw -> viewModel.openTelegramTarget(raw, onOpenChat) },
+        onCloseWebApp = viewModel::closeWebApp
     )
 }
 
@@ -166,12 +176,16 @@ fun HomeContent(
     onOpenSecretContacts: () -> Unit = onOpenContacts,
     onOpenSettings: () -> Unit,
     onOpenCalls: () -> Unit = {},
-    onOpenChat: (ChatSummary) -> Unit
+    onOpenChat: (ChatSummary) -> Unit,
+    onOpenTelegramLink: (String) -> Unit = {},
+    onCloseWebApp: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
+    var showOpenLinkDialog by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
@@ -394,6 +408,56 @@ fun HomeContent(
                                 tone = BannerTone.WARNING,
                                 onDismiss = onDismissBanner
                             )
+                        }
+                    }
+                }
+
+                val trimmedSearch = state.searchQuery.trim()
+                val looksLikeTelegramLinkOrHandle = tgReady && trimmedSearch.length >= 4 && (
+                    trimmedSearch.startsWith("@") ||
+                        trimmedSearch.contains("t.me/", ignoreCase = true) ||
+                        trimmedSearch.contains("telegram.me/", ignoreCase = true) ||
+                        trimmedSearch.startsWith("tg://", ignoreCase = true) ||
+                        trimmedSearch.startsWith("https://", ignoreCase = true)
+                    )
+                if (looksLikeTelegramLinkOrHandle) {
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenTelegramLink(trimmedSearch) }
+                                .testTag("home_open_direct_link_btn"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = ext.cyanAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Filled.SmartToy, contentDescription = null, tint = ext.cyanAccent)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Open Bot / Telegram Link",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ext.cyanAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = trimmedSearch,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text("OPEN", style = MaterialTheme.typography.labelLarge, color = ext.cyanAccent, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -670,6 +734,16 @@ fun HomeContent(
                     }
                 )
                 TelegramSheetOptionRow(
+                    icon = Icons.Filled.Link,
+                    title = "Open @Bot / t.me Link",
+                    tint = ext.cyanAccent,
+                    testTag = "home_sheet_open_link_btn",
+                    onClick = {
+                        showNewChatSheet = false
+                        if (tgReady) showOpenLinkDialog = true else onOpenTelegramAuth()
+                    }
+                )
+                TelegramSheetOptionRow(
                     icon = Icons.Filled.Forum,
                     title = "Browse All Folders",
                     tint = ext.subtleText,
@@ -786,6 +860,73 @@ fun HomeContent(
             dismissButton = {
                 TextButton(onClick = { showCreateChannelDialog = false }) {
                     Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
+    }
+
+    if (showOpenLinkDialog) {
+        var linkInput by remember(showOpenLinkDialog) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showOpenLinkDialog = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Open Telegram Bot or Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter @bot_username, t.me/link?start=..., or a group/channel invite link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText
+                    )
+                    OutlinedTextField(
+                        value = linkInput,
+                        onValueChange = { linkInput = it },
+                        label = { Text("@username or https://t.me/...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_link_dialog_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = linkInput.trim()
+                        if (clean.isNotEmpty()) {
+                            showOpenLinkDialog = false
+                            onOpenTelegramLink(clean)
+                        }
+                    },
+                    enabled = linkInput.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.cyanAccent,
+                        contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                    ),
+                    modifier = Modifier.testTag("open_link_dialog_confirm_btn")
+                ) {
+                    Text("Open")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenLinkDialog = false }) {
+                    Text("Cancel", color = ext.subtleText)
+                }
+            }
+        )
+    }
+
+    state.activeWebApp?.let { launch ->
+        TelegramWebAppDialog(
+            launch = launch,
+            onClose = onCloseWebApp,
+            onOpenExternal = { externalUrl ->
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
                 }
             }
         )
