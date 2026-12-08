@@ -1,12 +1,12 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.12",
-  "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.12/BLACK-MESSENGER-v1.0.12.apk",
-  "sha256": "47b68c3f3c1c8f17bcaadce03f65337965c1e80ec72e5ac2560eba00fecbd28a",
-  "fileSizeBytes": 97428165,
+  "versionCode": 4,
+  "versionName": "1.0.13",
+  "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.13/BLACK-MESSENGER-v1.0.13.apk",
+  "sha256": "6c1509f56a1cd2187d8c41ce586658132361f07cca2af8c2301ede11e9183cd3",
+  "fileSizeBytes": 97657545,
   "mandatory": true,
   "minSupportedVersion": 1,
-  "releaseTag": "v1.0.12",
+  "releaseTag": "v1.0.13",
   "changelog": [
     "Official Telegram TDLib 1.8.70 MTProto sync & offline Room cache hydration",
     "Multi-account isolation and real TDLib media uploads",
