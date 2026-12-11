@@ -55,7 +55,11 @@ data class ChatSummary(
     val isSecret: Boolean = false,
     val isBot: Boolean = false,
     val isPreviewData: Boolean = false,
-    val photoPath: String? = null
+    val photoPath: String? = null,
+    val typingStatusLabel: String? = null,
+    val draftText: String? = null,
+    val messageAutoDeleteTimeSec: Int = 0,
+    val folderIds: Set<Int> = emptySet()
 )
 
 @Serializable
@@ -138,7 +142,8 @@ data class BotChatInfoUi(
     val description: String = "",
     val commands: List<BotCommandUi> = emptyList(),
     val menuButtonText: String? = null,
-    val menuButtonUrl: String? = null
+    val menuButtonUrl: String? = null,
+    val hasMainWebApp: Boolean = false
 )
 
 @Serializable

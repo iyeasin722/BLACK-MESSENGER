@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Forum
@@ -110,11 +111,13 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.model.ChatSummary
+import com.example.firebase.FirebaseCloudSyncRouteScreen
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.TelegramAuthScreen
 import com.example.ui.calls.CallsScreen
 import com.example.ui.chatdetail.ChatDetailScreen
+import com.example.ui.chatdetail.TelegramWebAppDialog
 import com.example.ui.chats.ChatListScreen
 import com.example.ui.contacts.ContactsScreen
 import com.example.ui.diagnostics.ArchitectureScreen
@@ -453,6 +456,14 @@ fun BlackMessengerNavHost(
                                     navController.navigate(OnboardingRoute) {
                                         popUpTo<HomeRoute> { inclusive = true }
                                     }
+                                },
+                                onOpenLink = { rawUrl ->
+                                    drawerViewModel.openMiniAppOrLink(
+                                        rawInput = rawUrl,
+                                        onOpenChat = { chat -> openChatDetail(chat) },
+                                        onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                                        onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                                    )
                                 }
                             )
                         }
@@ -475,6 +486,9 @@ fun BlackMessengerNavHost(
                                     drawerViewModel.startAddAccount {
                                         navController.navigate(LoginRoute) { launchSingleTop = true }
                                     }
+                                },
+                                onOpenCloudSync = {
+                                    navController.navigate(CloudSyncRoute) { launchSingleTop = true }
                                 }
                             )
                         }
@@ -529,6 +543,19 @@ fun BlackMessengerNavHost(
                         }
                         composable<ArchitectureRoute> {
                             ArchitectureScreen(onBack = { navController.popBackStack() })
+                        }
+                        composable<CloudSyncRoute> {
+                            FirebaseCloudSyncRouteScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenMiniAppUrl = { url ->
+                                    drawerViewModel.openMiniAppOrLink(
+                                        rawInput = url,
+                                        onOpenChat = { chat -> openChatDetail(chat) },
+                                        onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                                        onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                                    )
+                                }
+                            )
                         }
                     }
                 }
@@ -608,6 +635,24 @@ fun BlackMessengerNavHost(
                         )
                     }
                 }
+            }
+
+            drawerTelemetry.activeWebApp?.let { webLaunch ->
+                TelegramWebAppDialog(
+                    launch = webLaunch,
+                    onClose = drawerViewModel::closeWebApp,
+                    onOpenExternal = { externalUrl -> openExternalUrlWithToast(context, externalUrl) },
+                    onOpenTelegramLink = { tgUrl ->
+                        drawerViewModel.closeWebApp()
+                        drawerViewModel.openMiniAppOrLink(
+                            rawInput = tgUrl,
+                            onOpenChat = { chat -> openChatDetail(chat) },
+                            onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                            onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                        )
+                    },
+                    onSendWebAppData = drawerViewModel::sendWebAppData
+                )
             }
         }
     }
@@ -809,6 +854,17 @@ private fun launchUnknownSourcesSettings(
 }
 
 private fun openExternalUrlWithToast(context: Context, url: String) {
+    val lower = url.lowercase()
+    if (lower.startsWith("tg://") ||
+        lower.startsWith("https://t.me/") ||
+        lower.startsWith("http://t.me/") ||
+        lower.startsWith("https://telegram.me/") ||
+        lower.startsWith("http://telegram.me/") ||
+        lower.startsWith("https://telegram.dog/")
+    ) {
+        Toast.makeText(context, "Opening Telegram links inside BLACK MESSENGER.", Toast.LENGTH_SHORT).show()
+        return
+    }
     val opened = runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -875,17 +931,34 @@ private fun TelegramNavigationDrawerSheet(
                             photoPath = drawerTelemetry.profilePhotoPath
                         )
                     }
-                    IconButton(
-                        onClick = onToggleTheme,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("drawer_theme_toggle_btn")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = if (ext.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                            contentDescription = "Toggle night mode",
-                            tint = Color.White
-                        )
+                        IconButton(
+                            onClick = onAddAccount,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("drawer_quick_add_account_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = "Add Telegram account",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleTheme,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("drawer_theme_toggle_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (ext.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = "Toggle night mode",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -911,10 +984,13 @@ private fun TelegramNavigationDrawerSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (drawerTelemetry.accounts.size > 1) {
-                                "${drawerTelemetry.secondaryLine} · ${drawerTelemetry.accounts.size} accounts"
-                            } else {
-                                drawerTelemetry.secondaryLine
+                            text = when {
+                                drawerTelemetry.accounts.size > 1 ->
+                                    "${drawerTelemetry.secondaryLine} · ${drawerTelemetry.accounts.size} accounts"
+                                drawerTelemetry.isTelegramReady ->
+                                    "${drawerTelemetry.secondaryLine} · Tap to add account"
+                                else ->
+                                    drawerTelemetry.secondaryLine
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.80f),
@@ -1106,6 +1182,12 @@ private fun TelegramNavigationDrawerSheet(
                 badgeText = drawerTelemetry.activeUploads.takeIf { it > 0 }?.toString(),
                 onClick = { onNavigate(UploadManagerRoute) },
                 testTag = "drawer_uploads_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.CloudDone,
+                label = "Cloud Vault & Sync",
+                onClick = { onNavigate(CloudSyncRoute) },
+                testTag = "drawer_cloud_sync_btn"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.Settings,

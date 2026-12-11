@@ -13,6 +13,7 @@ import com.example.core.model.MessageReactionUi
 import com.example.core.model.MessageTextEntityUi
 import com.example.core.model.PollOptionUi
 import com.example.core.model.TextEntityKind
+import dev.g000sha256.tdl.dto.Animation
 import dev.g000sha256.tdl.dto.AuthenticationCodeType
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeCall
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeFirebaseAndroid
@@ -26,7 +27,25 @@ import dev.g000sha256.tdl.dto.AuthenticationCodeTypeSmsWord
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeTelegramMessage
 import dev.g000sha256.tdl.dto.Birthdate
 import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatAction
+import dev.g000sha256.tdl.dto.ChatActionCancel
+import dev.g000sha256.tdl.dto.ChatActionChoosingContact
+import dev.g000sha256.tdl.dto.ChatActionChoosingLocation
+import dev.g000sha256.tdl.dto.ChatActionChoosingSticker
+import dev.g000sha256.tdl.dto.ChatActionRecordingVideo
+import dev.g000sha256.tdl.dto.ChatActionRecordingVideoNote
+import dev.g000sha256.tdl.dto.ChatActionRecordingVoiceNote
+import dev.g000sha256.tdl.dto.ChatActionStartPlayingGame
+import dev.g000sha256.tdl.dto.ChatActionTyping
+import dev.g000sha256.tdl.dto.ChatActionUploadingDocument
+import dev.g000sha256.tdl.dto.ChatActionUploadingPhoto
+import dev.g000sha256.tdl.dto.ChatActionUploadingVideo
+import dev.g000sha256.tdl.dto.ChatActionUploadingVideoNote
+import dev.g000sha256.tdl.dto.ChatActionUploadingVoiceNote
+import dev.g000sha256.tdl.dto.ChatActionWatchingAnimations
+import dev.g000sha256.tdl.dto.ChatFolderInfo
 import dev.g000sha256.tdl.dto.ChatListArchive
+import dev.g000sha256.tdl.dto.ChatListFolder
 import dev.g000sha256.tdl.dto.ChatListMain
 import dev.g000sha256.tdl.dto.ChatMember
 import dev.g000sha256.tdl.dto.ChatMemberStatusAdministrator
@@ -43,6 +62,8 @@ import dev.g000sha256.tdl.dto.ConnectionStateConnectingToProxy
 import dev.g000sha256.tdl.dto.ConnectionStateReady
 import dev.g000sha256.tdl.dto.ConnectionStateUpdating
 import dev.g000sha256.tdl.dto.ConnectionStateWaitingForNetwork
+import dev.g000sha256.tdl.dto.DraftMessage
+import dev.g000sha256.tdl.dto.DraftMessageContentText
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeCallback
@@ -52,6 +73,8 @@ import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeSwitchInline
 import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUrl
 import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUser
 import dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeWebApp
+import dev.g000sha256.tdl.dto.InputMessageReplyToMessage
+import dev.g000sha256.tdl.dto.InputMessageText
 import dev.g000sha256.tdl.dto.KeyboardButtonTypeRequestLocation
 import dev.g000sha256.tdl.dto.KeyboardButtonTypeRequestPhoneNumber
 import dev.g000sha256.tdl.dto.KeyboardButtonTypeWebApp
@@ -87,8 +110,13 @@ import dev.g000sha256.tdl.dto.ReplyMarkupInlineKeyboard
 import dev.g000sha256.tdl.dto.ReplyMarkupShowKeyboard
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.Session
+import dev.g000sha256.tdl.dto.Sticker
 import dev.g000sha256.tdl.dto.StickerFormatTgs
 import dev.g000sha256.tdl.dto.StickerFormatWebm
+import dev.g000sha256.tdl.dto.StickerSet
+import dev.g000sha256.tdl.dto.Story
+import dev.g000sha256.tdl.dto.StoryContentPhoto
+import dev.g000sha256.tdl.dto.StoryContentVideo
 import dev.g000sha256.tdl.dto.TextEntityTypeBlockQuote
 import dev.g000sha256.tdl.dto.TextEntityTypeBold
 import dev.g000sha256.tdl.dto.TextEntityTypeBotCommand
@@ -120,6 +148,7 @@ import dev.g000sha256.tdl.dto.UserStatusOffline
 import dev.g000sha256.tdl.dto.UserStatusOnline
 import dev.g000sha256.tdl.dto.UserStatusRecently
 import dev.g000sha256.tdl.dto.UserTypeBot
+import java.util.Calendar
 
 internal object TdBase64 {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -246,6 +275,22 @@ internal object TdLibDtoMappers {
             ?: completedFilePath(peerUser?.profilePhoto?.small)
             ?: completedFilePath(peerUser?.profilePhoto?.big)
 
+        val draftInput = chat.draftMessage?.content as? DraftMessageContentText
+        val draftText = draftInput?.text?.text?.takeIf { it.isNotBlank() }
+        val draftReplyToId = (chat.draftMessage?.replyTo as? InputMessageReplyToMessage)?.messageId?.takeIf { it > 0L }
+        val folderIds = buildSet {
+            chat.positions.forEach { pos ->
+                if (pos.order > 0L && pos.list is ChatListFolder) {
+                    add((pos.list as ChatListFolder).chatFolderId)
+                }
+            }
+            chat.chatLists.forEach { list ->
+                if (list is ChatListFolder) {
+                    add(list.chatFolderId)
+                }
+            }
+        }
+
         return TdLibChat(
             id = chat.id,
             title = chat.title,
@@ -268,9 +313,92 @@ internal object TdLibDtoMappers {
             canPostMessages = canPostChannelOverride ?: (!isChannel || chat.permissions.canSendBasicMessages),
             order = mainPos?.order ?: 0L,
             privateUserId = rawPrivateUserId,
-            photoPath = chatPhotoPath
+            photoPath = chatPhotoPath,
+            draftText = draftText,
+            draftReplyToMessageId = draftReplyToId,
+            messageAutoDeleteTimeSec = chat.messageAutoDeleteTime,
+            folderIds = folderIds
         )
     }
+
+    fun mapChatAction(
+        action: ChatAction,
+        senderName: String?,
+        isGroup: Boolean
+    ): String? {
+        val verb = when (action) {
+            is ChatActionCancel -> return null
+            is ChatActionTyping -> "typing..."
+            is ChatActionRecordingVoiceNote -> "recording voice..."
+            is ChatActionUploadingVoiceNote -> "sending voice..."
+            is ChatActionRecordingVideo, is ChatActionRecordingVideoNote -> "recording video..."
+            is ChatActionUploadingVideo, is ChatActionUploadingVideoNote -> "sending video..."
+            is ChatActionUploadingPhoto -> "sending photo..."
+            is ChatActionUploadingDocument -> "sending file..."
+            is ChatActionChoosingSticker -> "choosing sticker..."
+            is ChatActionChoosingLocation -> "sharing location..."
+            is ChatActionChoosingContact -> "sharing contact..."
+            is ChatActionStartPlayingGame -> "playing a game..."
+            is ChatActionWatchingAnimations -> "watching animations..."
+            else -> "typing..."
+        }
+        val cleanSender = senderName?.trim()?.takeIf { it.isNotBlank() }
+        return if (isGroup && cleanSender != null) "$cleanSender is $verb" else verb
+    }
+
+    fun mapSticker(
+        sticker: Sticker,
+        downloadedPaths: Map<Int, String> = emptyMap()
+    ): TdLibStickerItem {
+        val fileId = sticker.sticker.id
+        val thumbId = sticker.thumbnail?.file?.id
+        val localPath = completedFilePath(sticker.sticker) ?: downloadedPaths[fileId]
+        val thumbLocalPath = completedFilePath(sticker.thumbnail?.file) ?: thumbId?.let { downloadedPaths[it] }
+        return TdLibStickerItem(
+            fileId = fileId,
+            emoji = sticker.emoji,
+            width = sticker.width,
+            height = sticker.height,
+            thumbnailFileId = thumbId,
+            localPath = localPath,
+            thumbnailLocalPath = thumbLocalPath,
+            isAnimatedTgs = sticker.format is StickerFormatTgs,
+            isVideoWebm = sticker.format is StickerFormatWebm
+        )
+    }
+
+    fun mapStickerSet(
+        set: StickerSet,
+        downloadedPaths: Map<Int, String> = emptyMap()
+    ): TdLibStickerSetUi = TdLibStickerSetUi(
+        id = set.id,
+        title = set.title.ifBlank { set.name },
+        name = set.name,
+        stickers = set.stickers.map { mapSticker(it, downloadedPaths) }
+    )
+
+    fun mapAnimation(
+        animation: Animation,
+        downloadedPaths: Map<Int, String> = emptyMap()
+    ): TdLibAnimationUi {
+        val fileId = animation.animation.id
+        val thumbId = animation.thumbnail?.file?.id
+        return TdLibAnimationUi(
+            fileId = fileId,
+            durationSec = animation.duration,
+            width = animation.width,
+            height = animation.height,
+            mimeType = animation.mimeType,
+            thumbnailFileId = thumbId,
+            thumbnailLocalPath = completedFilePath(animation.thumbnail?.file) ?: thumbId?.let { downloadedPaths[it] },
+            localPath = completedFilePath(animation.animation) ?: downloadedPaths[fileId]
+        )
+    }
+
+    fun mapChatFolder(info: ChatFolderInfo): TdLibChatFolderUi = TdLibChatFolderUi(
+        id = info.id,
+        title = info.name.text.text.ifBlank { "Folder #${info.id}" }
+    )
 
     fun mapMessage(
         message: Message,
@@ -352,7 +480,7 @@ internal object TdLibDtoMappers {
         )
     }
 
-    fun mapBotInfo(botUserId: Long, fullInfo: UserFullInfo?): BotChatInfoUi? {
+    fun mapBotInfo(botUserId: Long, fullInfo: UserFullInfo?, hasMainWebApp: Boolean = false): BotChatInfoUi? {
         val info = fullInfo?.botInfo ?: return null
         val menuUrl = info.menuButton?.url?.takeIf { it.isNotBlank() }
         val menuText = info.menuButton?.text?.takeIf { it.isNotBlank() }
@@ -370,7 +498,8 @@ internal object TdLibDtoMappers {
             description = info.description,
             commands = commands,
             menuButtonText = menuText,
-            menuButtonUrl = menuUrl
+            menuButtonUrl = menuUrl,
+            hasMainWebApp = hasMainWebApp
         )
     }
 
@@ -554,6 +683,57 @@ internal object TdLibDtoMappers {
         }
     }
 
+    fun formatBirthdateWithAge(
+        birthdate: Birthdate?,
+        nowCal: Calendar = Calendar.getInstance()
+    ): String? {
+        val base = formatBirthdate(birthdate) ?: return null
+        val bd = birthdate ?: return base
+        if (bd.year <= 1900) return base
+        val currentYear = nowCal.get(Calendar.YEAR)
+        val currentMonth = nowCal.get(Calendar.MONTH) + 1
+        val currentDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        var age = currentYear - bd.year
+        if (currentMonth < bd.month || (currentMonth == bd.month && currentDay < bd.day)) {
+            age -= 1
+        }
+        return if (age in 1..130) {
+            "$base ($age years old)"
+        } else {
+            base
+        }
+    }
+
+    fun extractStoryPreviewFile(story: Story): File? = when (val content = story.content) {
+        is StoryContentPhoto -> content.photo.sizes.lastOrNull()?.photo ?: content.photo.sizes.firstOrNull()?.photo
+        is StoryContentVideo -> content.video.thumbnail?.file ?: content.video.video
+        else -> null
+    }
+
+    fun mapStory(
+        story: Story,
+        downloadedPaths: Map<Int, String> = emptyMap()
+    ): TdLibProfileStoryUi {
+        val previewFile = extractStoryPreviewFile(story)
+        val localPath = completedFilePath(previewFile) ?: previewFile?.id?.let { downloadedPaths[it] }
+        val kind = if (story.content is StoryContentVideo) {
+            ProfileStoryMediaKind.VIDEO
+        } else {
+            ProfileStoryMediaKind.PHOTO
+        }
+        return TdLibProfileStoryUi(
+            storyId = story.id,
+            chatId = story.posterChatId,
+            mediaKind = kind,
+            previewLocalPath = localPath,
+            mediaFileId = previewFile?.id,
+            caption = story.caption.text,
+            dateSec = story.date,
+            isPostedToProfile = story.isPostedToChatPage,
+            canTogglePosted = story.canToggleIsPostedToChatPage
+        )
+    }
+
     fun mapPeerProfile(
         user: User,
         fullInfo: UserFullInfo?,
@@ -570,6 +750,12 @@ internal object TdLibDtoMappers {
             else -> "+$rawPhone"
         }
         val displayName = resolveUserName(user) ?: "Telegram User #${user.id}"
+        val botType = user.type as? UserTypeBot
+        val botInfo = fullInfo?.botInfo
+        val verifLabel = fullInfo?.botVerification?.customDescription?.text?.takeIf { it.isNotBlank() }
+            ?: botInfo?.verificationParameters?.organizationName?.takeIf { it.isNotBlank() }
+        val menuUrl = botInfo?.menuButton?.url?.takeIf { it.isNotBlank() }
+        val menuText = botInfo?.menuButton?.text?.takeIf { it.isNotBlank() }
         return TdLibPeerProfile(
             userId = user.id,
             firstName = user.firstName,
@@ -579,10 +765,10 @@ internal object TdLibDtoMappers {
             allUsernames = usernames,
             phoneNumber = formattedPhone,
             bio = fullInfo?.bio?.text.orEmpty(),
-            birthdateLabel = formatBirthdate(fullInfo?.birthdate),
+            birthdateLabel = formatBirthdateWithAge(fullInfo?.birthdate),
             statusLabel = statusLabel,
             isOnline = isOnline,
-            isBot = user.type is UserTypeBot,
+            isBot = botType != null,
             isVerified = user.verificationStatus?.isVerified == true,
             isPremium = user.isPremium,
             isContact = isContact || user.isContact,
@@ -593,7 +779,16 @@ internal object TdLibDtoMappers {
             photoPath = photoPath
                 ?: completedFilePath(user.profilePhoto?.big)
                 ?: completedFilePath(user.profilePhoto?.small),
-            botDescription = fullInfo?.botInfo?.shortDescription?.takeIf { it.isNotBlank() }
+            botDescription = botInfo?.shortDescription?.takeIf { it.isNotBlank() }
+                ?: botInfo?.description?.takeIf { it.isNotBlank() },
+            hasMainWebApp = botType?.hasMainWebApp == true,
+            botActiveUsers = botType?.activeUserCount ?: 0,
+            botVerificationLabel = verifLabel,
+            affiliateCommissionPermille = botInfo?.affiliateProgram?.parameters?.commissionPerMille ?: 0,
+            botPrivacyPolicyUrl = botInfo?.privacyPolicyUrl?.takeIf { it.isNotBlank() },
+            botMenuButtonText = menuText,
+            botMenuButtonUrl = menuUrl,
+            botCanJoinGroups = botType?.canJoinGroups == true
         )
     }
 

@@ -1,0 +1,11 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-blackmes-a4776233-c04e-41a3-8548-43abbf1ce2d6",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8085
+    }
+  }
+}

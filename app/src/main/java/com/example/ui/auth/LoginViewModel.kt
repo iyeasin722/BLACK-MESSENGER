@@ -51,8 +51,10 @@ class LoginViewModel @Inject constructor(
     private val lastAuthError = MutableStateFlow<TdLibAuthError?>(null)
     private val emailInput = MutableStateFlow("")
     private val emailCodeInput = MutableStateFlow("")
+    private val pendingRegistrationPhotoUri = MutableStateFlow<Uri?>(null)
 
     private var countdownJob: Job? = null
+    private var observedAccountId: String? = null
 
     val uiState: StateFlow<TelegramAuthUiState> = combine<Any?, TelegramAuthUiState>(
         telegramRepository.authState,
@@ -76,7 +78,8 @@ class LoginViewModel @Inject constructor(
         telegramRepository.accounts,
         telegramRepository.activeAccountId,
         emailInput,
-        emailCodeInput
+        emailCodeInput,
+        pendingRegistrationPhotoUri
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         TelegramAuthUiState(
@@ -101,7 +104,8 @@ class LoginViewModel @Inject constructor(
             accounts = values[18] as List<TelegramAccountSummary>,
             activeAccountId = values[19] as String,
             emailInput = values[20] as String,
-            emailCodeInput = values[21] as String
+            emailCodeInput = values[21] as String,
+            pendingRegistrationPhotoUri = values[22] as Uri?
         )
     }.stateIn(
         scope = viewModelScope,
@@ -111,6 +115,15 @@ class LoginViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { telegramRepository.initializeClient() }
+        viewModelScope.launch {
+            telegramRepository.activeAccountId.collect { acctId ->
+                val prev = observedAccountId
+                observedAccountId = acctId
+                if (prev != null && prev != acctId) {
+                    resetTransientFormState()
+                }
+            }
+        }
         viewModelScope.launch {
             telegramRepository.authState.collect { st ->
                 if (st is TdLibAuthState.WaitCode) {
@@ -122,6 +135,16 @@ class LoginViewModel @Inject constructor(
                 }
                 if (st !is TdLibAuthState.WaitPassword) {
                     isRecoveryMode.value = false
+                }
+                if (st is TdLibAuthState.Ready) {
+                    val queuedUri = pendingRegistrationPhotoUri.value
+                    if (queuedUri != null) {
+                        pendingRegistrationPhotoUri.value = null
+                        val uploadRes = telegramRepository.uploadProfilePhotoFromUri(queuedUri)
+                        if (uploadRes.isFailure) {
+                            feedback.value = parseTdLibAuthError(uploadRes.exceptionOrNull()?.message).userMessage
+                        }
+                    }
                 }
             }
         }
@@ -159,10 +182,14 @@ class LoginViewModel @Inject constructor(
 
     fun updateFirstName(value: String) {
         firstNameInput.value = value
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     fun updateLastName(value: String) {
         lastNameInput.value = value
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     fun updatePassword(value: String) {
@@ -207,10 +234,7 @@ class LoginViewModel @Inject constructor(
 
     fun startAddAccount() {
         viewModelScope.launch {
-            feedback.value = null
-            lastAuthError.value = null
-            otpInput.value = ""
-            passwordInput.value = ""
+            resetTransientFormState()
             telegramRepository.startAddAccount()
         }
     }
@@ -363,6 +387,10 @@ class LoginViewModel @Inject constructor(
     }
 
     fun submitRegistration() {
+        if (firstNameInput.value.trim().isEmpty()) {
+            feedback.value = "First name is required to register a Telegram account."
+            return
+        }
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
@@ -374,6 +402,12 @@ class LoginViewModel @Inject constructor(
     }
 
     fun uploadRegistrationProfilePhoto(uri: Uri) {
+        if (telegramRepository.authState.value !is TdLibAuthState.Ready) {
+            pendingRegistrationPhotoUri.value = uri
+            feedback.value = "Photo selected — it will upload automatically once your account finishes signing up."
+            lastAuthError.value = null
+            return
+        }
         viewModelScope.launch {
             isSubmitting.value = true
             feedback.value = null
@@ -471,6 +505,24 @@ class LoginViewModel @Inject constructor(
                 resendCountdown.value = (resendCountdown.value - 1).coerceAtLeast(0)
             }
         }
+    }
+
+    private fun resetTransientFormState() {
+        phoneInput.value = ""
+        otpInput.value = ""
+        firstNameInput.value = ""
+        lastNameInput.value = ""
+        passwordInput.value = ""
+        isRecoveryMode.value = false
+        recoveryPattern.value = null
+        recoveryCodeInput.value = ""
+        newRecoveryPasswordInput.value = ""
+        newRecoveryHintInput.value = ""
+        emailInput.value = ""
+        emailCodeInput.value = ""
+        pendingRegistrationPhotoUri.value = null
+        feedback.value = null
+        lastAuthError.value = null
     }
 
     private fun applyError(t: Throwable?) {

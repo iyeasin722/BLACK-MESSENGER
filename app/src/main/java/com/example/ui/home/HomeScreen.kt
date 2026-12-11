@@ -97,6 +97,7 @@ import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibChatFolderUi
 import com.example.tdlib.TdLibConnectionState
 import com.example.ui.chatdetail.TelegramWebAppDialog
 import com.example.ui.theme.BlackMessengerTheme
@@ -126,6 +127,7 @@ fun HomeScreen(
         onOpenDrawer = onOpenDrawer,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectFilter = viewModel::selectFilter,
+        onSelectCloudFolder = viewModel::selectCloudFolder,
         onRefreshChats = viewModel::refreshChats,
         onTogglePin = viewModel::toggleChatPinned,
         onToggleArchive = viewModel::toggleChatArchived,
@@ -146,6 +148,7 @@ fun HomeScreen(
         onOpenCalls = onOpenCalls,
         onOpenChat = onOpenChat,
         onOpenTelegramLink = { raw -> viewModel.openTelegramTarget(raw, onOpenChat) },
+        onSendWebAppData = viewModel::sendWebAppData,
         onCloseWebApp = viewModel::closeWebApp
     )
 }
@@ -158,6 +161,7 @@ fun HomeContent(
     onOpenDrawer: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (ChatFeedFilter) -> Unit,
+    onSelectCloudFolder: (Int?) -> Unit = {},
     onRefreshChats: () -> Unit,
     onTogglePin: (ChatSummary) -> Unit = {},
     onToggleArchive: (ChatSummary) -> Unit = {},
@@ -178,6 +182,7 @@ fun HomeContent(
     onOpenCalls: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenTelegramLink: (String) -> Unit = {},
+    onSendWebAppData: (String) -> Unit = {},
     onCloseWebApp: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -318,7 +323,10 @@ fun HomeContent(
                 TelegramFolderTabStrip(
                     selectedFilter = state.selectedFilter,
                     totalUnreadCount = state.totalUnreadCount,
-                    onSelectFilter = onSelectFilter
+                    cloudFolders = state.chatFolders,
+                    selectedCloudFolderId = state.selectedFolderId,
+                    onSelectFilter = onSelectFilter,
+                    onSelectCloudFolder = onSelectCloudFolder
                 )
             }
         },
@@ -921,14 +929,24 @@ fun HomeContent(
             launch = launch,
             onClose = onCloseWebApp,
             onOpenExternal = { externalUrl ->
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }.onFailure {
-                    Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                if (com.example.ui.chatdetail.isTelegramLinkUrl(externalUrl)) {
+                    onCloseWebApp()
+                    onOpenTelegramLink(externalUrl)
+                } else {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
+            },
+            onOpenTelegramLink = { tgUrl ->
+                onCloseWebApp()
+                onOpenTelegramLink(tgUrl)
+            },
+            onSendWebAppData = onSendWebAppData
         )
     }
 }
@@ -937,7 +955,10 @@ fun HomeContent(
 private fun TelegramFolderTabStrip(
     selectedFilter: ChatFeedFilter,
     totalUnreadCount: Int,
-    onSelectFilter: (ChatFeedFilter) -> Unit
+    cloudFolders: List<TdLibChatFolderUi>,
+    selectedCloudFolderId: Int?,
+    onSelectFilter: (ChatFeedFilter) -> Unit,
+    onSelectCloudFolder: (Int?) -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
     Column(
@@ -954,7 +975,7 @@ private fun TelegramFolderTabStrip(
             verticalAlignment = Alignment.Bottom
         ) {
             ChatFeedFilter.entries.forEach { filter ->
-                val selected = selectedFilter == filter
+                val selected = selectedCloudFolderId == null && selectedFilter == filter
                 Column(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -991,6 +1012,39 @@ private fun TelegramFolderTabStrip(
                                 )
                             }
                         }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .background(if (selected) ext.cyanAccent else Color.Transparent)
+                    )
+                }
+            }
+
+            cloudFolders.forEach { folder ->
+                val selected = selectedCloudFolderId == folder.id
+                Column(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_cloud_folder_${folder.id}")
+                        .clickable { onSelectCloudFolder(folder.id) }
+                        .padding(horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = folder.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) ext.cyanAccent else ext.subtleText,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
                     Box(
                         modifier = Modifier

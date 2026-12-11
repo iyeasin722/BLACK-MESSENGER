@@ -12,6 +12,8 @@ import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentProvider
+import com.example.tdlib.TdLibProfilePostsUi
+import com.example.tdlib.TdLibProfileStoryUi
 import com.example.tdlib.TelegramAccountSummary
 import com.example.tdlib.TelegramRepository
 import com.example.tdlib.formatByteSize
@@ -32,10 +34,14 @@ data class SettingsUiState(
     val themePreference: ThemePreference = ThemePreference.DARK,
     val profile: UserProfilePrefs = UserProfilePrefs(),
     val telegramDisplayName: String = "Yeasin Ali",
+    val telegramUserId: Long = 0L,
     val telegramUsername: String? = null,
     val telegramPhoneMasked: String? = null,
     val telegramBio: String = "",
     val telegramPhotoPath: String? = null,
+    val telegramBirthdate: TdLibAuthState.BirthdateValue? = null,
+    val telegramBirthdateLabel: String? = null,
+    val profilePosts: TdLibProfilePostsUi = TdLibProfilePostsUi(),
     val tdLibConnected: Boolean = false,
     val tdLibSummary: String = "Sign in with your Telegram phone number to connect",
     val isKeystoreReady: Boolean = false,
@@ -68,7 +74,8 @@ class SettingsViewModel @Inject constructor(
         isUpdatingProfile,
         statusMessage,
         telegramRepository.accounts,
-        telegramRepository.activeAccountId
+        telegramRepository.activeAccountId,
+        telegramRepository.ownProfilePosts
     ) { values ->
         val theme = values[0] as ThemePreference
         val localProfile = values[1] as UserProfilePrefs
@@ -80,6 +87,7 @@ class SettingsViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val accounts = values[7] as List<TelegramAccountSummary>
         val activeAccountId = values[8] as String
+        val ownPosts = values[9] as TdLibProfilePostsUi
 
         val ready = tdState as? TdLibAuthState.Ready
         val tdSummary = when (tdState) {
@@ -96,10 +104,14 @@ class SettingsViewModel @Inject constructor(
             themePreference = theme,
             profile = localProfile,
             telegramDisplayName = ready?.userDisplayName ?: localProfile.displayName,
+            telegramUserId = ready?.userId ?: 0L,
             telegramUsername = ready?.username,
             telegramPhoneMasked = ready?.phoneMasked,
             telegramBio = ready?.bio?.takeIf { it.isNotBlank() } ?: localProfile.bio,
             telegramPhotoPath = ready?.profilePhotoPath,
+            telegramBirthdate = ready?.birthdate,
+            telegramBirthdateLabel = ready?.birthdateLabel,
+            profilePosts = ownPosts,
             tdLibConnected = ready != null,
             tdLibSummary = tdSummary,
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
@@ -117,6 +129,18 @@ class SettingsViewModel @Inject constructor(
 
     init {
         refreshStorageStats()
+        viewModelScope.launch {
+            var lastLoadedUserId = 0L
+            telegramRepository.authState.collect { auth ->
+                val ready = auth as? TdLibAuthState.Ready
+                if (ready != null && ready.userId != 0L && ready.userId != lastLoadedUserId) {
+                    lastLoadedUserId = ready.userId
+                    telegramRepository.loadOwnProfilePosts()
+                } else if (ready == null) {
+                    lastLoadedUserId = 0L
+                }
+            }
+        }
     }
 
     fun setThemePreference(preference: ThemePreference) {
@@ -161,6 +185,54 @@ class SettingsViewModel @Inject constructor(
                 .onSuccess { statusMessage.value = "Telegram profile photo updated." }
                 .onFailure { err -> statusMessage.value = err.message ?: "Failed to upload profile photo." }
             isUpdatingProfile.value = false
+        }
+    }
+
+    fun updateBirthdate(day: Int, month: Int, year: Int) {
+        viewModelScope.launch {
+            if (telegramRepository.authState.value !is TdLibAuthState.Ready) {
+                statusMessage.value = "Sign in to Telegram first to set your birthday."
+                return@launch
+            }
+            isUpdatingProfile.value = true
+            telegramRepository.updateBirthdate(day, month, year)
+                .onSuccess {
+                    statusMessage.value = if (day in 1..31 && month in 1..12) {
+                        "Telegram birthday updated."
+                    } else {
+                        "Telegram birthday cleared."
+                    }
+                }
+                .onFailure { err ->
+                    statusMessage.value = err.message ?: "Unable to update birthday."
+                }
+            isUpdatingProfile.value = false
+        }
+    }
+
+    fun loadOwnProfilePosts() {
+        viewModelScope.launch {
+            if (telegramRepository.authState.value is TdLibAuthState.Ready) {
+                telegramRepository.loadOwnProfilePosts()
+            }
+        }
+    }
+
+    fun toggleOwnStoryArchived(story: TdLibProfileStoryUi) {
+        viewModelScope.launch {
+            telegramRepository.toggleStoryArchived(
+                chatId = story.chatId,
+                storyId = story.storyId,
+                currentlyPosted = story.isPostedToProfile
+            ).onSuccess {
+                statusMessage.value = if (story.isPostedToProfile) {
+                    "Moved post to Archived Posts."
+                } else {
+                    "Restored post to Profile Posts."
+                }
+            }.onFailure { err ->
+                statusMessage.value = err.message ?: "Unable to update story archive state."
+            }
         }
     }
 

@@ -7,6 +7,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import androidx.work.WorkManager
 import com.example.BuildConfig
+import com.example.R
+import com.google.firebase.FirebaseApp
+import com.google.firebase.firestore.FirebaseFirestore
 import com.example.core.data.local.BlackMessengerDatabase
 import com.example.core.data.local.BmCustomDao
 import com.example.core.data.local.RoomTelegramLocalCacheStore
@@ -105,6 +108,14 @@ object AppModule {
     @Singleton
     fun provideWorkManager(@ApplicationContext context: Context): WorkManager =
         WorkManager.getInstance(context)
+
+    @Provides
+    @Singleton
+    fun provideFirebaseFirestore(@ApplicationContext context: Context): FirebaseFirestore =
+        FirebaseFirestore.getInstance(
+            FirebaseApp.getInstance(),
+            context.getString(R.string.firestore_database_id)
+        )
 }
 
 @Module

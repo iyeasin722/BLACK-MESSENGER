@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -67,9 +68,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -401,6 +405,15 @@ fun BlackSignalCard(
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
+                    if (chat.messageAutoDeleteTimeSec > 0) {
+                        Icon(
+                            imageVector = Icons.Filled.Timer,
+                            contentDescription = "Auto-delete active",
+                            tint = accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     if (chat.unreadCount == 0 && !chat.isSecret && chat.lastMessagePreview.startsWith("You:")) {
                         Icon(
                             imageVector = Icons.Filled.DoneAll,
@@ -423,14 +436,46 @@ fun BlackSignalCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = chat.lastMessagePreview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ext.subtleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    val typingText = chat.typingStatusLabel
+                    val draft = chat.draftText?.takeIf { it.isNotBlank() }
+                    when {
+                        !typingText.isNullOrBlank() -> {
+                            Text(
+                                text = typingText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = accent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        draft != null -> {
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = ext.danger, fontWeight = FontWeight.SemiBold)) {
+                                        append("Draft: ")
+                                    }
+                                    append(draft)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ext.subtleText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = chat.lastMessagePreview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ext.subtleText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     if (chat.unreadCount > 0) {
                         Box(

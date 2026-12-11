@@ -1,11 +1,20 @@
 package com.example.ui.chatdetail
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,12 +62,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScheduleSend
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -83,11 +94,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -105,6 +122,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 import com.example.core.model.BotChatInfoUi
 import com.example.core.model.BotReplyButtonUi
 import com.example.core.model.BotReplyKeyboardUi
@@ -615,7 +635,7 @@ internal fun BotCommandsSheet(
                     Text("Start / Restart", fontWeight = FontWeight.Bold)
                 }
 
-                if (!botInfo?.menuButtonUrl.isNullOrBlank()) {
+                if (!botInfo?.menuButtonUrl.isNullOrBlank() || botInfo?.hasMainWebApp == true) {
                     OutlinedButton(
                         onClick = {
                             onDismiss()
@@ -693,21 +713,355 @@ internal fun BotCommandsSheet(
     }
 }
 
+private data class MiniAppMainButtonState(
+    val isVisible: Boolean = false,
+    val isActive: Boolean = true,
+    val isProgressVisible: Boolean = false,
+    val text: String = "CONTINUE",
+    val colorHex: String? = null,
+    val textColorHex: String? = null
+)
+
+private data class MiniAppPopupButton(
+    val id: String,
+    val type: String,
+    val text: String
+)
+
+private data class MiniAppPopupState(
+    val title: String,
+    val message: String,
+    val buttons: List<MiniAppPopupButton>
+)
+
+private class TelegramMiniAppJsBridge(
+    private val onEvent: (eventType: String, eventData: String) -> Unit
+) {
+    @JavascriptInterface
+    fun postEvent(eventType: String?, eventData: String?) {
+        val type = eventType?.trim().orEmpty()
+        if (type.isNotEmpty()) {
+            onEvent(type, eventData ?: "{}")
+        }
+    }
+}
+
+private fun Color.toCssHex(): String {
+    val rgb = toArgb() and 0x00FFFFFF
+    return String.format(Locale.US, "#%06X", rgb)
+}
+
+private fun String?.parseCssColorOrNull(): Color? {
+    val raw = this?.trim()?.takeIf { it.startsWith("#") } ?: return null
+    return runCatching { Color(android.graphics.Color.parseColor(raw)) }.getOrNull()
+}
+
+private fun buildMiniAppThemeParamsJson(
+    bgColor: Color,
+    secondaryBgColor: Color,
+    headerBgColor: Color,
+    textColor: Color,
+    hintColor: Color,
+    accentColor: Color,
+    buttonTextColor: Color,
+    dangerColor: Color
+): JSONObject {
+    return JSONObject().apply {
+        put("bg_color", bgColor.toCssHex())
+        put("secondary_bg_color", secondaryBgColor.toCssHex())
+        put("header_bg_color", headerBgColor.toCssHex())
+        put("section_bg_color", secondaryBgColor.toCssHex())
+        put("text_color", textColor.toCssHex())
+        put("hint_color", hintColor.toCssHex())
+        put("subtitle_text_color", hintColor.toCssHex())
+        put("link_color", accentColor.toCssHex())
+        put("accent_text_color", accentColor.toCssHex())
+        put("section_header_text_color", accentColor.toCssHex())
+        put("button_color", accentColor.toCssHex())
+        put("button_text_color", buttonTextColor.toCssHex())
+        put("destructive_text_color", dangerColor.toCssHex())
+    }
+}
+
+private fun emitMiniAppEvent(webView: WebView?, eventType: String, payloadJson: String = "{}") {
+    val wv = webView ?: return
+    val quotedType = JSONObject.quote(eventType)
+    val safePayload = payloadJson.ifBlank { "{}" }
+    val script = """
+        (function() {
+          try {
+            var payload = $safePayload;
+            if (window.Telegram && window.Telegram.WebView && typeof window.Telegram.WebView.receiveEvent === 'function') {
+              window.Telegram.WebView.receiveEvent($quotedType, payload);
+            } else {
+              window.__tgQueuedEvents = window.__tgQueuedEvents || [];
+              window.__tgQueuedEvents.push([$quotedType, payload]);
+            }
+          } catch (e) {}
+        })();
+    """.trimIndent()
+    wv.post { wv.evaluateJavascript(script, null) }
+}
+
+private fun injectMiniAppBootstrapScript(webView: WebView?, themeParamsJson: String, viewportHeightPx: Int, isExpanded: Boolean) {
+    val wv = webView ?: return
+    val safeHeight = viewportHeightPx.coerceAtLeast(360)
+    val script = """
+        (function() {
+          try {
+            window.Telegram = window.Telegram || {};
+            if (!window.Telegram.WebView) {
+              window.Telegram.WebView = {
+                initParams: {
+                  tgWebAppThemeParams: $themeParamsJson,
+                  tgWebAppPlatform: 'android',
+                  tgWebAppVersion: '8.0'
+                },
+                receiveEvent: function(eventType, eventData) {
+                  window.dispatchEvent(new CustomEvent('telegram_webapp_event', { detail: { type: eventType, data: eventData } }));
+                },
+                postEvent: function(eventType, callback, eventData) {
+                  if (window.TelegramWebviewProxy && typeof window.TelegramWebviewProxy.postEvent === 'function') {
+                    window.TelegramWebviewProxy.postEvent(eventType, JSON.stringify(eventData || {}));
+                  }
+                  if (typeof callback === 'function') { callback(); }
+                }
+              };
+            }
+            if (Array.isArray(window.__tgQueuedEvents) && typeof window.Telegram.WebView.receiveEvent === 'function') {
+              var queued = window.__tgQueuedEvents.splice(0, window.__tgQueuedEvents.length);
+              for (var i = 0; i < queued.length; i++) {
+                window.Telegram.WebView.receiveEvent(queued[i][0], queued[i][1]);
+              }
+            }
+            window.Telegram.WebView.receiveEvent('theme_changed', { theme_params: $themeParamsJson });
+            window.Telegram.WebView.receiveEvent('viewport_changed', {
+              height: $safeHeight,
+              is_expanded: $isExpanded,
+              is_state_stable: true
+            });
+          } catch (e) {}
+        })();
+    """.trimIndent()
+    wv.evaluateJavascript(script, null)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun TelegramWebAppDialog(
     launch: TelegramWebAppLaunch,
     onClose: () -> Unit,
-    onOpenExternal: (String) -> Unit
+    onOpenExternal: (String) -> Unit,
+    onOpenTelegramLink: (String) -> Unit = {},
+    onSendWebAppData: ((String) -> Unit)? = null
 ) {
     val ext = LocalBlackExtendedColors.current
+    val context = LocalContext.current
+    val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
+    val surfaceOn = MaterialTheme.colorScheme.onSurface
+    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+
     var currentUrl by remember(launch.url) { mutableStateOf(launch.url) }
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    var isMiniAppReady by remember(launch.url) { mutableStateOf(false) }
+    var isExpanded by remember(launch.url) { mutableStateOf(true) }
+    var showBackButton by remember(launch.url) { mutableStateOf(false) }
+    var showSettingsButton by remember(launch.url) { mutableStateOf(false) }
+    var needCloseConfirmation by remember(launch.url) { mutableStateOf(false) }
+    var showCloseConfirmDialog by remember { mutableStateOf(false) }
+    var customHeaderColor by remember(launch.url) { mutableStateOf<Color?>(null) }
+    var customBgColor by remember(launch.url) { mutableStateOf<Color?>(null) }
+    var mainButton by remember(launch.url) { mutableStateOf(MiniAppMainButtonState()) }
+    var popupState by remember { mutableStateOf<MiniAppPopupState?>(null) }
+
+    val themeParamsJson = remember(ext, surfaceOn, onAccent) {
+        buildMiniAppThemeParamsJson(
+            bgColor = ext.voidBackground,
+            secondaryBgColor = ext.cardSurface,
+            headerBgColor = ext.topBarSurface,
+            textColor = surfaceOn,
+            hintColor = ext.subtleText,
+            accentColor = ext.cyanAccent,
+            buttonTextColor = onAccent,
+            dangerColor = ext.danger
+        ).toString()
+    }
+
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnOpenExternal by rememberUpdatedState(onOpenExternal)
+    val latestOnOpenTelegramLink by rememberUpdatedState(onOpenTelegramLink)
+    val latestOnSendWebAppData by rememberUpdatedState(onSendWebAppData)
+    val latestThemeJson by rememberUpdatedState(themeParamsJson)
+
+    fun requestCloseMiniApp() {
+        if (needCloseConfirmation) {
+            showCloseConfirmDialog = true
+        } else {
+            latestOnClose()
+        }
+    }
+
+    fun handleMiniAppEvent(eventType: String, eventData: String) {
+        val obj = runCatching { JSONObject(eventData.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
+        when (eventType) {
+            "web_app_ready" -> {
+                isMiniAppReady = true
+            }
+            "web_app_close" -> {
+                latestOnClose()
+            }
+            "web_app_expand" -> {
+                isExpanded = true
+                val h = webViewRef?.height?.takeIf { it > 0 } ?: 640
+                emitMiniAppEvent(
+                    webViewRef,
+                    "viewport_changed",
+                    JSONObject()
+                        .put("height", h)
+                        .put("is_expanded", true)
+                        .put("is_state_stable", true)
+                        .toString()
+                )
+            }
+            "web_app_request_theme" -> {
+                emitMiniAppEvent(
+                    webViewRef,
+                    "theme_changed",
+                    JSONObject().put("theme_params", JSONObject(latestThemeJson)).toString()
+                )
+            }
+            "web_app_request_viewport" -> {
+                val h = webViewRef?.height?.takeIf { it > 0 } ?: 640
+                emitMiniAppEvent(
+                    webViewRef,
+                    "viewport_changed",
+                    JSONObject()
+                        .put("height", h)
+                        .put("is_expanded", isExpanded)
+                        .put("is_state_stable", true)
+                        .toString()
+                )
+            }
+            "web_app_request_safe_area" -> {
+                emitMiniAppEvent(webViewRef, "safe_area_changed", """{"top":0,"bottom":0,"left":0,"right":0}""")
+            }
+            "web_app_request_content_safe_area" -> {
+                emitMiniAppEvent(webViewRef, "content_safe_area_changed", """{"top":0,"bottom":0,"left":0,"right":0}""")
+            }
+            "web_app_setup_main_button" -> {
+                mainButton = mainButton.copy(
+                    isVisible = obj.optBoolean("is_visible", mainButton.isVisible),
+                    isActive = obj.optBoolean("is_active", mainButton.isActive),
+                    isProgressVisible = obj.optBoolean("is_progress_visible", false),
+                    text = obj.optString("text", mainButton.text).ifBlank { mainButton.text },
+                    colorHex = obj.optString("color", "").takeIf { it.isNotBlank() } ?: mainButton.colorHex,
+                    textColorHex = obj.optString("text_color", "").takeIf { it.isNotBlank() } ?: mainButton.textColorHex
+                )
+            }
+            "web_app_setup_back_button" -> {
+                showBackButton = obj.optBoolean("is_visible", false)
+            }
+            "web_app_setup_settings_button" -> {
+                showSettingsButton = obj.optBoolean("is_visible", false)
+            }
+            "web_app_setup_closing_behavior" -> {
+                needCloseConfirmation = obj.optBoolean("need_confirmation", false)
+            }
+            "web_app_set_header_color" -> {
+                val colorKey = obj.optString("color_key", "")
+                val hex = obj.optString("color", "")
+                customHeaderColor = when {
+                    hex.startsWith("#") -> hex.parseCssColorOrNull()
+                    colorKey == "bg_color" -> ext.voidBackground
+                    colorKey == "secondary_bg_color" -> ext.cardSurface
+                    else -> null
+                }
+            }
+            "web_app_set_background_color" -> {
+                val hex = obj.optString("color", "")
+                customBgColor = hex.parseCssColorOrNull()
+            }
+            "web_app_open_link" -> {
+                val url = obj.optString("url", "").trim()
+                if (url.isNotEmpty()) {
+                    if (isTelegramLinkUrl(url)) {
+                        latestOnOpenTelegramLink(url)
+                    } else {
+                        latestOnOpenExternal(url)
+                    }
+                }
+            }
+            "web_app_open_tg_link" -> {
+                val path = obj.optString("path_full", "").trim().removePrefix("/")
+                if (path.isNotEmpty()) {
+                    latestOnOpenTelegramLink("https://t.me/$path")
+                }
+            }
+            "web_app_open_popup" -> {
+                val title = obj.optString("title", launch.title).ifBlank { launch.title }
+                val message = obj.optString("message", "")
+                val rawButtons = obj.optJSONArray("buttons") ?: JSONArray()
+                val parsed = buildList {
+                    for (i in 0 until rawButtons.length()) {
+                        val b = rawButtons.optJSONObject(i) ?: continue
+                        val id = b.optString("id", "btn_$i")
+                        val type = b.optString("type", "default")
+                        val defaultText = when (type) {
+                            "ok" -> "OK"
+                            "close" -> "Close"
+                            "cancel" -> "Cancel"
+                            else -> "Confirm"
+                        }
+                        add(MiniAppPopupButton(id = id, type = type, text = b.optString("text", defaultText).ifBlank { defaultText }))
+                    }
+                }.ifEmpty { listOf(MiniAppPopupButton(id = "ok", type = "ok", text = "OK")) }
+                popupState = MiniAppPopupState(title = title, message = message, buttons = parsed)
+            }
+            "web_app_trigger_haptic_feedback" -> {
+                val kind = obj.optString("type", "impact")
+                if (kind == "notification") {
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                } else {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+            "web_app_read_text_from_clipboard" -> {
+                val reqId = obj.optString("req_id", "")
+                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipText = manager?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                emitMiniAppEvent(
+                    webViewRef,
+                    "clipboard_text_received",
+                    JSONObject().put("req_id", reqId).put("data", clipText).toString()
+                )
+            }
+            "web_app_data_send" -> {
+                val payload = obj.optString("data", "")
+                if (payload.isNotEmpty()) {
+                    latestOnSendWebAppData?.invoke(payload) ?: run {
+                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        manager?.setPrimaryClip(ClipData.newPlainText("Mini App Data", payload))
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            showBackButton -> emitMiniAppEvent(webViewRef, "back_button_pressed", "{}")
+            webViewRef?.canGoBack() == true -> webViewRef?.goBack()
+            else -> requestCloseMiniApp()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
+                webViewRef?.removeJavascriptInterface("TelegramWebviewProxy")
                 webViewRef?.stopLoading()
                 webViewRef?.destroy()
             }
@@ -715,12 +1069,12 @@ internal fun TelegramWebAppDialog(
     }
 
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { requestCloseMiniApp() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = ext.voidBackground
+            color = customBgColor ?: ext.voidBackground
         ) {
             Column(
                 modifier = Modifier
@@ -728,7 +1082,7 @@ internal fun TelegramWebAppDialog(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                Surface(color = ext.topBarSurface) {
+                Surface(color = customHeaderColor ?: ext.topBarSurface) {
                     Column {
                         Row(
                             modifier = Modifier
@@ -737,21 +1091,51 @@ internal fun TelegramWebAppDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = onClose,
+                                onClick = {
+                                    if (showBackButton) {
+                                        emitMiniAppEvent(webViewRef, "back_button_pressed", "{}")
+                                    } else {
+                                        requestCloseMiniApp()
+                                    }
+                                },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("webapp_close_btn")
+                                    .testTag(if (showBackButton) "webapp_back_btn" else "webapp_close_btn")
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close WebApp", tint = MaterialTheme.colorScheme.onSurface)
+                                Icon(
+                                    imageVector = if (showBackButton) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                                    contentDescription = if (showBackButton) "Mini App back" else "Close WebApp",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = launch.title.ifBlank { "Telegram Mini App" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = launch.title.ifBlank { "Telegram Mini App" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isMiniAppReady) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = ext.cyanAccent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "MINI APP",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.cyanAccent,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = currentUrl,
                                     style = MaterialTheme.typography.labelSmall,
@@ -760,15 +1144,27 @@ internal fun TelegramWebAppDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    if (webViewRef?.canGoBack() == true) {
-                                        webViewRef?.goBack()
-                                    }
-                                },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Web back", tint = ext.subtleText)
+                            if (showSettingsButton) {
+                                IconButton(
+                                    onClick = { emitMiniAppEvent(webViewRef, "settings_button_pressed", "{}") },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("webapp_settings_btn")
+                                ) {
+                                    Icon(Icons.Filled.Settings, contentDescription = "Mini App settings", tint = ext.cyanAccent)
+                                }
+                            }
+                            if (!showBackButton) {
+                                IconButton(
+                                    onClick = {
+                                        if (webViewRef?.canGoBack() == true) {
+                                            webViewRef?.goBack()
+                                        }
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Web back", tint = ext.subtleText)
+                                }
                             }
                             IconButton(
                                 onClick = { webViewRef?.reload() },
@@ -776,13 +1172,15 @@ internal fun TelegramWebAppDialog(
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Reload page", tint = ext.subtleText)
                             }
-                            IconButton(
-                                onClick = { onOpenExternal(currentUrl) },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("webapp_external_btn")
-                            ) {
-                                Icon(Icons.Filled.OpenInBrowser, contentDescription = "Open in external browser", tint = ext.cyanAccent)
+                            if (!isTelegramLinkUrl(currentUrl)) {
+                                IconButton(
+                                    onClick = { latestOnOpenExternal(currentUrl) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("webapp_external_btn")
+                                ) {
+                                    Icon(Icons.Filled.OpenInBrowser, contentDescription = "Open in external browser", tint = ext.cyanAccent)
+                                }
                             }
                         }
                         if (progress in 1..99) {
@@ -796,48 +1194,186 @@ internal fun TelegramWebAppDialog(
                     }
                 }
 
-                AndroidView(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .fillMaxHeight(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.loadWithOverviewMode = true
-                            settings.useWideViewPort = true
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val url = request?.url?.toString().orEmpty()
-                                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                                        currentUrl = url
-                                        return false
+                        .weight(1f)
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = true
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    settings.safeBrowsingEnabled = true
+                                }
+                                addJavascriptInterface(
+                                    TelegramMiniAppJsBridge { type, data ->
+                                        post { handleMiniAppEvent(type, data) }
+                                    },
+                                    "TelegramWebviewProxy"
+                                )
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val url = request?.url?.toString().orEmpty()
+                                        if (isTelegramLinkUrl(url)) {
+                                            latestOnOpenTelegramLink(url)
+                                            return true
+                                        }
+                                        if (url.startsWith("intent://", ignoreCase = true)) {
+                                            val resolvedIntentLink = extractTelegramTargetFromIntentUri(url)
+                                            if (resolvedIntentLink != null) {
+                                                latestOnOpenTelegramLink(resolvedIntentLink)
+                                            }
+                                            return true
+                                        }
+                                        if (url.startsWith("http://", ignoreCase = true) ||
+                                            url.startsWith("https://", ignoreCase = true)
+                                        ) {
+                                            currentUrl = url
+                                            return false
+                                        }
+                                        latestOnOpenExternal(url)
+                                        return true
                                     }
-                                    onOpenExternal(url)
-                                    return true
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        injectMiniAppBootstrapScript(
+                                            webView = view,
+                                            themeParamsJson = latestThemeJson,
+                                            viewportHeightPx = view?.height ?: 640,
+                                            isExpanded = isExpanded
+                                        )
+                                    }
                                 }
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    progress = newProgress
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        progress = newProgress
+                                    }
                                 }
+                                loadUrl(launch.url)
+                                webViewRef = this
                             }
-                            loadUrl(launch.url)
-                            webViewRef = this
+                        }
+                    )
+                }
+
+                AnimatedVisibility(visible = mainButton.isVisible) {
+                    val btnContainer = mainButton.colorHex.parseCssColorOrNull() ?: ext.cyanAccent
+                    val btnTextColor = mainButton.textColorHex.parseCssColorOrNull() ?: onAccent
+                    Surface(
+                        color = ext.topBarSurface,
+                        tonalElevation = 4.dp
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                            Button(
+                                onClick = { emitMiniAppEvent(webViewRef, "main_button_pressed", "{}") },
+                                enabled = mainButton.isActive && !mainButton.isProgressVisible,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = btnContainer,
+                                    contentColor = btnTextColor
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("webapp_main_btn")
+                            ) {
+                                if (mainButton.isProgressVisible) {
+                                    CircularProgressIndicator(
+                                        color = btnTextColor,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text(
+                                    text = mainButton.text,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                )
+                }
             }
         }
+    }
+
+    popupState?.let { popup ->
+        AlertDialog(
+            onDismissRequest = {
+                popupState = null
+                emitMiniAppEvent(webViewRef, "popup_closed", """{"button_id":""}""")
+            },
+            containerColor = ext.elevatedSurface,
+            title = { Text(popup.title, fontWeight = FontWeight.Bold) },
+            text = { Text(popup.message) },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    popup.buttons.forEach { btn ->
+                        TextButton(
+                            onClick = {
+                                popupState = null
+                                emitMiniAppEvent(
+                                    webViewRef,
+                                    "popup_closed",
+                                    JSONObject().put("button_id", btn.id).toString()
+                                )
+                            }
+                        ) {
+                            Text(
+                                text = btn.text,
+                                color = if (btn.type == "destructive") ext.danger else ext.cyanAccent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showCloseConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloseConfirmDialog = false },
+            containerColor = ext.elevatedSurface,
+            title = { Text("Close ${launch.title.ifBlank { "Mini App" }}?") },
+            text = { Text("Changes you made in this Mini App may not be saved.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCloseConfirmDialog = false
+                        latestOnClose()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger, contentColor = Color.White)
+                ) {
+                    Text("Close Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloseConfirmDialog = false }) {
+                    Text("Stay", color = ext.cyanAccent)
+                }
+            }
+        )
     }
 }
 
@@ -1189,6 +1725,132 @@ internal fun CreatePollDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = ext.subtleText)
+            }
+        }
+    )
+}
+
+internal fun isTelegramLinkUrl(url: String): Boolean {
+    val lower = url.trim().lowercase(Locale.US)
+    return lower.startsWith("tg://") ||
+        lower.startsWith("https://t.me/") ||
+        lower.startsWith("http://t.me/") ||
+        lower.startsWith("https://telegram.me/") ||
+        lower.startsWith("http://telegram.me/") ||
+        lower.startsWith("https://telegram.dog/") ||
+        lower.startsWith("http://telegram.dog/")
+}
+
+internal fun extractTelegramTargetFromIntentUri(intentUrl: String): String? {
+    val parsed = runCatching { Intent.parseUri(intentUrl, Intent.URI_INTENT_SCHEME) }.getOrNull()
+    val dataStr = parsed?.dataString?.takeIf { isTelegramLinkUrl(it) }
+    if (dataStr != null) return dataStr
+    val fallback = parsed?.getStringExtra("browser_fallback_url")?.takeIf { isTelegramLinkUrl(it) }
+    if (fallback != null) return fallback
+    val lower = intentUrl.lowercase(Locale.US)
+    if (lower.contains("org.telegram.messenger") || lower.contains("scheme=tg")) {
+        val afterScheme = intentUrl.substringAfter("intent://", "").substringBefore("#Intent")
+        if (afterScheme.isNotBlank()) return "tg://$afterScheme"
+    }
+    return null
+}
+
+@Composable
+internal fun TelegramVoipNoticeDialog(
+    peerName: String,
+    phoneDigits: String = "",
+    telegramDeepLink: String? = null,
+    onPhoneDial: (() -> Unit)? = null,
+    onSendVoiceNote: (() -> Unit)? = null,
+    onOpenOfficialTelegram: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    val onAccent = if (ext.isDark) Color(0xFF061018) else Color.White
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ext.elevatedSurface,
+        title = {
+            Text(
+                text = "Telegram VoIP Call Unavailable In-App",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Direct Telegram voice & video calls to $peerName require Telegram's C++ libtgcalls media engine, which is not bundled with TDLib 1.8.70 (tdl-coroutines 18.0.0).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.subtleText
+                )
+                Text(
+                    text = if (phoneDigits.isNotEmpty()) {
+                        "You can place a regular SIM phone call, send an encrypted Voice Note inside BLACK MESSENGER, or open the official Telegram app."
+                    } else {
+                        "You can send an encrypted Voice Note inside BLACK MESSENGER, or explicitly open the official Telegram app to place a VoIP call."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (phoneDigits.isNotEmpty() && onPhoneDial != null) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onPhoneDial()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ext.cyanAccent,
+                            contentColor = onAccent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voip_dialog_phone_call_btn")
+                    ) {
+                        Icon(Icons.Filled.Phone, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Phone Call (SIM)", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (onSendVoiceNote != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onSendVoiceNote()
+                        },
+                        border = BorderStroke(1.dp, ext.cyanAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voip_dialog_voice_note_btn")
+                    ) {
+                        Text("Send Voice Note In-App", color = ext.cyanAccent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (telegramDeepLink != null && onOpenOfficialTelegram != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenOfficialTelegram()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voip_dialog_official_tg_btn")
+                    ) {
+                        Text("Open Official Telegram App (VoIP)", color = ext.telegramAccent)
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Close", color = ext.subtleText)
+                }
             }
         }
     )

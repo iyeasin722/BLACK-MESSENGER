@@ -485,7 +485,7 @@ fun TelegramAuthScreen(
                                     onValueChange = viewModel::updateEmailCode,
                                     label = { Text("Email Verification Code") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -549,10 +549,21 @@ fun TelegramAuthScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(52.dp)
-                                        .minimumInteractiveComponentSize(),
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("tg_submit_reg_btn"),
                                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
                                 ) {
-                                    Text("Create Telegram Account", fontWeight = FontWeight.Bold)
+                                    Text(if (state.isSubmitting) "Creating Account..." else "Create Telegram Account", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::editPhoneNumber,
+                                    enabled = !state.isSubmitting,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Wrong Number?")
                                 }
                             }
                         }

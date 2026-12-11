@@ -10,8 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
@@ -57,14 +60,17 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
@@ -126,6 +132,9 @@ import com.example.core.model.ChatType
 import com.example.core.model.MessageInlineButtonUi
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAdminAction
+import com.example.tdlib.TdLibAnimationUi
+import com.example.tdlib.TdLibStickerItem
+import com.example.tdlib.formatAutoDeleteDuration
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import kotlinx.coroutines.launch
@@ -243,6 +252,10 @@ fun ChatDetailScreen(
         onToggleReplyKeyboardHidden = viewModel::toggleReplyKeyboardHidden,
         onLaunchBotMenuWebApp = viewModel::launchBotMenuWebApp,
         onCloseWebApp = viewModel::closeWebApp,
+        onSendWebAppData = viewModel::sendWebAppData,
+        onOpenPeerMiniApp = viewModel::openPeerMainMiniApp,
+        onRestartPeerBot = viewModel::restartBotFromProfile,
+        onAddBotToGroup = viewModel::addPeerBotToGroup,
         onDismissCallbackAlert = viewModel::dismissCallbackAlert,
         onVotePoll = viewModel::votePoll,
         onTranslateMessage = viewModel::translateMessage,
@@ -252,10 +265,16 @@ fun ChatDetailScreen(
         onMarkChatReadNow = viewModel::markChatReadNow,
         onClearGhostEvents = viewModel::clearGhostEvents,
         onScheduleMessage = viewModel::sendScheduledMessage,
-        onCreatePoll = viewModel::createPoll
+        onCreatePoll = viewModel::createPoll,
+        onSendMessageSilent = viewModel::sendMessageSilent,
+        onSetAutoDeleteTimer = viewModel::setAutoDeleteTimer,
+        onLoadStickersAndGifs = viewModel::loadStickersAndGifs,
+        onSendSticker = viewModel::sendSticker,
+        onSendSavedAnimation = viewModel::sendSavedAnimation
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatDetailContent(
     state: ChatDetailUiState,
@@ -306,6 +325,10 @@ fun ChatDetailContent(
     onToggleReplyKeyboardHidden: (Boolean) -> Unit = {},
     onLaunchBotMenuWebApp: () -> Unit = {},
     onCloseWebApp: () -> Unit = {},
+    onSendWebAppData: (String) -> Unit = {},
+    onOpenPeerMiniApp: () -> Unit = {},
+    onRestartPeerBot: () -> Unit = {},
+    onAddBotToGroup: (Long) -> Unit = {},
     onDismissCallbackAlert: () -> Unit = {},
     onVotePoll: (ChatMessage, Int) -> Unit = { _, _ -> },
     onTranslateMessage: (ChatMessage) -> Unit = {},
@@ -315,7 +338,12 @@ fun ChatDetailContent(
     onMarkChatReadNow: () -> Unit = {},
     onClearGhostEvents: () -> Unit = {},
     onScheduleMessage: (Int) -> Unit = {},
-    onCreatePoll: (String, List<String>, Boolean, Boolean) -> Unit = { _, _, _, _ -> }
+    onCreatePoll: (String, List<String>, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSendMessageSilent: () -> Unit = {},
+    onSetAutoDeleteTimer: (Int) -> Unit = {},
+    onLoadStickersAndGifs: () -> Unit = {},
+    onSendSticker: (TdLibStickerItem) -> Unit = {},
+    onSendSavedAnimation: (TdLibAnimationUi) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -331,6 +359,10 @@ fun ChatDetailContent(
     var showPowerToolsSheet by remember { mutableStateOf(false) }
     var showCreatePollDialog by remember { mutableStateOf(false) }
     var showAddContactDialog by remember { mutableStateOf(false) }
+    var showAutoDeleteDialog by remember { mutableStateOf(false) }
+    var showStickersGifsSheet by remember { mutableStateOf(false) }
+    var sendOptionsExpanded by remember { mutableStateOf(false) }
+    var showVoipNoticeDialog by remember { mutableStateOf(false) }
     val isBotChat = chatMeta?.isBot == true || chatMeta?.chatType == ChatType.BOT || state.botInfo != null
 
     BackHandler(enabled = state.isInChatSearchActive) {
@@ -447,16 +479,28 @@ fun ChatDetailContent(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val typingLabel = chatMeta?.typingStatusLabel
+                                    val autoDeleteSuffix = if ((chatMeta?.messageAutoDeleteTimeSec ?: 0) > 0) {
+                                        " · Auto-delete ${formatAutoDeleteDuration(chatMeta!!.messageAutoDeleteTimeSec)}"
+                                    } else ""
+                                    val subtitleText = when {
+                                        !typingLabel.isNullOrBlank() -> typingLabel
+                                        chatMeta?.isSecret == true -> "End-to-End Encrypted$autoDeleteSuffix"
+                                        chatMeta?.subtitle?.isNotBlank() == true -> "${chatMeta.subtitle}$autoDeleteSuffix"
+                                        else -> "${state.tdLibConnectionState.label}$autoDeleteSuffix"
+                                    }
                                     Text(
-                                        text = when {
-                                            chatMeta?.isSecret == true -> "End-to-End Encrypted"
-                                            chatMeta?.subtitle?.isNotBlank() == true -> chatMeta.subtitle
-                                            else -> state.tdLibConnectionState.label
-                                        },
+                                        text = subtitleText,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (chatMeta?.isSecret == true) ext.success else ext.subtleText,
+                                        color = when {
+                                            !typingLabel.isNullOrBlank() -> accent
+                                            chatMeta?.isSecret == true -> ext.success
+                                            else -> ext.subtleText
+                                        },
+                                        fontWeight = if (!typingLabel.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("chat_detail_subtitle")
                                     )
                                 }
                             }
@@ -538,7 +582,7 @@ fun ChatDetailContent(
                                             }
                                         )
                                     }
-                                    if (chatMeta?.privateUserId != null &&
+                                    if (chatMeta?.privateUserId != null && !isBotChat &&
                                         (!state.peerPhoneNumber.isNullOrBlank() || !state.peerUsername.isNullOrBlank())
                                     ) {
                                         DropdownMenuItem(
@@ -547,22 +591,21 @@ fun ChatDetailContent(
                                             onClick = {
                                                 menuExpanded = false
                                                 val digits = state.peerPhoneNumber?.filter { it.isDigit() }.orEmpty()
-                                                val username = state.peerUsername?.trim()?.removePrefix("@").orEmpty()
-                                                val intent = when {
-                                                    digits.isNotEmpty() -> Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
-                                                    username.isNotEmpty() -> Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=$username"))
-                                                    else -> null
-                                                }
-                                                if (intent != null) {
+                                                if (digits.isNotEmpty()) {
                                                     runCatching {
-                                                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
+                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        )
                                                     }.onFailure {
                                                         Toast.makeText(
                                                             context,
-                                                            "No calling or Telegram app found to place call.",
+                                                            "No phone dialer app available.",
                                                             Toast.LENGTH_SHORT
                                                         ).show()
                                                     }
+                                                } else {
+                                                    showVoipNoticeDialog = true
                                                 }
                                             }
                                         )
@@ -578,6 +621,20 @@ fun ChatDetailContent(
                                         )
                                     }
                                     if (chatMeta != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                val timerSuffix = if (chatMeta.messageAutoDeleteTimeSec > 0) {
+                                                    " (${formatAutoDeleteDuration(chatMeta.messageAutoDeleteTimeSec)})"
+                                                } else ""
+                                                Text("Auto-Delete Messages$timerSuffix")
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = accent) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                showAutoDeleteDialog = true
+                                            },
+                                            modifier = Modifier.testTag("chat_auto_delete_btn")
+                                        )
                                         DropdownMenuItem(
                                             text = { Text(if (chatMeta.isMuted) "Unmute Notifications" else "Mute Notifications") },
                                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null) },
@@ -771,7 +828,7 @@ fun ChatDetailContent(
                                         )
                                     }
                                 }
-                                if (!state.botInfo?.menuButtonUrl.isNullOrBlank()) {
+                                if (!state.botInfo?.menuButtonUrl.isNullOrBlank() || state.botInfo?.hasMainWebApp == true) {
                                     Surface(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
@@ -1229,6 +1286,15 @@ fun ChatDetailContent(
                                     }
                                 }
                                 IconButton(
+                                    onClick = {
+                                        onLoadStickersAndGifs()
+                                        showStickersGifsSheet = true
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("chat_stickers_gifs_btn")
+                                ) {
+                                    Icon(Icons.Filled.EmojiEmotions, contentDescription = "Stickers and GIFs", tint = ext.subtleText)
+                                }
+                                IconButton(
                                     onClick = onPickMedia,
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("pick_media_btn")
                                 ) {
@@ -1265,23 +1331,55 @@ fun ChatDetailContent(
                                 }
                                 val showSendAction = state.composerText.isNotBlank() || state.editingTarget != null
                                 if (showSendAction) {
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(end = 4.dp)
-                                            .minimumInteractiveComponentSize()
-                                            .size(42.dp)
-                                            .clip(CircleShape)
-                                            .background(accent)
-                                            .clickable { onSendMessage() }
-                                            .testTag("send_message_btn"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Send message",
-                                            tint = if (ext.isDark) Color(0xFF061018) else Color.White,
-                                            modifier = Modifier.size(19.dp)
-                                        )
+                                    Box {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(end = 4.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(accent)
+                                                .combinedClickable(
+                                                    onClick = onSendMessage,
+                                                    onLongClick = { sendOptionsExpanded = true }
+                                                )
+                                                .testTag("send_message_btn"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Send message (long-press for silent or scheduled)",
+                                                tint = if (ext.isDark) Color(0xFF061018) else Color.White,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = sendOptionsExpanded,
+                                            onDismissRequest = { sendOptionsExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Send Without Sound (Silent)") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Filled.NotificationsOff, contentDescription = null, tint = accent)
+                                                },
+                                                onClick = {
+                                                    sendOptionsExpanded = false
+                                                    onSendMessageSilent()
+                                                },
+                                                modifier = Modifier.testTag("send_message_silent_btn")
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Schedule Message") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = accent)
+                                                },
+                                                onClick = {
+                                                    sendOptionsExpanded = false
+                                                    showPowerToolsSheet = true
+                                                },
+                                                modifier = Modifier.testTag("send_message_schedule_btn")
+                                            )
+                                        }
                                     }
                                 } else {
                                     IconButton(
@@ -1354,6 +1452,9 @@ fun ChatDetailContent(
             isMuted = targetIsSameChatPeer && chatMeta?.isMuted == true,
             canToggleMute = targetIsSameChatPeer && chatMeta != null,
             canStartSecretChat = true,
+            peerPosts = state.peerPosts,
+            shareableGroupChats = state.shareableGroupChats,
+            mediaItems = if (targetIsSameChatPeer) state.messages else emptyList(),
             onDismiss = onDismissPeerProfile,
             onMessageClick = onDismissPeerProfile,
             onAddOrEditContact = { first, last -> onAddPeerContact(first, last) },
@@ -1361,7 +1462,10 @@ fun ChatDetailContent(
             onToggleBlock = onBlockPeer,
             onToggleMute = onToggleMuteChat,
             onStartSecretChat = onStartPeerSecretChat,
-            onLinkClick = onLinkClick
+            onLinkClick = onLinkClick,
+            onOpenMiniApp = onOpenPeerMiniApp,
+            onRestartBot = onRestartPeerBot,
+            onAddBotToGroup = onAddBotToGroup
         )
     }
 
@@ -1476,14 +1580,66 @@ fun ChatDetailContent(
             launch = webLaunch,
             onClose = onCloseWebApp,
             onOpenExternal = { externalUrl ->
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }.onFailure {
-                    Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                if (isTelegramLinkUrl(externalUrl)) {
+                    onCloseWebApp()
+                    onLinkClick(externalUrl)
+                } else {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
+            },
+            onOpenTelegramLink = { tgUrl ->
+                onCloseWebApp()
+                onLinkClick(tgUrl)
+            },
+            onSendWebAppData = onSendWebAppData
+        )
+    }
+
+    if (showVoipNoticeDialog) {
+        val digits = state.peerPhoneNumber?.filter { it.isDigit() }.orEmpty()
+        val cleanUser = state.peerUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+        val deepLink = when {
+            cleanUser != null -> "tg://resolve?domain=$cleanUser"
+            digits.isNotEmpty() -> "tg://resolve?phone=$digits"
+            else -> null
+        }
+        TelegramVoipNoticeDialog(
+            peerName = state.title,
+            phoneDigits = digits,
+            telegramDeepLink = deepLink,
+            onPhoneDial = if (digits.isNotEmpty()) {
+                {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No phone dialer app available.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else null,
+            onSendVoiceNote = {
+                Toast.makeText(context, "Hold or tap the mic button in the composer to send a Voice Note.", Toast.LENGTH_SHORT).show()
+            },
+            onOpenOfficialTelegram = deepLink?.let { url ->
+                {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "Official Telegram app is not installed.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showVoipNoticeDialog = false }
         )
     }
 
@@ -1498,6 +1654,28 @@ fun ChatDetailContent(
                     Text("OK", color = accent)
                 }
             }
+        )
+    }
+
+    if (showAutoDeleteDialog) {
+        AutoDeleteTimerDialog(
+            currentSeconds = chatMeta?.messageAutoDeleteTimeSec ?: 0,
+            accent = accent,
+            onSelectDuration = onSetAutoDeleteTimer,
+            onDismiss = { showAutoDeleteDialog = false }
+        )
+    }
+
+    if (showStickersGifsSheet) {
+        StickerAndGifBottomSheet(
+            stickerSets = state.stickerSets,
+            savedAnimations = state.savedAnimations,
+            isLoading = state.isLoadingStickersGifs,
+            accent = accent,
+            onSelectSticker = onSendSticker,
+            onSelectAnimation = onSendSavedAnimation,
+            onRetryLoad = onLoadStickersAndGifs,
+            onDismiss = { showStickersGifsSheet = false }
         )
     }
 }

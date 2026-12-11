@@ -13,6 +13,7 @@ import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
 import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
+import dev.g000sha256.tdl.dto.Birthdate
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatAvailableReactionsAll
 import dev.g000sha256.tdl.dto.ChatJoinResult
@@ -38,6 +39,7 @@ import dev.g000sha256.tdl.dto.FileType
 import dev.g000sha256.tdl.dto.FileTypeDocument
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.FoundChatMessages
+import dev.g000sha256.tdl.dto.HttpUrl
 import dev.g000sha256.tdl.dto.InputMessageContent
 import dev.g000sha256.tdl.dto.LocalFile
 import dev.g000sha256.tdl.dto.Message
@@ -61,6 +63,8 @@ import dev.g000sha256.tdl.dto.SessionDeviceTypeChrome
 import dev.g000sha256.tdl.dto.Sessions
 import dev.g000sha256.tdl.dto.StorageStatistics
 import dev.g000sha256.tdl.dto.StorageStatisticsFast
+import dev.g000sha256.tdl.dto.Stories
+import dev.g000sha256.tdl.dto.Story
 import dev.g000sha256.tdl.dto.Supergroup
 import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
@@ -94,22 +98,38 @@ import dev.g000sha256.tdl.dto.UserTypeRegular
 import dev.g000sha256.tdl.dto.Usernames
 import dev.g000sha256.tdl.dto.Users
 import dev.g000sha256.tdl.dto.VideoChat
+import dev.g000sha256.tdl.dto.Animations
 import dev.g000sha256.tdl.dto.BotCommand
 import dev.g000sha256.tdl.dto.BotInfo
 import dev.g000sha256.tdl.dto.BotMenuButton
 import dev.g000sha256.tdl.dto.CallbackQueryAnswer
 import dev.g000sha256.tdl.dto.CallbackQueryPayload
+import dev.g000sha256.tdl.dto.ChatAction
+import dev.g000sha256.tdl.dto.ChatFolderInfo
 import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
+import dev.g000sha256.tdl.dto.ChatListFolder
+import dev.g000sha256.tdl.dto.DraftMessage
+import dev.g000sha256.tdl.dto.InputMessageAnimation
+import dev.g000sha256.tdl.dto.InputMessageSticker
 import dev.g000sha256.tdl.dto.InternalLinkType
 import dev.g000sha256.tdl.dto.InternalLinkTypePublicChat
 import dev.g000sha256.tdl.dto.InviteLinkChatTypeBasicGroup
+import dev.g000sha256.tdl.dto.MainWebApp
 import dev.g000sha256.tdl.dto.MessageSendOptions
 import dev.g000sha256.tdl.dto.Poll
 import dev.g000sha256.tdl.dto.ReplyMarkup
+import dev.g000sha256.tdl.dto.StickerSet
+import dev.g000sha256.tdl.dto.StickerSetInfo
+import dev.g000sha256.tdl.dto.StickerSets
+import dev.g000sha256.tdl.dto.UpdateChatAction
+import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
+import dev.g000sha256.tdl.dto.UpdateChatFolders
+import dev.g000sha256.tdl.dto.UpdateChatMessageAutoDeleteTime
 import dev.g000sha256.tdl.dto.UpdateChatReplyMarkup
 import dev.g000sha256.tdl.dto.UpdatePoll
 import dev.g000sha256.tdl.dto.UserTypeBot
 import dev.g000sha256.tdl.dto.WebAppInfo
+import dev.g000sha256.tdl.dto.WebAppOpenModeFullSize
 import dev.g000sha256.tdl.dto.WebAppUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -229,6 +249,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     private val _fileUpdates = MutableSharedFlow<UpdateFile>(extraBufferCapacity = 64)
     private val _chatReplyMarkupUpdates = MutableSharedFlow<UpdateChatReplyMarkup>(extraBufferCapacity = 64)
     private val _pollUpdates = MutableSharedFlow<UpdatePoll>(extraBufferCapacity = 64)
+    private val _chatActionUpdates = MutableSharedFlow<UpdateChatAction>(extraBufferCapacity = 64)
+    private val _chatDraftMessageUpdates = MutableSharedFlow<UpdateChatDraftMessage>(extraBufferCapacity = 64)
+    private val _chatAutoDeleteUpdates = MutableSharedFlow<UpdateChatMessageAutoDeleteTime>(extraBufferCapacity = 64)
+    private val _chatFoldersUpdates = MutableSharedFlow<UpdateChatFolders>(extraBufferCapacity = 64)
 
     override val authorizationStateUpdates: Flow<UpdateAuthorizationState> = _authUpdates
     override val connectionStateUpdates: Flow<UpdateConnectionState> = _connUpdates
@@ -252,6 +276,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val fileUpdates: Flow<UpdateFile> = _fileUpdates
     override val chatReplyMarkupUpdates: Flow<UpdateChatReplyMarkup> = _chatReplyMarkupUpdates
     override val pollUpdates: Flow<UpdatePoll> = _pollUpdates
+    override val chatActionUpdates: Flow<UpdateChatAction> = _chatActionUpdates
+    override val chatDraftMessageUpdates: Flow<UpdateChatDraftMessage> = _chatDraftMessageUpdates
+    override val chatMessageAutoDeleteTimeUpdates: Flow<UpdateChatMessageAutoDeleteTime> = _chatAutoDeleteUpdates
+    override val chatFoldersUpdates: Flow<UpdateChatFolders> = _chatFoldersUpdates
 
     var logVerbosityLevel: Int? = null
     var capturedDatabaseDir: String? = null
@@ -267,6 +295,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var registeredFirstName: String? = null
     var registeredLastName: String? = null
     var submittedPassword: String? = null
+    val uploadedProfilePhotoPaths = mutableListOf<String>()
     val addedContactCalls = mutableListOf<Triple<Long, String, String>>()
     val importedContactCalls = mutableListOf<Triple<String, String, String>>()
     val removedContactIds = mutableListOf<Long>()
@@ -300,6 +329,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val sendBotStartCalls = mutableListOf<Triple<Long, Long, String>>()
     val callbackQueries = mutableListOf<Triple<Long, Long, CallbackQueryPayload>>()
     val openedWebApps = mutableListOf<Triple<Long, Long, String>>()
+    val openedMainWebApps = mutableListOf<Triple<Long, Long, String>>()
     val closedWebAppIds = mutableListOf<Long>()
     val pollVotes = mutableListOf<Triple<Long, Long, List<Int>>>()
     val scheduledPayloads = mutableListOf<Triple<Long, MessageSendOptions?, InputMessageContent>>()
@@ -307,8 +337,25 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val inviteChatsByLink = mutableMapOf<String, Chat>()
     val internalLinksByUrl = mutableMapOf<String, InternalLinkType>()
     val userFullInfoById = mutableMapOf<Long, UserFullInfo>()
+    var updatedBirthdate: Birthdate? = null
+    val postedStoriesByChat = mutableMapOf<Long, MutableList<Story>>()
+    val archivedStoriesByChat = mutableMapOf<Long, MutableList<Story>>()
+    val toggledStoryPosts = mutableListOf<Triple<Long, Int, Boolean>>()
+    val chatMemberStatusUpdates = mutableListOf<Triple<Long, Long, ChatMemberStatus>>()
+    val sentChatActions = mutableListOf<Pair<Long, ChatAction>>()
+    val savedDraftsByChat = mutableMapOf<Long, DraftMessage?>()
+    val autoDeleteUpdates = mutableListOf<Pair<Long, Int>>()
+    var fakeChatFolders: List<ChatFolderInfo> = emptyList()
+    val folderChatIds = mutableMapOf<Int, MutableSet<Long>>()
+    val fakeStickerSets = mutableMapOf<Long, StickerSet>()
+    var fakeSavedAnimations: List<dev.g000sha256.tdl.dto.Animation> = emptyList()
     var nextCallbackAnswer: CallbackQueryAnswer = CallbackQueryAnswer("Bot action confirmed", false, "")
     var nextWebAppInfo: WebAppInfo = WebAppInfo(4242L, WebAppUrl("https://t.me/miniapp", true))
+    var nextMainWebApp: MainWebApp = MainWebApp(WebAppUrl("https://miniapp.example.com/main", true), WebAppOpenModeFullSize())
+    var nextMainWebAppResult: TdlResult<MainWebApp>? = null
+    var nextWebAppLinkUrlResult: TdlResult<WebAppUrl> = tdlSuccess(WebAppUrl("https://miniapp.example.com/named", true))
+    var nextWebAppUrlResult: TdlResult<WebAppUrl> = tdlSuccess(WebAppUrl("https://miniapp.example.com/menu", true))
+    val requestedWebAppLinks = mutableListOf<Triple<Long, String, String>>()
     var translatedPrefix: String = "[Translated]"
     var fakeSessions: List<Session> = listOf(
         Session(
@@ -444,6 +491,23 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         _chatReplyMarkupUpdates.tryEmit(UpdateChatReplyMarkup(chatId, message))
     }
 
+    fun emitChatAction(chatId: Long, senderUserId: Long, action: ChatAction) {
+        _chatActionUpdates.tryEmit(UpdateChatAction(chatId, null, MessageSenderUser(senderUserId), action))
+    }
+
+    fun emitChatDraftMessage(chatId: Long, draftMessage: DraftMessage?) {
+        _chatDraftMessageUpdates.tryEmit(UpdateChatDraftMessage(chatId, draftMessage, emptyArray()))
+    }
+
+    fun emitChatAutoDeleteTime(chatId: Long, messageAutoDeleteTime: Int) {
+        _chatAutoDeleteUpdates.tryEmit(UpdateChatMessageAutoDeleteTime(chatId, messageAutoDeleteTime))
+    }
+
+    fun emitChatFolders(folders: List<ChatFolderInfo>, mainChatListPosition: Int = 0) {
+        fakeChatFolders = folders
+        _chatFoldersUpdates.tryEmit(UpdateChatFolders(folders.toTypedArray(), mainChatListPosition, false))
+    }
+
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         tdlSuccess(currentAuthState)
 
@@ -519,13 +583,24 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(Ok())
     }
 
-    override suspend fun setProfilePhoto(localPath: String, isPublic: Boolean): TdlResult<Ok> =
-        tdlSuccess(Ok())
+    override suspend fun setProfilePhoto(localPath: String, isPublic: Boolean): TdlResult<Ok> {
+        uploadedProfilePhotoPaths.add(localPath)
+        return tdlSuccess(Ok())
+    }
 
     override suspend fun setName(firstName: String, lastName: String): TdlResult<Ok> =
         tdlSuccess(Ok())
 
     override suspend fun setBio(bio: String): TdlResult<Ok> = tdlSuccess(Ok())
+
+    override suspend fun setBirthdate(day: Int, month: Int, year: Int): TdlResult<Ok> {
+        updatedBirthdate = if (day in 1..31 && month in 1..12) {
+            Birthdate(day = day, month = month, year = year.coerceAtLeast(0))
+        } else {
+            null
+        }
+        return tdlSuccess(Ok())
+    }
 
     override suspend fun logOut(): TdlResult<Ok> {
         logOutCount++
@@ -540,10 +615,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override suspend fun loadChats(chatList: ChatList, limit: Int): TdlResult<Ok> = tdlSuccess(Ok())
 
     override suspend fun getChats(chatList: ChatList, limit: Int): TdlResult<Chats> {
-        val ids = if (chatList is ChatListArchive) {
-            archivedChatIds.toLongArray()
-        } else {
-            chatsById.keys.filterNot { archivedChatIds.contains(it) }.toLongArray()
+        val ids = when (chatList) {
+            is ChatListArchive -> archivedChatIds.toLongArray()
+            is ChatListFolder -> folderChatIds[chatList.chatFolderId].orEmpty().toLongArray()
+            else -> chatsById.keys.filterNot { archivedChatIds.contains(it) }.toLongArray()
         }
         return tdlSuccess(Chats(ids.size, ids))
     }
@@ -615,13 +690,59 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         val custom = internalLinksByUrl[link]
         if (custom != null) return tdlSuccess(custom)
         val clean = link.trim()
-        val username = clean.removePrefix("https://").removePrefix("http://").removePrefix("t.me/")
-            .substringBefore("?").substringBefore("/").removePrefix("@")
-        return if (username.isNotBlank() && !username.startsWith("+")) {
-            tdlSuccess(InternalLinkTypePublicChat(username, "", false, ""))
+        val domainHost = clean.removePrefix("https://").removePrefix("http://")
+        val pathUsername = when {
+            domainHost.startsWith("t.me/", ignoreCase = true) ->
+                domainHost.removePrefix("t.me/").substringBefore("?").substringBefore("/")
+            domainHost.startsWith("telegram.me/", ignoreCase = true) ->
+                domainHost.removePrefix("telegram.me/").substringBefore("?").substringBefore("/")
+            domainHost.startsWith("telegram.dog/", ignoreCase = true) ->
+                domainHost.removePrefix("telegram.dog/").substringBefore("?").substringBefore("/")
+            else -> ""
+        }.removePrefix("@")
+        val validPublic = pathUsername.isNotBlank() &&
+            !pathUsername.startsWith("+") &&
+            !pathUsername.equals("c", ignoreCase = true) &&
+            !pathUsername.equals("joinchat", ignoreCase = true)
+        return if (validPublic) {
+            tdlSuccess(InternalLinkTypePublicChat(pathUsername, "", false, ""))
         } else {
             tdlFailure(400, "Unsupported link")
         }
+    }
+
+    override suspend fun getChatPostedToChatPageStories(chatId: Long, fromStoryId: Int, limit: Int): TdlResult<Stories> {
+        val list = postedStoriesByChat[chatId].orEmpty()
+        return tdlSuccess(Stories(list.size, list.toTypedArray(), intArrayOf()))
+    }
+
+    override suspend fun getChatArchivedStories(chatId: Long, fromStoryId: Int, limit: Int): TdlResult<Stories> {
+        val list = archivedStoriesByChat[chatId].orEmpty()
+        return tdlSuccess(Stories(list.size, list.toTypedArray(), intArrayOf()))
+    }
+
+    override suspend fun toggleStoryIsPostedToChatPage(
+        storyPosterChatId: Long,
+        storyId: Int,
+        isPostedToChatPage: Boolean
+    ): TdlResult<Ok> {
+        toggledStoryPosts.add(Triple(storyPosterChatId, storyId, isPostedToChatPage))
+        val posted = postedStoriesByChat.getOrPut(storyPosterChatId) { mutableListOf() }
+        val archived = archivedStoriesByChat.getOrPut(storyPosterChatId) { mutableListOf() }
+        if (isPostedToChatPage) {
+            val idx = archived.indexOfFirst { it.id == storyId }
+            if (idx >= 0) {
+                val moved = archived.removeAt(idx).copyStoryPosted(true)
+                posted.add(0, moved)
+            }
+        } else {
+            val idx = posted.indexOfFirst { it.id == storyId }
+            if (idx >= 0) {
+                val moved = posted.removeAt(idx).copyStoryPosted(false)
+                archived.add(0, moved)
+            }
+        }
+        return tdlSuccess(Ok())
     }
 
     override suspend fun sendMessage(chatId: Long, replyToMessageId: Long?, content: InputMessageContent): TdlResult<Message> {
@@ -665,6 +786,24 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         openedWebApps.add(Triple(chatId, botUserId, url))
         return tdlSuccess(nextWebAppInfo)
     }
+
+    override suspend fun getMainWebApp(chatId: Long, botUserId: Long, startParameter: String): TdlResult<MainWebApp> {
+        openedMainWebApps.add(Triple(chatId, botUserId, startParameter))
+        return nextMainWebAppResult ?: tdlSuccess(nextMainWebApp)
+    }
+
+    override suspend fun getWebAppLinkUrl(
+        chatId: Long,
+        botUserId: Long,
+        webAppShortName: String,
+        startParameter: String
+    ): TdlResult<WebAppUrl> {
+        requestedWebAppLinks.add(Triple(botUserId, webAppShortName, startParameter))
+        return nextWebAppLinkUrlResult
+    }
+
+    override suspend fun getWebAppUrl(botUserId: Long, url: String): TdlResult<WebAppUrl> =
+        nextWebAppUrlResult
 
     override suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok> {
         closedWebAppIds.add(webAppLaunchId)
@@ -780,6 +919,14 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
             u.firstName.contains(query, ignoreCase = true) || u.phoneNumber.contains(query, ignoreCase = true)
         }.toLongArray()
         return tdlSuccess(Users(matched.size, matched))
+    }
+
+    override suspend fun searchUserByPhoneNumber(phoneNumber: String): TdlResult<User> {
+        val digits = phoneNumber.filter { it.isDigit() }
+        val user = usersById.values.firstOrNull {
+            digits.isNotEmpty() && it.phoneNumber.filter { c -> c.isDigit() } == digits
+        }
+        return user?.let { tdlSuccess(it) } ?: tdlFailure(404, "Phone number not found")
     }
 
     override suspend fun addContact(
@@ -1099,8 +1246,10 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun setChatDescription(chatId: Long, description: String): TdlResult<Ok> = tdlSuccess(Ok())
 
-    override suspend fun setChatMemberStatus(chatId: Long, userId: Long, status: ChatMemberStatus): TdlResult<Ok> =
-        tdlSuccess(Ok())
+    override suspend fun setChatMemberStatus(chatId: Long, userId: Long, status: ChatMemberStatus): TdlResult<Ok> {
+        chatMemberStatusUpdates.add(Triple(chatId, userId, status))
+        return tdlSuccess(Ok())
+    }
 
     override suspend fun getBlockedMessageSenders(offset: Int, limit: Int): TdlResult<MessageSenders> {
         val senders: Array<MessageSender> = blockedUserIds.map { MessageSenderUser(it) }.toTypedArray()
@@ -1153,8 +1302,56 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override suspend fun setScopeNotificationSettings(scope: NotificationSettingsScope, settings: ScopeNotificationSettings): TdlResult<Ok> =
         tdlSuccess(Ok())
 
+    override suspend fun sendChatAction(chatId: Long, action: ChatAction): TdlResult<Ok> {
+        sentChatActions.add(chatId to action)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun setChatDraftMessage(chatId: Long, draftMessage: DraftMessage?): TdlResult<Ok> {
+        savedDraftsByChat[chatId] = draftMessage
+        emitChatDraftMessage(chatId, draftMessage)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun setChatMessageAutoDeleteTime(chatId: Long, messageAutoDeleteTime: Int): TdlResult<Ok> {
+        autoDeleteUpdates.add(chatId to messageAutoDeleteTime)
+        emitChatAutoDeleteTime(chatId, messageAutoDeleteTime)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun getInstalledStickerSets(): TdlResult<StickerSets> {
+        val infos = fakeStickerSets.values.map { set ->
+            StickerSetInfo(
+                id = set.id,
+                title = set.title,
+                name = set.name,
+                thumbnail = set.thumbnail,
+                thumbnailOutline = set.thumbnailOutline,
+                isOwned = set.isOwned,
+                isInstalled = set.isInstalled,
+                isArchived = set.isArchived,
+                isOfficial = set.isOfficial,
+                stickerType = set.stickerType,
+                needsRepainting = set.needsRepainting,
+                isAllowedAsChatEmojiStatus = set.isAllowedAsChatEmojiStatus,
+                isViewed = set.isViewed,
+                size = set.stickers.size,
+                covers = set.stickers.take(4).toTypedArray()
+            )
+        }.toTypedArray()
+        return tdlSuccess(StickerSets(infos.size, infos))
+    }
+
+    override suspend fun getStickerSet(setId: Long): TdlResult<StickerSet> =
+        fakeStickerSets[setId]?.let { tdlSuccess(it) } ?: tdlFailure(404, "Sticker set not found")
+
+    override suspend fun getSavedAnimations(): TdlResult<Animations> =
+        tdlSuccess(Animations(fakeSavedAnimations.toTypedArray()))
+
     private fun InputMessageContent.toFallbackMessageContent(): MessageContent = when (this) {
         is dev.g000sha256.tdl.dto.InputMessageText -> MessageText(text = this.text, linkPreview = null, linkPreviewOptions = null)
+        is InputMessageSticker -> MessageText(text = FormattedText("Sticker ${this.emoji}", emptyArray()), linkPreview = null, linkPreviewOptions = null)
+        is InputMessageAnimation -> MessageText(text = FormattedText("GIF", emptyArray()), linkPreview = null, linkPreviewOptions = null)
         else -> MessageText(text = FormattedText("Media payload", emptyArray()), linkPreview = null, linkPreviewOptions = null)
     }
 
@@ -1203,6 +1400,37 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         replyMarkupMessageId = replyMarkupMessageId,
         draftMessage = draftMessage,
         clientData = clientData
+    )
+
+    private fun Story.copyStoryPosted(posted: Boolean): Story = Story(
+        id = id,
+        posterChatId = posterChatId,
+        posterId = posterId,
+        date = date,
+        isBeingPosted = isBeingPosted,
+        isBeingEdited = isBeingEdited,
+        isEdited = isEdited,
+        isPostedToChatPage = posted,
+        isVisibleOnlyForSelf = isVisibleOnlyForSelf,
+        canBeAddedToAlbum = canBeAddedToAlbum,
+        canBeDeleted = canBeDeleted,
+        canBeEdited = canBeEdited,
+        canBeForwarded = canBeForwarded,
+        canBeReplied = canBeReplied,
+        canSetPrivacySettings = canSetPrivacySettings,
+        canToggleIsPostedToChatPage = canToggleIsPostedToChatPage,
+        canGetStatistics = canGetStatistics,
+        canGetInteractions = canGetInteractions,
+        hasExpiredViewers = hasExpiredViewers,
+        repostInfo = repostInfo,
+        interactionInfo = interactionInfo,
+        chosenReactionType = chosenReactionType,
+        privacySettings = privacySettings,
+        content = content,
+        areas = areas,
+        caption = caption,
+        music = music,
+        albumIds = albumIds
     )
 }
 

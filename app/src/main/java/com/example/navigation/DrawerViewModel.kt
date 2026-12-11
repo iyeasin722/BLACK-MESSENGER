@@ -11,11 +11,14 @@ import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TelegramAccountSummary
+import com.example.tdlib.TelegramLinkResolution
 import com.example.tdlib.TelegramRepository
+import com.example.tdlib.TelegramWebAppLaunch
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -33,7 +36,8 @@ data class DrawerUiState(
     val activeUploads: Int = 0,
     val totalUnreadCount: Int = 0,
     val accounts: List<TelegramAccountSummary> = emptyList(),
-    val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
+    val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID,
+    val activeWebApp: TelegramWebAppLaunch? = null
 )
 
 @HiltViewModel
@@ -43,6 +47,8 @@ class DrawerViewModel @Inject constructor(
     private val uploadEngine: UploadEngine
 ) : ViewModel() {
 
+    private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
+
     val uiState: StateFlow<DrawerUiState> = combine<Any?, DrawerUiState>(
         tokenStore.userProfilePrefsFlow,
         tokenStore.themePreferenceFlow,
@@ -51,7 +57,8 @@ class DrawerViewModel @Inject constructor(
         uploadEngine.uploadsFlow,
         telegramRepository.accounts,
         telegramRepository.activeAccountId,
-        telegramRepository.chats
+        telegramRepository.chats,
+        activeWebApp
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
@@ -64,6 +71,7 @@ class DrawerViewModel @Inject constructor(
         val activeAccountId = values[6] as String
         @Suppress("UNCHECKED_CAST")
         val chats = values[7] as List<TdLibChat>
+        val webLaunch = values[8] as TelegramWebAppLaunch?
 
         val ready = tdAuth as? TdLibAuthState.Ready
         val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
@@ -88,7 +96,8 @@ class DrawerViewModel @Inject constructor(
             },
             totalUnreadCount = unreadCount,
             accounts = accounts,
-            activeAccountId = activeAccountId
+            activeAccountId = activeAccountId,
+            activeWebApp = webLaunch
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,9 +112,9 @@ class DrawerViewModel @Inject constructor(
     }
 
     fun startAddAccount(onReadyToNavigate: () -> Unit) {
+        onReadyToNavigate()
         viewModelScope.launch {
             telegramRepository.startAddAccount()
-            onReadyToNavigate()
         }
     }
 
@@ -137,6 +146,88 @@ class DrawerViewModel @Inject constructor(
             telegramRepository.openSavedMessages()
                 .onSuccess { onChatReady(it.toChatSummary()) }
                 .onFailure { onError(it.message ?: "Sign in to Telegram to open Saved Messages.") }
+        }
+    }
+
+    fun openMiniAppOrLink(
+        rawInput: String,
+        onOpenChat: (ChatSummary) -> Unit,
+        onNotice: (String) -> Unit = {},
+        onFallbackExternal: (String) -> Unit = {}
+    ) {
+        val clean = rawInput.trim()
+        if (clean.isEmpty()) return
+        val normalized = if (!clean.startsWith("@") &&
+            !clean.contains("://") &&
+            !clean.startsWith("t.me/", ignoreCase = true) &&
+            !clean.startsWith("telegram.me/", ignoreCase = true)
+        ) {
+            "https://$clean"
+        } else {
+            clean
+        }
+        viewModelScope.launch {
+            telegramRepository.resolveAndOpenTelegramLink(normalized).onSuccess { res ->
+                when (res) {
+                    is TelegramLinkResolution.OpenChat -> {
+                        if (!res.notice.isNullOrBlank()) {
+                            onNotice(res.notice)
+                        }
+                        onOpenChat(res.chat)
+                    }
+                    is TelegramLinkResolution.OpenWebApp -> activeWebApp.value = res.launch
+                    is TelegramLinkResolution.OpenExternalUrl -> {
+                        activeWebApp.value = TelegramWebAppLaunch(
+                            launchId = 0L,
+                            url = res.url,
+                            title = res.url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                        )
+                    }
+                    is TelegramLinkResolution.Notice -> onNotice(res.message)
+                }
+            }.onFailure { err ->
+                val isTelegramTarget = normalized.startsWith("@") ||
+                    normalized.startsWith("tg://", ignoreCase = true) ||
+                    normalized.contains("t.me/", ignoreCase = true) ||
+                    normalized.contains("telegram.me/", ignoreCase = true) ||
+                    normalized.contains("telegram.dog/", ignoreCase = true)
+                if (isTelegramTarget) {
+                    onNotice(err.message ?: "Unable to open Telegram link inside BLACK MESSENGER.")
+                } else if (normalized.startsWith("https://") || normalized.startsWith("http://")) {
+                    activeWebApp.value = TelegramWebAppLaunch(
+                        launchId = 0L,
+                        url = normalized,
+                        title = normalized.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                    )
+                } else {
+                    onFallbackExternal(normalized)
+                }
+            }
+        }
+    }
+
+    fun sendWebAppData(data: String) {
+        val current = activeWebApp.value
+        val clean = data.trim()
+        if (clean.isNotEmpty() && current != null && current.botUserId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.openOrCreatePrivateChat(current.botUserId).onSuccess { chat ->
+                    telegramRepository.sendTextMessage(chat.id, clean)
+                }
+                closeWebApp()
+            }
+        } else {
+            closeWebApp()
+        }
+    }
+
+    fun closeWebApp() {
+        val current = activeWebApp.value
+        activeWebApp.value = null
+        if (current != null && current.launchId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.closeBotWebApp(current.launchId)
+            }
         }
     }
 }

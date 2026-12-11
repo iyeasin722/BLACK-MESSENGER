@@ -460,13 +460,15 @@ fun LoginContent(
                                 firstName = state.firstNameInput,
                                 lastName = state.lastNameInput,
                                 termsOfService = auth.termsOfServiceText,
+                                hasSelectedPhoto = state.pendingRegistrationPhotoUri != null,
                                 isSubmitting = state.isSubmitting,
                                 accent = accent,
                                 onAccent = onAccent,
                                 onFirstNameChange = onFirstNameChange,
                                 onLastNameChange = onLastNameChange,
                                 onPickPhoto = onPickRegistrationPhoto,
-                                onSubmitRegistration = onSubmitRegistration
+                                onSubmitRegistration = onSubmitRegistration,
+                                onEditPhone = onEditPhoneNumber
                             )
                         }
 
@@ -1116,7 +1118,7 @@ private fun EmailVerificationCodeStep(
                 color = MaterialTheme.colorScheme.onSurface
             ),
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
+                keyboardType = KeyboardType.Ascii,
                 imeAction = ImeAction.Done
             ),
             keyboardActions = KeyboardActions(
@@ -1168,13 +1170,15 @@ private fun RegistrationStep(
     firstName: String,
     lastName: String,
     termsOfService: String,
+    hasSelectedPhoto: Boolean,
     isSubmitting: Boolean,
     accent: Color,
     onAccent: Color,
     onFirstNameChange: (String) -> Unit,
     onLastNameChange: (String) -> Unit,
     onPickPhoto: () -> Unit,
-    onSubmitRegistration: () -> Unit
+    onSubmitRegistration: () -> Unit,
+    onEditPhone: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
 
@@ -1191,17 +1195,29 @@ private fun RegistrationStep(
                 .clickable { onPickPhoto() }
                 .testTag("login_reg_photo_btn"),
             shape = CircleShape,
-            color = accent.copy(alpha = 0.14f),
-            border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f))
+            color = if (hasSelectedPhoto) ext.success.copy(alpha = 0.16f) else accent.copy(alpha = 0.14f),
+            border = BorderStroke(
+                1.5.dp,
+                if (hasSelectedPhoto) ext.success.copy(alpha = 0.65f) else accent.copy(alpha = 0.45f)
+            )
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Filled.AddAPhoto,
-                    contentDescription = "Add profile photo",
-                    tint = accent,
+                    imageVector = if (hasSelectedPhoto) Icons.Filled.CheckCircle else Icons.Filled.AddAPhoto,
+                    contentDescription = if (hasSelectedPhoto) "Change profile photo" else "Add profile photo",
+                    tint = if (hasSelectedPhoto) ext.success else accent,
                     modifier = Modifier.size(30.dp)
                 )
             }
+        }
+
+        if (hasSelectedPhoto) {
+            Text(
+                text = "Photo Selected (Tap to Change)",
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.success,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
         Text(
@@ -1262,6 +1278,18 @@ private fun RegistrationStep(
             )
         ) {
             Text(if (isSubmitting) "Creating Account..." else "Sign Up", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onEditPhone,
+            enabled = !isSubmitting,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("login_reg_edit_phone_btn")
+        ) {
+            Text("Wrong Number?")
         }
     }
 }

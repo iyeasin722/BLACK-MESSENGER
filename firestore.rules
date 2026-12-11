@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'title', 'category', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'title', 'note', 'link', 'category', 'pinned', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string
+        && data.ownerUid == userId
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 120
+        && isOptionalBoundedString(data, 'note', 1000)
+        && isOptionalBoundedString(data, 'link', 300)
+        && data.category is string
+        && data.category in ['Note', 'Link', 'Contact', 'Channel']
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMiniApp(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'botUsername', 'title', 'launchUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'botUsername', 'title', 'startParam', 'launchUrl', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string
+        && data.ownerUid == userId
+        && data.botUsername is string
+        && data.botUsername.size() > 0
+        && data.botUsername.size() <= 64
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 80
+        && isOptionalBoundedString(data, 'startParam', 256)
+        && data.launchUrl is string
+        && data.launchUrl.size() > 0
+        && data.launchUrl.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidId(bookmarkId)
+        && isValidBookmark(incoming(), userId)
+        && incoming().createdAt <= request.time
+        && incoming().updatedAt <= request.time;
+      allow update: if isOwner(userId)
+        && isValidBookmark(incoming(), userId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt <= request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'link', 'category', 'pinned', 'updatedAt']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/mini_apps/{appId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidId(appId)
+        && isValidMiniApp(incoming(), userId)
+        && incoming().createdAt <= request.time
+        && incoming().updatedAt <= request.time;
+      allow update: if isOwner(userId)
+        && isValidMiniApp(incoming(), userId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt <= request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['botUsername', 'title', 'startParam', 'launchUrl', 'updatedAt']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

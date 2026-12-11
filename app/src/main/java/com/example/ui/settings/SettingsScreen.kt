@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
@@ -131,6 +132,7 @@ fun SettingsScreen(
     onReplayOnboarding: () -> Unit,
     onOpenCalls: () -> Unit = {},
     onAddAccount: () -> Unit = onOpenTelegramAuth,
+    onOpenCloudSync: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     updateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
@@ -203,7 +205,8 @@ fun SettingsScreen(
         onReplayOnboarding = { viewModel.replayOnboarding(onReplayOnboarding) },
         onAddAccount = onAddAccount,
         onSwitchAccount = viewModel::switchAccount,
-        onRemoveAccount = viewModel::removeAccount
+        onRemoveAccount = viewModel::removeAccount,
+        onOpenCloudSync = onOpenCloudSync
     )
 }
 
@@ -235,7 +238,8 @@ fun SettingsContent(
     onReplayOnboarding: () -> Unit,
     onAddAccount: () -> Unit = onOpenTelegramAuth,
     onSwitchAccount: (String) -> Unit = {},
-    onRemoveAccount: (String) -> Unit = {}
+    onRemoveAccount: (String) -> Unit = {},
+    onOpenCloudSync: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -268,11 +272,12 @@ fun SettingsContent(
     val showNotificationsRow = matches("Notifications", "Sounds", "Calls", "Badges")
     val showStorageRow = matches("Data", "Storage", "Media download", "Cache", state.storageUsageLabel)
     val showFoldersRow = matches("Chat Folders", "Transfers", "Upload", "Queue")
+    val showCloudSyncRow = matches("Cloud", "Vault", "Sync", "Firebase", "Mini App", "Bookmark")
     val showDevicesRow = matches("Devices", "Connected devices", "Sessions")
     val showCallsRow = matches("Calls", "Dialer", "Contacts", "Voice")
     val showLanguageRow = matches("Language", "English", Locale.getDefault().displayLanguage)
     val hasPrimaryRows = showAccountRow || showChatSettingsRow || showPrivacyRow ||
-        showNotificationsRow || showStorageRow || showFoldersRow ||
+        showNotificationsRow || showStorageRow || showFoldersRow || showCloudSyncRow ||
         showDevicesRow || showCallsRow || showLanguageRow
 
     val showClearCacheRow = matches("Clear App Temp Cache", "Storage", "Cache")
@@ -528,8 +533,19 @@ fun SettingsContent(
                                     title = "Transfer Queue & Media",
                                     subtitle = "TDLib MTProto uploads, downloads & WorkManager",
                                     badgeColor = Color(0xFF039BE5),
-                                    showDivider = showDevicesRow || showCallsRow || showLanguageRow,
+                                    showDivider = showCloudSyncRow || showDevicesRow || showCallsRow || showLanguageRow,
                                     onClick = onOpenUploadManager
+                                )
+                            }
+                            if (showCloudSyncRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Outlined.CloudDone,
+                                    title = "Cloud Vault & Mini Apps Sync",
+                                    subtitle = "Google-backed bookmarks & pinned Mini Apps",
+                                    badgeColor = Color(0xFF00BFA5),
+                                    testTag = "settings_cloud_sync_btn",
+                                    showDivider = showDevicesRow || showCallsRow || showLanguageRow,
+                                    onClick = onOpenCloudSync
                                 )
                             }
                             if (showDevicesRow) {

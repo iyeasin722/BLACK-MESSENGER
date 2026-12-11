@@ -81,13 +81,22 @@ sealed interface TdLibAuthState {
         val recoveryEmailPattern: String? = null
     ) : TdLibAuthState
 
+    @Serializable
+    data class BirthdateValue(
+        val day: Int,
+        val month: Int,
+        val year: Int
+    )
+
     data class Ready(
         val userDisplayName: String,
         val phoneMasked: String,
         val userId: Long = 0L,
         val username: String? = null,
         val profilePhotoPath: String? = null,
-        val bio: String = ""
+        val bio: String = "",
+        val birthdate: BirthdateValue? = null,
+        val birthdateLabel: String? = null
     ) : TdLibAuthState
 
     data object LoggingOut : TdLibAuthState
@@ -129,6 +138,18 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
             }
             TdLibAuthError(TdLibAuthErrorKind.RATE_LIMIT, waitText, floodSeconds)
         }
+        upper.contains("UPDATE_APP_TO_LOGIN") || upper.contains("PHONE_NUMBER_APP_SIGNUP_FORBIDDEN") -> TdLibAuthError(
+            TdLibAuthErrorKind.CREDENTIALS,
+            "Telegram blocks creating brand-new accounts from third-party TDLib clients. Create your account in the official Telegram app first, then sign in here with your phone number."
+        )
+        upper.contains("PHONE_NUMBER_UNOCCUPIED") || upper.contains("SIGN_UP_REQUIRED") -> TdLibAuthError(
+            TdLibAuthErrorKind.INVALID_PHONE,
+            "This phone number does not have a Telegram account yet. Complete sign up if prompted, or register first in the official Telegram app."
+        )
+        upper.contains("PHONE_NUMBER_FLOOD") -> TdLibAuthError(
+            TdLibAuthErrorKind.RATE_LIMIT,
+            "Too many attempts with this phone number. Please try again later."
+        )
         upper.contains("PHONE_NUMBER_INVALID") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_PHONE,
             "Telegram rejected this phone number. Check your country code and subscriber digits."
@@ -136,6 +157,14 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
         upper.contains("PHONE_NUMBER_BANNED") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_PHONE,
             "This phone number is restricted by Telegram and cannot be used to sign in."
+        )
+        upper.contains("FIRSTNAME_INVALID") || upper.contains("LASTNAME_INVALID") -> TdLibAuthError(
+            TdLibAuthErrorKind.UNKNOWN,
+            "Please enter a valid first and last name for your Telegram profile."
+        )
+        upper.contains("TERMS_OF_SERVICE_NOT_ACCEPTED") -> TdLibAuthError(
+            TdLibAuthErrorKind.UNKNOWN,
+            "Telegram Terms of Service must be accepted to complete registration."
         )
         upper.contains("PHONE_CODE_EXPIRED") -> TdLibAuthError(
             TdLibAuthErrorKind.EXPIRED_CODE,
@@ -153,7 +182,7 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
             TdLibAuthErrorKind.RATE_LIMIT,
             "Telegram delivered this code directly in your Telegram app or call, so SMS resend isn't available."
         )
-        upper.contains("EMAIL_INVALID") || upper.contains("EMAIL_NOT_ALLOWED") -> TdLibAuthError(
+        upper.contains("EMAIL_INVALID") || upper.contains("EMAIL_NOT_ALLOWED") || upper.contains("EMAIL_ADDRESS_NOT_ALLOWED") || upper.contains("EMAIL_NOT_SETUP") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_PHONE,
             "Please enter a valid email address supported by Telegram."
         )
@@ -164,6 +193,10 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
         upper.contains("RECOVERY_CODE_INVALID") || upper.contains("CODE_INVALID") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_CODE,
             "Invalid password recovery code. Check the code sent to your recovery email."
+        )
+        upper.contains("AUTH_KEY_UNREGISTERED") || upper.contains("SESSION_REVOKED") -> TdLibAuthError(
+            TdLibAuthErrorKind.CREDENTIALS,
+            "Telegram session expired or was revoked. Tap Wrong Number or Reconnect to sign in again."
         )
         upper.contains("NETWORK") || upper.contains("TIMEOUT") || upper.contains("CONNECT") || upper.contains("UNREACHABLE") -> TdLibAuthError(
             TdLibAuthErrorKind.NETWORK,
@@ -269,7 +302,12 @@ data class TdLibChat(
     val canPostMessages: Boolean = true,
     val order: Long = 0L,
     val privateUserId: Long? = null,
-    val photoPath: String? = null
+    val photoPath: String? = null,
+    val typingStatusLabel: String? = null,
+    val draftText: String? = null,
+    val draftReplyToMessageId: Long? = null,
+    val messageAutoDeleteTimeSec: Int = 0,
+    val folderIds: Set<Int> = emptySet()
 ) {
     fun toChatSummary(): ChatSummary = ChatSummary(
         id = id.toString(),
@@ -285,8 +323,58 @@ data class TdLibChat(
         isSecret = isSecret,
         isBot = isBot,
         isPreviewData = false,
-        photoPath = photoPath
+        photoPath = photoPath,
+        typingStatusLabel = typingStatusLabel,
+        draftText = draftText,
+        messageAutoDeleteTimeSec = messageAutoDeleteTimeSec,
+        folderIds = folderIds
     )
+}
+
+data class TdLibStickerItem(
+    val fileId: Int,
+    val emoji: String,
+    val width: Int,
+    val height: Int,
+    val thumbnailFileId: Int? = null,
+    val localPath: String? = null,
+    val thumbnailLocalPath: String? = null,
+    val isAnimatedTgs: Boolean = false,
+    val isVideoWebm: Boolean = false
+)
+
+data class TdLibStickerSetUi(
+    val id: Long,
+    val title: String,
+    val name: String,
+    val stickers: List<TdLibStickerItem> = emptyList()
+)
+
+data class TdLibAnimationUi(
+    val fileId: Int,
+    val durationSec: Int,
+    val width: Int,
+    val height: Int,
+    val mimeType: String,
+    val thumbnailFileId: Int? = null,
+    val thumbnailLocalPath: String? = null,
+    val localPath: String? = null
+)
+
+data class TdLibChatFolderUi(
+    val id: Int,
+    val title: String
+)
+
+fun formatAutoDeleteDuration(seconds: Int): String = when {
+    seconds <= 0 -> "Off"
+    seconds < 3600 -> "${seconds / 60}m"
+    seconds < 86400 -> "${seconds / 3600}h"
+    seconds == 86400 -> "24 hours"
+    seconds < 604800 -> "${seconds / 86400} days"
+    seconds == 604800 -> "7 days"
+    seconds < 2_592_000 -> "${seconds / 604800} weeks"
+    else -> "1 month"
 }
 
 enum class TdLibMessageSendState {
@@ -424,6 +512,30 @@ data class TdLibContact(
     )
 }
 
+enum class ProfileStoryMediaKind {
+    PHOTO,
+    VIDEO
+}
+
+data class TdLibProfileStoryUi(
+    val storyId: Int,
+    val chatId: Long,
+    val mediaKind: ProfileStoryMediaKind,
+    val previewLocalPath: String?,
+    val mediaFileId: Int? = null,
+    val caption: String = "",
+    val dateSec: Int = 0,
+    val isPostedToProfile: Boolean = true,
+    val canTogglePosted: Boolean = true
+)
+
+data class TdLibProfilePostsUi(
+    val isLoading: Boolean = false,
+    val posted: List<TdLibProfileStoryUi> = emptyList(),
+    val archived: List<TdLibProfileStoryUi> = emptyList(),
+    val errorMessage: String? = null
+)
+
 data class TdLibPeerProfile(
     val userId: Long,
     val firstName: String,
@@ -445,7 +557,16 @@ data class TdLibPeerProfile(
     val canBeCalled: Boolean = false,
     val groupInCommonCount: Int = 0,
     val photoPath: String? = null,
-    val botDescription: String? = null
+    val botDescription: String? = null,
+    val hasMainWebApp: Boolean = false,
+    val botActiveUsers: Int = 0,
+    val botVerificationLabel: String? = null,
+    val affiliateCommissionPermille: Int = 0,
+    val botPrivacyPolicyUrl: String? = null,
+    val botMenuButtonText: String? = null,
+    val botMenuButtonUrl: String? = null,
+    val botCanJoinGroups: Boolean = false,
+    val botChatId: Long? = null
 )
 
 data class TdLibFileTransfer(

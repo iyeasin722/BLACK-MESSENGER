@@ -6,18 +6,22 @@ import com.example.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.Animations
 import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
+import dev.g000sha256.tdl.dto.Birthdate
 import dev.g000sha256.tdl.dto.BlockListMain
 import dev.g000sha256.tdl.dto.CallbackQueryAnswer
 import dev.g000sha256.tdl.dto.CallbackQueryPayload
 import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatAction
 import dev.g000sha256.tdl.dto.ChatAdministratorRights
 import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
 import dev.g000sha256.tdl.dto.ChatJoinResult
 import dev.g000sha256.tdl.dto.ChatList
 import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.DraftMessage
 import dev.g000sha256.tdl.dto.ChatMemberStatus
 import dev.g000sha256.tdl.dto.ChatMemberStatusAdministrator
 import dev.g000sha256.tdl.dto.ChatMemberStatusBanned
@@ -39,6 +43,7 @@ import dev.g000sha256.tdl.dto.InputMessageContent
 import dev.g000sha256.tdl.dto.InputMessageReplyToMessage
 import dev.g000sha256.tdl.dto.InputMessageText
 import dev.g000sha256.tdl.dto.InternalLinkType
+import dev.g000sha256.tdl.dto.MainWebApp
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageSendOptions
 import dev.g000sha256.tdl.dto.MessageSenders
@@ -50,13 +55,21 @@ import dev.g000sha256.tdl.dto.PhoneNumberAuthenticationSettings
 import dev.g000sha256.tdl.dto.ReactionTypeEmoji
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.Sessions
+import dev.g000sha256.tdl.dto.StickerSet
+import dev.g000sha256.tdl.dto.StickerSets
+import dev.g000sha256.tdl.dto.StickerTypeRegular
 import dev.g000sha256.tdl.dto.StorageStatisticsFast
+import dev.g000sha256.tdl.dto.Stories
 import dev.g000sha256.tdl.dto.Supergroup
 import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
 import dev.g000sha256.tdl.dto.ThemeParameters
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
+import dev.g000sha256.tdl.dto.UpdateChatAction
+import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
+import dev.g000sha256.tdl.dto.UpdateChatFolders
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
+import dev.g000sha256.tdl.dto.UpdateChatMessageAutoDeleteTime
 import dev.g000sha256.tdl.dto.UpdateChatNotificationSettings
 import dev.g000sha256.tdl.dto.UpdateChatPhoto
 import dev.g000sha256.tdl.dto.UpdateChatPosition
@@ -85,6 +98,7 @@ import dev.g000sha256.tdl.dto.Users
 import dev.g000sha256.tdl.dto.WebAppInfo
 import dev.g000sha256.tdl.dto.WebAppOpenModeFullSize
 import dev.g000sha256.tdl.dto.WebAppOpenParameters
+import dev.g000sha256.tdl.dto.WebAppUrl
 import kotlinx.coroutines.flow.Flow
 import java.util.Locale
 import javax.inject.Inject
@@ -199,6 +213,10 @@ interface TdLibSessionDriver {
     val fileUpdates: Flow<UpdateFile>
     val chatReplyMarkupUpdates: Flow<UpdateChatReplyMarkup>
     val pollUpdates: Flow<UpdatePoll>
+    val chatActionUpdates: Flow<UpdateChatAction>
+    val chatDraftMessageUpdates: Flow<UpdateChatDraftMessage>
+    val chatMessageAutoDeleteTimeUpdates: Flow<UpdateChatMessageAutoDeleteTime>
+    val chatFoldersUpdates: Flow<UpdateChatFolders>
 
     suspend fun getAuthorizationState(): TdlResult<AuthorizationState>
     suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok>
@@ -231,6 +249,7 @@ interface TdLibSessionDriver {
     suspend fun setProfilePhoto(localPath: String, isPublic: Boolean = true): TdlResult<Ok>
     suspend fun setName(firstName: String, lastName: String): TdlResult<Ok>
     suspend fun setBio(bio: String): TdlResult<Ok>
+    suspend fun setBirthdate(day: Int, month: Int, year: Int): TdlResult<Ok>
     suspend fun logOut(): TdlResult<Ok>
     suspend fun close(): TdlResult<Ok>
 
@@ -244,6 +263,9 @@ interface TdLibSessionDriver {
     suspend fun checkChatInviteLink(inviteLink: String): TdlResult<ChatInviteLinkInfo>
     suspend fun joinChatByInviteLink(inviteLink: String): TdlResult<ChatJoinResult>
     suspend fun getInternalLinkType(link: String): TdlResult<InternalLinkType>
+    suspend fun getChatPostedToChatPageStories(chatId: Long, fromStoryId: Int = 0, limit: Int = 50): TdlResult<Stories>
+    suspend fun getChatArchivedStories(chatId: Long, fromStoryId: Int = 0, limit: Int = 50): TdlResult<Stories>
+    suspend fun toggleStoryIsPostedToChatPage(storyPosterChatId: Long, storyId: Int, isPostedToChatPage: Boolean): TdlResult<Ok>
     suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
@@ -263,6 +285,14 @@ interface TdLibSessionDriver {
         payload: CallbackQueryPayload
     ): TdlResult<CallbackQueryAnswer>
     suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo>
+    suspend fun getMainWebApp(chatId: Long, botUserId: Long, startParameter: String): TdlResult<MainWebApp>
+    suspend fun getWebAppLinkUrl(
+        chatId: Long,
+        botUserId: Long,
+        webAppShortName: String,
+        startParameter: String
+    ): TdlResult<WebAppUrl>
+    suspend fun getWebAppUrl(botUserId: Long, url: String): TdlResult<WebAppUrl>
     suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok>
     suspend fun setPollAnswer(chatId: Long, messageId: Long, optionIds: IntArray): TdlResult<Ok>
     suspend fun translateText(text: FormattedText, toLanguageCode: String): TdlResult<FormattedText>
@@ -293,6 +323,7 @@ interface TdLibSessionDriver {
     suspend fun getUserFullInfo(userId: Long): TdlResult<UserFullInfo>
     suspend fun getContacts(): TdlResult<Users>
     suspend fun searchContacts(query: String, limit: Int): TdlResult<Users>
+    suspend fun searchUserByPhoneNumber(phoneNumber: String): TdlResult<User>
     suspend fun addContact(
         userId: Long,
         firstName: String,
@@ -336,6 +367,13 @@ interface TdLibSessionDriver {
 
     suspend fun getScopeNotificationSettings(scope: NotificationSettingsScope): TdlResult<ScopeNotificationSettings>
     suspend fun setScopeNotificationSettings(scope: NotificationSettingsScope, settings: ScopeNotificationSettings): TdlResult<Ok>
+
+    suspend fun sendChatAction(chatId: Long, action: ChatAction): TdlResult<Ok>
+    suspend fun setChatDraftMessage(chatId: Long, draftMessage: DraftMessage?): TdlResult<Ok>
+    suspend fun setChatMessageAutoDeleteTime(chatId: Long, messageAutoDeleteTime: Int): TdlResult<Ok>
+    suspend fun getInstalledStickerSets(): TdlResult<StickerSets>
+    suspend fun getStickerSet(setId: Long): TdlResult<StickerSet>
+    suspend fun getSavedAnimations(): TdlResult<Animations>
 }
 
 interface TdLibSessionDriverFactory {
@@ -416,6 +454,18 @@ class TdlCoroutinesSessionDriver(
 
     override val pollUpdates: Flow<UpdatePoll>
         get() = client.pollUpdates
+
+    override val chatActionUpdates: Flow<UpdateChatAction>
+        get() = client.chatActionUpdates
+
+    override val chatDraftMessageUpdates: Flow<UpdateChatDraftMessage>
+        get() = client.chatDraftMessageUpdates
+
+    override val chatMessageAutoDeleteTimeUpdates: Flow<UpdateChatMessageAutoDeleteTime>
+        get() = client.chatMessageAutoDeleteTimeUpdates
+
+    override val chatFoldersUpdates: Flow<UpdateChatFolders>
+        get() = client.chatFoldersUpdates
 
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         client.getAuthorizationState()
@@ -514,6 +564,15 @@ class TdlCoroutinesSessionDriver(
     override suspend fun setBio(bio: String): TdlResult<Ok> =
         client.setBio(bio = bio)
 
+    override suspend fun setBirthdate(day: Int, month: Int, year: Int): TdlResult<Ok> {
+        val bd = if (day in 1..31 && month in 1..12) {
+            Birthdate(day = day, month = month, year = year.coerceAtLeast(0))
+        } else {
+            null
+        }
+        return client.setBirthdate(birthdate = bd)
+    }
+
     override suspend fun logOut(): TdlResult<Ok> = client.logOut()
 
     override suspend fun close(): TdlResult<Ok> = client.close()
@@ -567,6 +626,22 @@ class TdlCoroutinesSessionDriver(
     override suspend fun getInternalLinkType(link: String): TdlResult<InternalLinkType> =
         client.getInternalLinkType(link = link)
 
+    override suspend fun getChatPostedToChatPageStories(chatId: Long, fromStoryId: Int, limit: Int): TdlResult<Stories> =
+        client.getChatPostedToChatPageStories(chatId = chatId, fromStoryId = fromStoryId, limit = limit)
+
+    override suspend fun getChatArchivedStories(chatId: Long, fromStoryId: Int, limit: Int): TdlResult<Stories> =
+        client.getChatArchivedStories(chatId = chatId, fromStoryId = fromStoryId, limit = limit)
+
+    override suspend fun toggleStoryIsPostedToChatPage(
+        storyPosterChatId: Long,
+        storyId: Int,
+        isPostedToChatPage: Boolean
+    ): TdlResult<Ok> = client.toggleStoryIsPostedToChatPage(
+        storyPosterChatId = storyPosterChatId,
+        storyId = storyId,
+        isPostedToChatPage = isPostedToChatPage
+    )
+
     override suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
@@ -611,6 +686,28 @@ class TdlCoroutinesSessionDriver(
         payload = payload
     )
 
+    private fun buildWebAppOpenParameters(): WebAppOpenParameters = WebAppOpenParameters(
+        theme = ThemeParameters(
+            backgroundColor = 0x0B0F14,
+            secondaryBackgroundColor = 0x111722,
+            headerBackgroundColor = 0x111722,
+            bottomBarBackgroundColor = 0x111722,
+            sectionBackgroundColor = 0x141C28,
+            sectionSeparatorColor = 0x222D3D,
+            textColor = 0xFFFFFF,
+            accentTextColor = 0x33D6FF,
+            sectionHeaderTextColor = 0x33D6FF,
+            subtitleTextColor = 0x8B9BB4,
+            destructiveTextColor = 0xFF5252,
+            hintColor = 0x6F7F96,
+            linkColor = 0x33D6FF,
+            buttonColor = 0x33D6FF,
+            buttonTextColor = 0x05080D
+        ),
+        applicationName = "BLACK MESSENGER",
+        mode = WebAppOpenModeFullSize()
+    )
+
     override suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo> =
         client.openWebApp(
             chatId = chatId,
@@ -618,27 +715,36 @@ class TdlCoroutinesSessionDriver(
             url = url,
             topicId = null,
             replyTo = null,
-            parameters = WebAppOpenParameters(
-                theme = ThemeParameters(
-                    backgroundColor = 0x0B0F14,
-                    secondaryBackgroundColor = 0x111722,
-                    headerBackgroundColor = 0x111722,
-                    bottomBarBackgroundColor = 0x111722,
-                    sectionBackgroundColor = 0x141C28,
-                    sectionSeparatorColor = 0x222D3D,
-                    textColor = 0xFFFFFF,
-                    accentTextColor = 0x33D6FF,
-                    sectionHeaderTextColor = 0x33D6FF,
-                    subtitleTextColor = 0x8B9BB4,
-                    destructiveTextColor = 0xFF5252,
-                    hintColor = 0x6F7F96,
-                    linkColor = 0x33D6FF,
-                    buttonColor = 0x33D6FF,
-                    buttonTextColor = 0x05080D
-                ),
-                applicationName = "BLACK MESSENGER",
-                mode = WebAppOpenModeFullSize()
-            )
+            parameters = buildWebAppOpenParameters()
+        )
+
+    override suspend fun getMainWebApp(chatId: Long, botUserId: Long, startParameter: String): TdlResult<MainWebApp> =
+        client.getMainWebApp(
+            chatId = chatId,
+            botUserId = botUserId,
+            startParameter = startParameter,
+            parameters = buildWebAppOpenParameters()
+        )
+
+    override suspend fun getWebAppLinkUrl(
+        chatId: Long,
+        botUserId: Long,
+        webAppShortName: String,
+        startParameter: String
+    ): TdlResult<WebAppUrl> = client.getWebAppLinkUrl(
+        chatId = chatId,
+        botUserId = botUserId,
+        webAppShortName = webAppShortName,
+        startParameter = startParameter,
+        allowWriteAccess = false,
+        parameters = buildWebAppOpenParameters()
+    )
+
+    override suspend fun getWebAppUrl(botUserId: Long, url: String): TdlResult<WebAppUrl> =
+        client.getWebAppUrl(
+            botUserId = botUserId,
+            url = url,
+            parameters = buildWebAppOpenParameters()
         )
 
     override suspend fun closeWebApp(webAppLaunchId: Long): TdlResult<Ok> =
@@ -759,6 +865,9 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun searchContacts(query: String, limit: Int): TdlResult<Users> =
         client.searchContacts(query = query, limit = limit)
+
+    override suspend fun searchUserByPhoneNumber(phoneNumber: String): TdlResult<User> =
+        client.searchUserByPhoneNumber(phoneNumber = phoneNumber, onlyLocal = false)
 
     override suspend fun addContact(
         userId: Long,
@@ -927,6 +1036,36 @@ class TdlCoroutinesSessionDriver(
         scope: NotificationSettingsScope,
         settings: ScopeNotificationSettings
     ): TdlResult<Ok> = client.setScopeNotificationSettings(scope = scope, notificationSettings = settings)
+
+    override suspend fun sendChatAction(chatId: Long, action: ChatAction): TdlResult<Ok> =
+        client.sendChatAction(
+            chatId = chatId,
+            topicId = null,
+            businessConnectionId = "",
+            action = action
+        )
+
+    override suspend fun setChatDraftMessage(chatId: Long, draftMessage: DraftMessage?): TdlResult<Ok> =
+        client.setChatDraftMessage(
+            chatId = chatId,
+            topicId = null,
+            draftMessage = draftMessage
+        )
+
+    override suspend fun setChatMessageAutoDeleteTime(chatId: Long, messageAutoDeleteTime: Int): TdlResult<Ok> =
+        client.setChatMessageAutoDeleteTime(
+            chatId = chatId,
+            messageAutoDeleteTime = messageAutoDeleteTime
+        )
+
+    override suspend fun getInstalledStickerSets(): TdlResult<StickerSets> =
+        client.getInstalledStickerSets(stickerType = StickerTypeRegular())
+
+    override suspend fun getStickerSet(setId: Long): TdlResult<StickerSet> =
+        client.getStickerSet(setId = setId)
+
+    override suspend fun getSavedAnimations(): TdlResult<Animations> =
+        client.getSavedAnimations()
 }
 
 internal fun buildChatMemberStatusForAction(action: TdLibAdminAction): ChatMemberStatus = when (action) {

@@ -72,6 +72,7 @@ import com.example.core.designsystem.SectionHeader
 import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ChatSummary
 import com.example.tdlib.TdLibContact
+import com.example.ui.chatdetail.TelegramVoipNoticeDialog
 import com.example.ui.theme.LocalBlackExtendedColors
 
 @Composable
@@ -115,6 +116,7 @@ fun CallsScreenContent(
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
     var dialNumberInput by remember { mutableStateOf("") }
+    var pendingVoipNotice by remember { mutableStateOf<PendingVoipCallInfo?>(null) }
 
     Scaffold(
         containerColor = ext.voidBackground,
@@ -213,7 +215,19 @@ fun CallsScreenContent(
                                     Text("Phone Dial", fontWeight = FontWeight.Bold)
                                 }
                                 OutlinedButton(
-                                    onClick = { launchTelegramPeerCall(context, dialNumberInput, null) },
+                                    onClick = {
+                                        val digits = dialNumberInput.filter { it.isDigit() }
+                                        if (digits.isEmpty()) {
+                                            Toast.makeText(context, "Enter a phone number first.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            pendingVoipNotice = PendingVoipCallInfo(
+                                                peerName = if (dialNumberInput.startsWith("+")) dialNumberInput else "+$digits",
+                                                phoneDigits = digits,
+                                                username = null,
+                                                userId = null
+                                            )
+                                        }
+                                    },
                                     enabled = dialNumberInput.any { it.isDigit() },
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, ext.telegramAccent),
@@ -224,7 +238,7 @@ fun CallsScreenContent(
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = ext.telegramAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Telegram", color = ext.telegramAccent)
+                                    Text("Telegram VoIP", color = ext.telegramAccent)
                                 }
                             }
                         }
@@ -256,7 +270,14 @@ fun CallsScreenContent(
                         CallableContactRow(
                             contact = contact,
                             onPhoneCall = { launchPhoneDialer(context, contact.phoneNumber) },
-                            onTelegramCall = { launchTelegramPeerCall(context, contact.phoneNumber, contact.username) },
+                            onTelegramCall = {
+                                pendingVoipNotice = PendingVoipCallInfo(
+                                    peerName = contact.displayName,
+                                    phoneDigits = contact.phoneNumber.filter { it.isDigit() },
+                                    username = contact.username,
+                                    userId = contact.userId
+                                )
+                            },
                             onVoiceNoteChat = { onOpenContactVoiceChat(contact.userId) }
                         )
                     }
@@ -426,7 +447,36 @@ fun CallsScreenContent(
             }
         }
     }
+
+    pendingVoipNotice?.let { target ->
+        val cleanUser = target.username?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+        val deepLink = when {
+            cleanUser != null -> "tg://resolve?domain=$cleanUser"
+            target.phoneDigits.isNotEmpty() -> "tg://resolve?phone=${target.phoneDigits}"
+            else -> null
+        }
+        TelegramVoipNoticeDialog(
+            peerName = target.peerName,
+            phoneDigits = target.phoneDigits,
+            telegramDeepLink = deepLink,
+            onPhoneDial = if (target.phoneDigits.isNotEmpty()) {
+                { launchPhoneDialer(context, target.phoneDigits) }
+            } else null,
+            onSendVoiceNote = target.userId?.let { uid ->
+                { onOpenContactVoiceChat(uid) }
+            },
+            onOpenOfficialTelegram = { launchTelegramPeerCall(context, target.phoneDigits, target.username) },
+            onDismiss = { pendingVoipNotice = null }
+        )
+    }
 }
+
+private data class PendingVoipCallInfo(
+    val peerName: String,
+    val phoneDigits: String,
+    val username: String?,
+    val userId: Long?
+)
 
 @Composable
 private fun CallableContactRow(

@@ -1,0 +1,98 @@
+{
+  "entities": {
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "User-owned cloud bookmark or quick note synced across devices",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "title": {
+          "type": "string",
+          "description": "Bookmark title"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note or snippet"
+        },
+        "link": {
+          "type": "string",
+          "description": "Optional t.me or https link"
+        },
+        "category": {
+          "type": "string",
+          "description": "Category tag (Note, Link, Contact, Channel)"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the bookmark is pinned"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["ownerUid", "title", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "PinnedMiniApp": {
+      "title": "PinnedMiniApp",
+      "description": "User-owned pinned Telegram Mini App shortcut synced to Firestore",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "botUsername": {
+          "type": "string",
+          "description": "Telegram bot username without @"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the Mini App"
+        },
+        "startParam": {
+          "type": "string",
+          "description": "Optional startapp launch parameter"
+        },
+        "launchUrl": {
+          "type": "string",
+          "description": "Direct t.me mini app launch link"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["ownerUid", "botUsername", "title", "launchUrl", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "structure": [
+      {
+        "path": "/users/{userId}/bookmarks/{bookmarkId}",
+        "schema": { "$ref": "#/entities/CloudBookmark" },
+        "description": "Private owner-scoped cloud bookmarks and notes"
+      },
+      {
+        "path": "/users/{userId}/mini_apps/{appId}",
+        "schema": { "$ref": "#/entities/PinnedMiniApp" },
+        "description": "Private owner-scoped pinned Telegram Mini Apps"
+      }
+    ]
+  }
+}

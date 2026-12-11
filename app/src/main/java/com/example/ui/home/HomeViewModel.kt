@@ -9,6 +9,7 @@ import com.example.core.security.KeystoreCryptoManager
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
+import com.example.tdlib.TdLibChatFolderUi
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentReport
 import com.example.tdlib.TdLibFileTransfer
@@ -57,7 +58,9 @@ data class HomeUiState(
     val isRefreshing: Boolean = false,
     val actionBanner: String? = null,
     val userProfile: UserProfilePrefs = UserProfilePrefs(),
-    val activeWebApp: TelegramWebAppLaunch? = null
+    val activeWebApp: TelegramWebAppLaunch? = null,
+    val chatFolders: List<TdLibChatFolderUi> = emptyList(),
+    val selectedFolderId: Int? = null
 )
 
 @HiltViewModel
@@ -70,6 +73,7 @@ class HomeViewModel @Inject constructor(
 
     private val searchQuery = MutableStateFlow("")
     private val selectedFilter = MutableStateFlow(ChatFeedFilter.ALL)
+    private val selectedFolderId = MutableStateFlow<Int?>(null)
     private val publicResults = MutableStateFlow<List<ChatSummary>>(emptyList())
     private val isSearchingPublic = MutableStateFlow(false)
     private val isRefreshing = MutableStateFlow(false)
@@ -92,7 +96,10 @@ class HomeViewModel @Inject constructor(
         isSearchingPublic,
         isRefreshing,
         actionBanner,
-        activeWebApp
+        activeWebApp,
+        telegramRepository.chatFolders,
+        telegramRepository.folderChatIds,
+        selectedFolderId
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as ChatFeedFilter
@@ -113,6 +120,11 @@ class HomeViewModel @Inject constructor(
         val refreshing = values[12] as Boolean
         val banner = values[13] as String?
         val webApp = values[14] as TelegramWebAppLaunch?
+        @Suppress("UNCHECKED_CAST")
+        val folders = values[15] as List<TdLibChatFolderUi>
+        @Suppress("UNCHECKED_CAST")
+        val folderChatIdsMap = values[16] as Map<Int, Set<Long>>
+        val folderId = values[17] as Int?
 
         val allChats = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
             tdChats.map { it.toChatSummary() }
@@ -121,15 +133,20 @@ class HomeViewModel @Inject constructor(
         }
 
         val filteredChats = allChats.filter { chat ->
-            val matchesFilter = when (filter) {
-                ChatFeedFilter.ALL -> !chat.isArchived
-                ChatFeedFilter.PRIVATE -> !chat.isArchived && chat.chatType == ChatType.PRIVATE
-                ChatFeedFilter.GROUP -> !chat.isArchived && chat.chatType == ChatType.GROUP
-                ChatFeedFilter.CHANNEL -> !chat.isArchived && chat.chatType == ChatType.CHANNEL
-                ChatFeedFilter.BOT -> !chat.isArchived && (chat.chatType == ChatType.BOT || chat.isBot)
-                ChatFeedFilter.SECRET -> !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret)
-                ChatFeedFilter.ARCHIVED -> chat.isArchived
-                ChatFeedFilter.UNREAD -> !chat.isArchived && chat.unreadCount > 0
+            val matchesFilter = if (folderId != null) {
+                val numericId = chat.id.toLongOrNull()
+                folderId in chat.folderIds || (numericId != null && folderChatIdsMap[folderId]?.contains(numericId) == true)
+            } else {
+                when (filter) {
+                    ChatFeedFilter.ALL -> !chat.isArchived
+                    ChatFeedFilter.PRIVATE -> !chat.isArchived && chat.chatType == ChatType.PRIVATE
+                    ChatFeedFilter.GROUP -> !chat.isArchived && chat.chatType == ChatType.GROUP
+                    ChatFeedFilter.CHANNEL -> !chat.isArchived && chat.chatType == ChatType.CHANNEL
+                    ChatFeedFilter.BOT -> !chat.isArchived && (chat.chatType == ChatType.BOT || chat.isBot)
+                    ChatFeedFilter.SECRET -> !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret)
+                    ChatFeedFilter.ARCHIVED -> chat.isArchived
+                    ChatFeedFilter.UNREAD -> !chat.isArchived && chat.unreadCount > 0
+                }
             }
             val matchesQuery = query.isBlank() ||
                 chat.title.contains(query, ignoreCase = true) ||
@@ -160,7 +177,9 @@ class HomeViewModel @Inject constructor(
             isRefreshing = refreshing,
             actionBanner = banner,
             userProfile = profile,
-            activeWebApp = webApp
+            activeWebApp = webApp,
+            chatFolders = folders,
+            selectedFolderId = folderId
         )
     }.stateIn(
         scope = viewModelScope,
@@ -194,7 +213,17 @@ class HomeViewModel @Inject constructor(
     }
 
     fun selectFilter(filter: ChatFeedFilter) {
+        selectedFolderId.value = null
         selectedFilter.value = filter
+    }
+
+    fun selectCloudFolder(folderId: Int?) {
+        selectedFolderId.value = folderId
+        if (folderId != null) {
+            viewModelScope.launch {
+                telegramRepository.loadFolderChats(folderId)
+            }
+        }
     }
 
     fun refreshChats() {
@@ -316,6 +345,22 @@ class HomeViewModel @Inject constructor(
             }.onFailure { err ->
                 actionBanner.value = err.message ?: "Unable to open Telegram bot or link."
             }
+        }
+    }
+
+    fun sendWebAppData(data: String) {
+        val current = activeWebApp.value
+        val clean = data.trim()
+        if (clean.isNotEmpty() && current != null && current.botUserId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.openOrCreatePrivateChat(current.botUserId).onSuccess { chat ->
+                    telegramRepository.sendTextMessage(chat.id, clean)
+                    actionBanner.value = "Mini App data sent to ${current.title}."
+                }
+                closeWebApp()
+            }
+        } else {
+            closeWebApp()
         }
     }
 

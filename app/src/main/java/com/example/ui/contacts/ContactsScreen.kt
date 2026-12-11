@@ -101,9 +101,15 @@ import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibContact
 import com.example.tdlib.TdLibPeerProfile
+import com.example.tdlib.TdLibProfilePostsUi
+import com.example.tdlib.TelegramLinkResolution
 import com.example.tdlib.TelegramRepository
+import com.example.tdlib.TelegramWebAppLaunch
 import com.example.ui.chatdetail.AddOrEditContactDialog
 import com.example.ui.chatdetail.PeerProfileBottomSheet
+import com.example.ui.chatdetail.TelegramVoipNoticeDialog
+import com.example.ui.chatdetail.TelegramWebAppDialog
+import com.example.ui.chatdetail.isTelegramLinkUrl
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -144,6 +150,9 @@ data class ContactsUiState(
     val peerProfile: TdLibPeerProfile? = null,
     val isLoadingPeerProfile: Boolean = false,
     val showPeerProfileSheet: Boolean = false,
+    val peerPosts: TdLibProfilePostsUi = TdLibProfilePostsUi(),
+    val shareableGroupChats: List<ChatSummary> = emptyList(),
+    val activeWebApp: TelegramWebAppLaunch? = null,
     val statusBanner: String? = null
 )
 
@@ -161,6 +170,7 @@ class ContactsViewModel @Inject constructor(
     private val statusBanner = MutableStateFlow<String?>(null)
     private val hasPermission = MutableStateFlow(checkContactsPermission())
     private val peerSheetState = MutableStateFlow(PeerSheetState())
+    private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
 
     val uiState: StateFlow<ContactsUiState> = combine<Any?, ContactsUiState>(
         searchQuery,
@@ -174,7 +184,10 @@ class ContactsViewModel @Inject constructor(
         telegramRepository.authState,
         statusBanner,
         telegramRepository.contactUserIds,
-        peerSheetState
+        peerSheetState,
+        telegramRepository.peerPostsByUserId,
+        telegramRepository.chats,
+        activeWebApp
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as ContactFilter
@@ -194,6 +207,11 @@ class ContactsViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val savedIds = values[10] as Set<Long>
         val sheet = values[11] as PeerSheetState
+        @Suppress("UNCHECKED_CAST")
+        val peerPostsMap = values[12] as Map<Long, TdLibProfilePostsUi>
+        @Suppress("UNCHECKED_CAST")
+        val tdChats = values[13] as List<TdLibChat>
+        val webLaunch = values[14] as TelegramWebAppLaunch?
 
         val blockedUi = tdBlocked.map { it.toContactProfile().copy(isBlocked = true) }
         val blockedIds = tdBlocked.map { it.userId.toString() }.toSet()
@@ -217,6 +235,11 @@ class ContactsViewModel @Inject constructor(
                 contact.statusNote.contains(query, ignoreCase = true)
         }
 
+        val shareableGroups = tdChats
+            .filter { !it.isSecret && (it.chatType == ChatType.GROUP || (it.chatType == ChatType.CHANNEL && it.canPostMessages)) }
+            .map { it.toChatSummary() }
+        val activePeerPosts = sheet.profile?.userId?.let { peerPostsMap[it] } ?: TdLibProfilePostsUi(isLoading = sheet.isLoading)
+
         ContactsUiState(
             searchQuery = query,
             selectedFilter = filter,
@@ -229,6 +252,9 @@ class ContactsViewModel @Inject constructor(
             peerProfile = sheet.profile,
             isLoadingPeerProfile = sheet.isLoading,
             showPeerProfileSheet = sheet.show,
+            peerPosts = activePeerPosts,
+            shareableGroupChats = shareableGroups,
+            activeWebApp = webLaunch,
             statusBanner = banner
         )
     }.stateIn(
@@ -333,20 +359,121 @@ class ContactsViewModel @Inject constructor(
         if (userId <= 0L) return
         peerSheetState.value = PeerSheetState(show = true, isLoading = true, profile = null)
         viewModelScope.launch {
-            val res = telegramRepository.loadPeerProfile(userId)
-            peerSheetState.value = PeerSheetState(
-                show = true,
-                isLoading = false,
-                profile = res.getOrNull()
-            )
-            res.exceptionOrNull()?.let { err ->
-                statusBanner.value = err.message ?: "Unable to load Telegram profile."
+            launch {
+                val res = telegramRepository.loadPeerProfile(userId)
+                peerSheetState.value = PeerSheetState(
+                    show = true,
+                    isLoading = false,
+                    profile = res.getOrNull()
+                )
+                res.exceptionOrNull()?.let { err ->
+                    statusBanner.value = err.message ?: "Unable to load Telegram profile."
+                }
+            }
+            launch {
+                telegramRepository.loadPeerProfilePosts(userId)
             }
         }
     }
 
     fun dismissPeerProfile() {
         peerSheetState.value = peerSheetState.value.copy(show = false)
+    }
+
+    fun openPeerMiniApp(userId: Long, title: String, chatId: Long?) {
+        viewModelScope.launch {
+            telegramRepository.openMainMiniApp(
+                botUserId = userId,
+                chatId = chatId ?: 0L,
+                title = title
+            ).onSuccess { launch ->
+                peerSheetState.value = peerSheetState.value.copy(show = false)
+                activeWebApp.value = launch
+            }.onFailure { err ->
+                statusBanner.value = err.message ?: "Unable to launch Mini App."
+            }
+        }
+    }
+
+    fun addBotToGroup(botUserId: Long, targetChatId: Long, botName: String) {
+        viewModelScope.launch {
+            telegramRepository.addBotToChat(botUserId, targetChatId).onSuccess {
+                statusBanner.value = "Added $botName to chat."
+            }.onFailure { err ->
+                statusBanner.value = err.message ?: "Unable to add bot to group or channel."
+            }
+        }
+    }
+
+    fun restartBot(userId: Long, onChatReady: (ChatSummary) -> Unit) {
+        viewModelScope.launch {
+            telegramRepository.setUserBlocked(userId, false)
+            telegramRepository.openOrCreatePrivateChat(userId).onSuccess { chat ->
+                telegramRepository.startBot(chat.id, userId, "")
+                peerSheetState.value = peerSheetState.value.copy(show = false)
+                onChatReady(chat.toChatSummary())
+            }.onFailure { err ->
+                statusBanner.value = err.message ?: "Unable to restart bot."
+            }
+        }
+    }
+
+    fun openTelegramLink(rawLink: String, onChatReady: (ChatSummary) -> Unit) {
+        val clean = rawLink.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            telegramRepository.resolveAndOpenTelegramLink(clean).onSuccess { res ->
+                when (res) {
+                    is TelegramLinkResolution.OpenChat -> {
+                        peerSheetState.value = peerSheetState.value.copy(show = false)
+                        onChatReady(res.chat)
+                    }
+                    is TelegramLinkResolution.OpenWebApp -> {
+                        peerSheetState.value = peerSheetState.value.copy(show = false)
+                        activeWebApp.value = res.launch
+                    }
+                    is TelegramLinkResolution.OpenExternalUrl -> {
+                        peerSheetState.value = peerSheetState.value.copy(show = false)
+                        activeWebApp.value = TelegramWebAppLaunch(
+                            launchId = 0L,
+                            url = res.url,
+                            title = res.url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                        )
+                    }
+                    is TelegramLinkResolution.Notice -> {
+                        statusBanner.value = res.message
+                    }
+                }
+            }.onFailure { err ->
+                statusBanner.value = err.message ?: "Could not open link: $clean"
+            }
+        }
+    }
+
+    fun sendWebAppData(data: String) {
+        val active = activeWebApp.value
+        val clean = data.trim()
+        if (clean.isNotEmpty() && active != null && active.botUserId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.openOrCreatePrivateChat(active.botUserId).onSuccess { chat ->
+                    telegramRepository.sendTextMessage(chat.id, clean)
+                    statusBanner.value = "Mini App data sent to ${active.title}."
+                }
+                closeWebApp()
+            }
+        } else {
+            closeWebApp()
+        }
+    }
+
+    fun closeWebApp() {
+        val current = activeWebApp.value
+        activeWebApp.value = null
+        if (current != null && current.launchId > 0L) {
+            viewModelScope.launch {
+                telegramRepository.closeBotWebApp(current.launchId)
+            }
+        }
     }
 
     fun addContactByPhoneOrUsername(phoneOrUsername: String, firstName: String, lastName: String) {
@@ -557,6 +684,12 @@ fun ContactsScreen(
         onOpenChatByUserId = { uid -> viewModel.openChatByUserId(uid, onStartChat) },
         onStartSecretChatByUserId = { uid -> viewModel.startSecretChatByUserId(uid, onStartChat) },
         onToggleBlockByUserId = viewModel::toggleBlockByUserId,
+        onOpenPeerMiniApp = viewModel::openPeerMiniApp,
+        onAddBotToGroup = viewModel::addBotToGroup,
+        onRestartBot = { uid -> viewModel.restartBot(uid, onStartChat) },
+        onOpenTelegramLink = { url -> viewModel.openTelegramLink(url, onStartChat) },
+        onSendWebAppData = viewModel::sendWebAppData,
+        onCloseWebApp = viewModel::closeWebApp,
         onDismissBanner = viewModel::dismissBanner
     )
 }
@@ -585,6 +718,12 @@ fun ContactsContent(
     onOpenChatByUserId: (Long) -> Unit = {},
     onStartSecretChatByUserId: (Long) -> Unit = {},
     onToggleBlockByUserId: (Long, Boolean, String) -> Unit = { _, _, _ -> },
+    onOpenPeerMiniApp: (Long, String, Long?) -> Unit = { _, _, _ -> },
+    onAddBotToGroup: (Long, Long, String) -> Unit = { _, _, _ -> },
+    onRestartBot: (Long) -> Unit = {},
+    onOpenTelegramLink: (String) -> Unit = {},
+    onSendWebAppData: (String) -> Unit = {},
+    onCloseWebApp: () -> Unit = {},
     onDismissBanner: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -597,6 +736,7 @@ fun ContactsContent(
     var prefillLastForAdd by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var pendingVoipContact by remember { mutableStateOf<Triple<String, String, Long?>?>(null) }
 
     BackHandler(enabled = isSearchActive) {
         isSearchActive = false
@@ -1264,20 +1404,12 @@ fun ContactsContent(
                                     } else {
                                         "tg://resolve?phone=$phoneDigits"
                                     }
-                                    val opened = runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(deepLink))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                        true
-                                    }.getOrDefault(false)
-                                    if (!opened) {
-                                        Toast.makeText(
-                                            context,
-                                            "Install official Telegram app to place VoIP calls, or send Voice Notes in chat.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
+                                    selectedContact = null
+                                    pendingVoipContact = Triple(
+                                        contact.displayName,
+                                        deepLink,
+                                        contact.id.toLongOrNull()
+                                    )
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, ext.telegramAccent),
@@ -1423,26 +1555,76 @@ fun ContactsContent(
             fallbackPhotoPath = profile?.photoPath,
             canToggleMute = false,
             canStartSecretChat = true,
+            peerPosts = state.peerPosts,
+            shareableGroupChats = state.shareableGroupChats,
             onDismiss = onDismissPeerProfile,
             onMessageClick = profile?.let { p -> { onOpenChatByUserId(p.userId) } },
             onAddOrEditContact = profile?.let { p -> { first, last -> onAddExistingContact(p.userId, first, last) } },
             onRemoveContact = profile?.let { p -> { onRemoveContact(p.userId, p.displayName) } },
             onToggleBlock = profile?.let { p -> { onToggleBlockByUserId(p.userId, p.isBlocked, p.displayName) } },
             onStartSecretChat = profile?.let { p -> { onStartSecretChatByUserId(p.userId) } },
-            onLinkClick = { rawUrl ->
-                val resolved = when {
-                    rawUrl.startsWith("@") -> "https://t.me/${rawUrl.removePrefix("@")}"
-                    rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
-                    else -> "https://$rawUrl"
+            onLinkClick = { rawUrl -> onOpenTelegramLink(rawUrl) },
+            onOpenMiniApp = profile?.let { p -> { onOpenPeerMiniApp(p.userId, p.displayName, p.botChatId) } },
+            onRestartBot = profile?.let { p -> { onRestartBot(p.userId) } },
+            onAddBotToGroup = profile?.let { p -> { chatId -> onAddBotToGroup(p.userId, chatId, p.displayName) } }
+        )
+    }
+
+    state.activeWebApp?.let { webLaunch ->
+        TelegramWebAppDialog(
+            launch = webLaunch,
+            onClose = onCloseWebApp,
+            onOpenExternal = { externalUrl ->
+                if (isTelegramLinkUrl(externalUrl)) {
+                    onCloseWebApp()
+                    onOpenTelegramLink(externalUrl)
+                } else {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No browser app found for $externalUrl", Toast.LENGTH_SHORT).show()
+                    }
                 }
+            },
+            onOpenTelegramLink = { tgUrl ->
+                onCloseWebApp()
+                onOpenTelegramLink(tgUrl)
+            },
+            onSendWebAppData = onSendWebAppData
+        )
+    }
+
+    pendingVoipContact?.let { (name, deepLink, uid) ->
+        val phoneDigits = deepLink.substringAfter("phone=", "").filter { it.isDigit() }
+        TelegramVoipNoticeDialog(
+            peerName = name,
+            phoneDigits = phoneDigits,
+            telegramDeepLink = deepLink,
+            onPhoneDial = if (phoneDigits.isNotEmpty()) {
+                {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$phoneDigits"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No dialer app available.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else null,
+            onSendVoiceNote = uid?.let { { onOpenChatByUserId(it) } },
+            onOpenOfficialTelegram = {
                 runCatching {
                     context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 }.onFailure {
-                    Toast.makeText(context, "No browser app found for $resolved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Official Telegram app is not installed.", Toast.LENGTH_SHORT).show()
                 }
-            }
+            },
+            onDismiss = { pendingVoipContact = null }
         )
     }
 }

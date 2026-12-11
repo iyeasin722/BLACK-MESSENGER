@@ -709,7 +709,7 @@ private fun TelegramOnboardingAuthStep(
                         onValueChange = authViewModel::updateEmailCode,
                         label = { Text("Email Verification Code") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -838,7 +838,13 @@ private fun TelegramOnboardingAuthStep(
                     ) {
                         Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = ext.cyanAccent)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Add Profile Photo (Optional)")
+                        Text(
+                            if (authUiState.pendingRegistrationPhotoUri != null) {
+                                "Photo Selected (Change)"
+                            } else {
+                                "Add Profile Photo (Optional)"
+                            }
+                        )
                     }
                     Button(
                         onClick = authViewModel::submitRegistration,
@@ -847,7 +853,15 @@ private fun TelegramOnboardingAuthStep(
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
                     ) {
-                        Text("Create Profile", fontWeight = FontWeight.Bold)
+                        Text(if (authUiState.isSubmitting) "Creating Profile..." else "Create Profile", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = authViewModel::editPhoneNumber,
+                        enabled = !authUiState.isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Wrong Number?")
                     }
                 }
             }

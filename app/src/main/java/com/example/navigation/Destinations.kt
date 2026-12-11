@@ -54,3 +54,6 @@ data object TelegramAuthRoute
 
 @Serializable
 data object ArchitectureRoute
+
+@Serializable
+data object CloudSyncRoute

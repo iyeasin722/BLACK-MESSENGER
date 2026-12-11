@@ -15,17 +15,22 @@ import com.example.core.model.MessageInlineButtonUi
 import com.example.tdlib.InlineButtonOutcome
 import com.example.tdlib.RecordedVoiceClip
 import com.example.tdlib.TdLibAdminAction
+import com.example.tdlib.TdLibAnimationUi
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibChatGroupInfo
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibPeerProfile
+import com.example.tdlib.TdLibProfilePostsUi
+import com.example.tdlib.TdLibStickerItem
+import com.example.tdlib.TdLibStickerSetUi
 import com.example.tdlib.TdLibTransferDirection
 import com.example.tdlib.TelegramLinkResolution
 import com.example.tdlib.TelegramRepository
 import com.example.tdlib.TelegramWebAppLaunch
 import com.example.tdlib.VoiceAudioHelper
 import com.example.tdlib.VoicePlaybackState
+import com.example.tdlib.formatAutoDeleteDuration
 import com.example.upload.UploadEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -88,7 +93,12 @@ data class ChatDetailUiState(
     val translatingMsgIds: Set<String> = emptySet(),
     val translationTargetLang: String = "bn",
     val activeWebApp: TelegramWebAppLaunch? = null,
-    val callbackAlertDialog: String? = null
+    val callbackAlertDialog: String? = null,
+    val peerPosts: TdLibProfilePostsUi = TdLibProfilePostsUi(),
+    val shareableGroupChats: List<ChatSummary> = emptyList(),
+    val stickerSets: List<TdLibStickerSetUi> = emptyList(),
+    val savedAnimations: List<TdLibAnimationUi> = emptyList(),
+    val isLoadingStickersGifs: Boolean = false
 )
 
 @HiltViewModel
@@ -101,21 +111,42 @@ class ChatDetailViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ChatDetailUiState())
     val uiState: StateFlow<ChatDetailUiState> = _uiState.asStateFlow()
 
+    private val isLoadingStickersGifs = MutableStateFlow(false)
     private var liveCollectionJob: Job? = null
     private var recordingTickerJob: Job? = null
     private var searchJob: Job? = null
+    private var draftDebounceJob: Job? = null
+    private var typingThrottleTimestampMs: Long = 0L
+    private var hasEditedComposerSinceOpen: Boolean = false
+    private var restoredDraftForChatId: Long? = null
     private var activeTelegramChatId: Long? = null
 
     fun loadChat(chatId: String, title: String) {
         liveCollectionJob?.cancel()
         liveCollectionJob = null
+        draftDebounceJob?.cancel()
+        draftDebounceJob = null
 
         val tgChatId = chatId.toLongOrNull()
         val previousTgChatId = activeTelegramChatId
         if (previousTgChatId != null && previousTgChatId != tgChatId) {
-            viewModelScope.launch { telegramRepository.closeChat(previousTgChatId) }
+            val pendingText = if (hasEditedComposerSinceOpen && _uiState.value.editingTarget == null) {
+                _uiState.value.composerText
+            } else null
+            val pendingReplyId = _uiState.value.replyTarget?.numericId?.takeIf { it != 0L }
+            viewModelScope.launch {
+                if (pendingText != null) {
+                    telegramRepository.saveChatDraft(previousTgChatId, pendingText, pendingReplyId)
+                }
+                telegramRepository.cancelChatAction(previousTgChatId)
+                telegramRepository.closeChat(previousTgChatId)
+            }
             activeTelegramChatId = null
         }
+
+        hasEditedComposerSinceOpen = false
+        restoredDraftForChatId = null
+        typingThrottleTimestampMs = 0L
 
         if (tgChatId == null) {
             _uiState.value = ChatDetailUiState(
@@ -174,7 +205,11 @@ class ChatDetailViewModel @Inject constructor(
                 telegramRepository.ghostReadEnabled,
                 telegramRepository.ghostEventsByChat,
                 telegramRepository.contactUserIds,
-                telegramRepository.blockedUserIdsFlow
+                telegramRepository.blockedUserIdsFlow,
+                telegramRepository.peerPostsByUserId,
+                telegramRepository.installedStickerSets,
+                telegramRepository.savedAnimations,
+                isLoadingStickersGifs
             ) { values ->
                 val tgMessages = values[0] as List<com.example.tdlib.TdLibMessage>
                 val connState = values[1] as TdLibConnectionState
@@ -187,10 +222,17 @@ class ChatDetailViewModel @Inject constructor(
                 val ghostMap = values[8] as Map<Long, List<GhostCapturedEvent>>
                 val contactIds = values[9] as Set<Long>
                 val blockedIds = values[10] as Set<Long>
+                val peerPostsMap = values[11] as Map<Long, TdLibProfilePostsUi>
+                val stickerSets = values[12] as List<TdLibStickerSetUi>
+                val savedAnimations = values[13] as List<TdLibAnimationUi>
+                val loadingStickersGifs = values[14] as Boolean
 
                 val mappedMessages = tgMessages.map { it.toChatMessage() }
                 val chatMeta = allChats.firstOrNull { it.id == tgChatId }
                 val targets = allChats.filter { it.id != tgChatId && !it.isSecret }.map { it.toChatSummary() }
+                val groupTargets = allChats
+                    .filter { !it.isSecret && (it.chatType == ChatType.GROUP || (it.chatType == ChatType.CHANNEL && it.canPostMessages)) }
+                    .map { it.toChatSummary() }
                 CombinedChatSnapshot(
                     messages = mappedMessages,
                     chatMeta = chatMeta,
@@ -203,7 +245,12 @@ class ChatDetailViewModel @Inject constructor(
                     ghostReadEnabled = ghostRead,
                     ghostEvents = ghostMap[tgChatId].orEmpty(),
                     contactIds = contactIds,
-                    blockedIds = blockedIds
+                    blockedIds = blockedIds,
+                    peerPostsMap = peerPostsMap,
+                    shareableGroupChats = groupTargets,
+                    stickerSets = stickerSets,
+                    savedAnimations = savedAnimations,
+                    isLoadingStickersGifs = loadingStickersGifs
                 )
             }.collect { snap ->
                 val current = _uiState.value
@@ -218,12 +265,34 @@ class ChatDetailViewModel @Inject constructor(
                 val peerTarget = peerUserId?.let { telegramRepository.getPeerCallTarget(it) }
                 val isContact = peerUserId != null && snap.contactIds.contains(peerUserId)
                 val isBlocked = peerUserId != null && snap.blockedIds.contains(peerUserId)
+                val activeProfileUserId = current.peerProfile?.userId ?: peerUserId
+                val peerPosts = activeProfileUserId?.let { snap.peerPostsMap[it] } ?: current.peerPosts
+
+                var nextComposerText = current.composerText
+                var nextReplyTarget = current.replyTarget
+                val serverDraft = snap.chatMeta?.draftText
+                if (!hasEditedComposerSinceOpen &&
+                    restoredDraftForChatId != tgChatId &&
+                    !serverDraft.isNullOrBlank() &&
+                    current.composerText.isEmpty() &&
+                    current.editingTarget == null
+                ) {
+                    restoredDraftForChatId = tgChatId
+                    nextComposerText = serverDraft
+                    val draftReplyId = snap.chatMeta.draftReplyToMessageId
+                    if (draftReplyId != null && nextReplyTarget == null) {
+                        nextReplyTarget = snap.messages.firstOrNull { it.numericId == draftReplyId }
+                    }
+                }
+
                 _uiState.value = current.copy(
                     title = snap.chatMeta?.title?.ifBlank { current.title } ?: current.title,
                     chatMeta = snap.chatMeta,
                     loadState = nextLoadState,
                     messages = snap.messages,
                     pinnedMessage = pinned,
+                    composerText = nextComposerText,
+                    replyTarget = nextReplyTarget,
                     tdLibConnectionState = snap.connState,
                     isTelegramReady = snap.authState is TdLibAuthState.Ready,
                     forwardTargetChats = snap.forwardTargets,
@@ -236,7 +305,12 @@ class ChatDetailViewModel @Inject constructor(
                     botInfo = snap.botInfo,
                     replyKeyboard = snap.replyKeyboard,
                     ghostReadEnabled = snap.ghostReadEnabled,
-                    ghostEvents = snap.ghostEvents
+                    ghostEvents = snap.ghostEvents,
+                    peerPosts = peerPosts,
+                    shareableGroupChats = snap.shareableGroupChats,
+                    stickerSets = snap.stickerSets,
+                    savedAnimations = snap.savedAnimations,
+                    isLoadingStickersGifs = snap.isLoadingStickersGifs
                 )
             }
         }
@@ -265,7 +339,26 @@ class ChatDetailViewModel @Inject constructor(
     }
 
     fun updateComposer(text: String) {
+        hasEditedComposerSinceOpen = true
         _uiState.value = _uiState.value.copy(composerText = text)
+        val tgChatId = _uiState.value.chatId.toLongOrNull() ?: return
+        if (_uiState.value.editingTarget != null) return
+
+        val now = System.currentTimeMillis()
+        if (text.isBlank()) {
+            typingThrottleTimestampMs = 0L
+            viewModelScope.launch { telegramRepository.cancelChatAction(tgChatId) }
+        } else if (now - typingThrottleTimestampMs >= 4_000L) {
+            typingThrottleTimestampMs = now
+            viewModelScope.launch { telegramRepository.sendTypingAction(tgChatId) }
+        }
+
+        draftDebounceJob?.cancel()
+        val replyId = _uiState.value.replyTarget?.numericId?.takeIf { it != 0L }
+        draftDebounceJob = viewModelScope.launch {
+            delay(600L)
+            telegramRepository.saveChatDraft(tgChatId, text, replyId)
+        }
     }
 
     fun selectReplyTarget(message: ChatMessage?) {
@@ -377,10 +470,14 @@ class ChatDetailViewModel @Inject constructor(
     }
 
     fun startVoiceRecording() {
+        val chatId = _uiState.value.chatId.toLongOrNull()
         val res = voiceAudioHelper.startRecording()
         res.onSuccess {
             recordingTickerJob?.cancel()
             _uiState.value = _uiState.value.copy(isRecordingVoice = true, recordingSeconds = 0, feedbackBanner = null)
+            if (chatId != null) {
+                viewModelScope.launch { telegramRepository.sendRecordingVoiceAction(chatId) }
+            }
             recordingTickerJob = viewModelScope.launch {
                 while (true) {
                     delay(1000L)
@@ -402,6 +499,9 @@ class ChatDetailViewModel @Inject constructor(
         val replyId = _uiState.value.replyTarget?.numericId?.takeIf { it != 0L }
         val clipRes = voiceAudioHelper.stopRecording()
         _uiState.value = _uiState.value.copy(isRecordingVoice = false, recordingSeconds = 0)
+        if (chatId != null) {
+            viewModelScope.launch { telegramRepository.cancelChatAction(chatId) }
+        }
 
         clipRes.onSuccess { clip: RecordedVoiceClip ->
             if (chatId == null) return@onSuccess
@@ -423,6 +523,10 @@ class ChatDetailViewModel @Inject constructor(
         recordingTickerJob = null
         voiceAudioHelper.cancelRecording()
         _uiState.value = _uiState.value.copy(isRecordingVoice = false, recordingSeconds = 0)
+        val chatId = _uiState.value.chatId.toLongOrNull()
+        if (chatId != null) {
+            viewModelScope.launch { telegramRepository.cancelChatAction(chatId) }
+        }
     }
 
     fun toggleAudioPlayback(message: ChatMessage) {
@@ -475,6 +579,7 @@ class ChatDetailViewModel @Inject constructor(
             val msgId = editing.numericId ?: return
             viewModelScope.launch {
                 telegramRepository.editMessageText(tgChatId, msgId, body).onSuccess {
+                    hasEditedComposerSinceOpen = false
                     _uiState.value = _uiState.value.copy(
                         composerText = "",
                         editingTarget = null,
@@ -487,10 +592,14 @@ class ChatDetailViewModel @Inject constructor(
             return
         }
 
+        draftDebounceJob?.cancel()
+        typingThrottleTimestampMs = 0L
         val replyId = current.replyTarget?.numericId?.takeIf { it != 0L }
         viewModelScope.launch {
             val res = telegramRepository.sendTextMessage(tgChatId, body, replyId)
             res.onSuccess {
+                hasEditedComposerSinceOpen = false
+                telegramRepository.saveChatDraft(tgChatId, "", null)
                 _uiState.value = _uiState.value.copy(
                     composerText = "",
                     replyTarget = null,
@@ -498,6 +607,86 @@ class ChatDetailViewModel @Inject constructor(
                 )
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Telegram send failed.")
+            }
+        }
+    }
+
+    fun sendMessageSilent() {
+        val current = _uiState.value
+        if (current.editingTarget != null) {
+            sendMessage()
+            return
+        }
+        val body = current.composerText.trim()
+        if (body.isEmpty()) return
+        val tgChatId = current.chatId.toLongOrNull() ?: return
+        draftDebounceJob?.cancel()
+        typingThrottleTimestampMs = 0L
+        val replyId = current.replyTarget?.numericId?.takeIf { it != 0L }
+        viewModelScope.launch {
+            val res = telegramRepository.sendSilentTextMessage(tgChatId, body, replyId)
+            res.onSuccess {
+                hasEditedComposerSinceOpen = false
+                telegramRepository.saveChatDraft(tgChatId, "", null)
+                _uiState.value = _uiState.value.copy(
+                    composerText = "",
+                    replyTarget = null,
+                    feedbackBanner = "Sent silently without notification."
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Silent send failed.")
+            }
+        }
+    }
+
+    fun setAutoDeleteTimer(ttlSec: Int) {
+        val chatId = _uiState.value.chatId.toLongOrNull() ?: return
+        viewModelScope.launch {
+            telegramRepository.setChatAutoDeleteTime(chatId, ttlSec).onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    feedbackBanner = if (ttlSec <= 0) {
+                        "Auto-delete messages turned off."
+                    } else {
+                        "Auto-delete timer set to ${formatAutoDeleteDuration(ttlSec)}."
+                    }
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Could not update auto-delete timer.")
+            }
+        }
+    }
+
+    fun loadStickersAndGifs() {
+        if (isLoadingStickersGifs.value) return
+        viewModelScope.launch {
+            isLoadingStickersGifs.value = true
+            telegramRepository.loadStickersAndSavedAnimations().onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Could not load stickers and GIFs.")
+            }
+            isLoadingStickersGifs.value = false
+        }
+    }
+
+    fun sendSticker(sticker: TdLibStickerItem) {
+        val chatId = _uiState.value.chatId.toLongOrNull() ?: return
+        val replyId = _uiState.value.replyTarget?.numericId?.takeIf { it != 0L }
+        viewModelScope.launch {
+            telegramRepository.sendSticker(chatId, sticker, replyId).onSuccess {
+                _uiState.value = _uiState.value.copy(replyTarget = null, feedbackBanner = null)
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Could not send sticker.")
+            }
+        }
+    }
+
+    fun sendSavedAnimation(animation: TdLibAnimationUi) {
+        val chatId = _uiState.value.chatId.toLongOrNull() ?: return
+        val replyId = _uiState.value.replyTarget?.numericId?.takeIf { it != 0L }
+        viewModelScope.launch {
+            telegramRepository.sendSavedAnimation(chatId, animation, replyId).onSuccess {
+                _uiState.value = _uiState.value.copy(replyTarget = null, feedbackBanner = null)
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Could not send GIF.")
             }
         }
     }
@@ -551,14 +740,92 @@ class ChatDetailViewModel @Inject constructor(
 
     fun openPeerProfile(userId: Long? = null) {
         val targetId = userId ?: _uiState.value.chatMeta?.privateUserId ?: return
-        _uiState.value = _uiState.value.copy(showPeerProfileSheet = true, isLoadingPeerProfile = true)
+        val existingPosts = telegramRepository.peerPostsByUserId.value[targetId] ?: TdLibProfilePostsUi(isLoading = true)
+        _uiState.value = _uiState.value.copy(
+            showPeerProfileSheet = true,
+            isLoadingPeerProfile = true,
+            peerPosts = existingPosts
+        )
         viewModelScope.launch {
-            val res = telegramRepository.loadPeerProfile(targetId)
-            _uiState.value = _uiState.value.copy(
-                isLoadingPeerProfile = false,
-                peerProfile = res.getOrNull(),
-                feedbackBanner = res.exceptionOrNull()?.message
-            )
+            launch {
+                val res = telegramRepository.loadPeerProfile(targetId)
+                _uiState.value = _uiState.value.copy(
+                    isLoadingPeerProfile = false,
+                    peerProfile = res.getOrNull(),
+                    feedbackBanner = res.exceptionOrNull()?.message
+                )
+            }
+            launch {
+                telegramRepository.loadPeerProfilePosts(targetId).onSuccess { loadedPosts ->
+                    if (_uiState.value.peerProfile?.userId == targetId || userId == null) {
+                        _uiState.value = _uiState.value.copy(peerPosts = loadedPosts)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openPeerMainMiniApp() {
+        val current = _uiState.value
+        val profile = current.peerProfile
+        val botUserId = profile?.userId ?: current.botInfo?.botUserId ?: current.chatMeta?.privateUserId ?: 0L
+        if (botUserId <= 0L) return
+        val chatId = profile?.botChatId ?: current.chatId.toLongOrNull() ?: 0L
+        val title = profile?.displayName ?: current.title.ifBlank { "Mini App" }
+        viewModelScope.launch {
+            telegramRepository.openMainMiniApp(
+                botUserId = botUserId,
+                chatId = chatId,
+                title = title
+            ).onSuccess { launch ->
+                _uiState.value = _uiState.value.copy(
+                    showPeerProfileSheet = false,
+                    activeWebApp = launch
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    feedbackBanner = err.message ?: "Unable to launch Mini App."
+                )
+            }
+        }
+    }
+
+    fun addPeerBotToGroup(targetChatId: Long) {
+        val current = _uiState.value
+        val botUserId = current.peerProfile?.userId ?: current.botInfo?.botUserId ?: current.chatMeta?.privateUserId ?: return
+        val botName = current.peerProfile?.displayName ?: current.title
+        val targetTitle = current.shareableGroupChats.firstOrNull { it.id.toLongOrNull() == targetChatId }?.title ?: "chat"
+        viewModelScope.launch {
+            telegramRepository.addBotToChat(botUserId, targetChatId).onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    feedbackBanner = "Added $botName to $targetTitle."
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    feedbackBanner = err.message ?: "Unable to add bot to group or channel."
+                )
+            }
+        }
+    }
+
+    fun restartBotFromProfile() {
+        val current = _uiState.value
+        val profile = current.peerProfile ?: return
+        val chatId = profile.botChatId ?: current.chatId.toLongOrNull() ?: return
+        viewModelScope.launch {
+            if (profile.isBlocked) {
+                telegramRepository.setUserBlocked(profile.userId, false)
+            }
+            telegramRepository.startBot(chatId, profile.userId, "").onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    showPeerProfileSheet = false,
+                    feedbackBanner = "Restarted ${profile.displayName}."
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    feedbackBanner = err.message ?: "Unable to restart bot."
+                )
+            }
         }
     }
 
@@ -812,14 +1079,24 @@ class ChatDetailViewModel @Inject constructor(
         val current = _uiState.value
         val chatId = current.chatId.toLongOrNull() ?: return
         val info = current.botInfo ?: return
-        val url = info.menuButtonUrl ?: return
+        val url = info.menuButtonUrl
+        val title = info.menuButtonText ?: current.title
         viewModelScope.launch {
-            telegramRepository.openBotWebApp(
-                chatId = chatId,
-                botUserId = info.botUserId,
-                url = url,
-                title = info.menuButtonText ?: current.title
-            ).onSuccess {
+            val result = if (!url.isNullOrBlank()) {
+                telegramRepository.openBotWebApp(
+                    chatId = chatId,
+                    botUserId = info.botUserId,
+                    url = url,
+                    title = title
+                )
+            } else {
+                telegramRepository.openMainMiniApp(
+                    botUserId = info.botUserId,
+                    chatId = chatId,
+                    title = title
+                )
+            }
+            result.onSuccess {
                 _uiState.value = _uiState.value.copy(activeWebApp = it)
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(feedbackBanner = err.message ?: "Unable to open Mini App.")
@@ -834,6 +1111,33 @@ class ChatDetailViewModel @Inject constructor(
             viewModelScope.launch {
                 telegramRepository.closeBotWebApp(active.launchId)
             }
+        }
+    }
+
+    fun sendWebAppData(data: String) {
+        val current = _uiState.value
+        val clean = data.trim()
+        val active = current.activeWebApp
+        if (clean.isEmpty()) {
+            closeWebApp()
+            return
+        }
+        val chatId = current.chatId.toLongOrNull()
+        if (chatId != null) {
+            viewModelScope.launch {
+                telegramRepository.sendTextMessage(chatId, clean).onSuccess {
+                    _uiState.value = _uiState.value.copy(
+                        feedbackBanner = "Mini App data sent to ${active?.title ?: current.title}."
+                    )
+                }.onFailure { err ->
+                    _uiState.value = _uiState.value.copy(
+                        feedbackBanner = err.message ?: "Unable to send Mini App data."
+                    )
+                }
+                closeWebApp()
+            }
+        } else {
+            closeWebApp()
         }
     }
 
@@ -983,6 +1287,7 @@ class ChatDetailViewModel @Inject constructor(
         super.onCleared()
         liveCollectionJob?.cancel()
         recordingTickerJob?.cancel()
+        draftDebounceJob?.cancel()
         voiceAudioHelper.cancelRecording()
         voiceAudioHelper.stopPlayback()
     }
@@ -999,6 +1304,11 @@ class ChatDetailViewModel @Inject constructor(
         val ghostReadEnabled: Boolean,
         val ghostEvents: List<GhostCapturedEvent>,
         val contactIds: Set<Long>,
-        val blockedIds: Set<Long>
+        val blockedIds: Set<Long>,
+        val peerPostsMap: Map<Long, TdLibProfilePostsUi>,
+        val shareableGroupChats: List<ChatSummary>,
+        val stickerSets: List<TdLibStickerSetUi>,
+        val savedAnimations: List<TdLibAnimationUi>,
+        val isLoadingStickersGifs: Boolean
     )
 }

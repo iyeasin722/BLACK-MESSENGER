@@ -20,3 +20,4 @@ debug.keystore
 *.keystore
 *.p12
 dist/
+*-debug.log
