@@ -616,8 +616,8 @@ fun BlackProfileContent(
                         )
                         ProfileMenuRow(
                             icon = Icons.Filled.Call,
-                            title = "Telegram Calls Status",
-                            subtitle = "Calling capability audit (pending libtgcalls)",
+                            title = "Telegram Calls & Dialer",
+                            subtitle = "In-app Telegram voice & video calls (NTgCalls)",
                             badgeColor = Color(0xFFFFA726),
                             onClick = onOpenCalls,
                             testTag = "profile_module_calls"

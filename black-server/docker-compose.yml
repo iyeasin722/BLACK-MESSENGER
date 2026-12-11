@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: black-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-black_messenger}
+      POSTGRES_USER: ${POSTGRES_USER:-black_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-black_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - black_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-black_user} -d ${POSTGRES_DB:-black_messenger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: black-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - black_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  black-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: black-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      DATABASE_URL: ${DATABASE_URL:-postgresql://black_user:black_dev_password@postgres:5432/black_messenger}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      MEDIA_LOCAL_DIR: /app/uploads
+    ports:
+      - "8080:8080"
+    volumes:
+      - black_uploads:/app/uploads
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: black-nginx
+    restart: unless-stopped
+    depends_on:
+      - black-server
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/certs:/etc/nginx/certs:ro
+
+volumes:
+  black_pg_data:
+  black_redis_data:
+  black_uploads:

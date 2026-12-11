@@ -763,7 +763,7 @@ fun HomeContent(
                 )
                 TelegramSheetOptionRow(
                     icon = Icons.Filled.Call,
-                    title = "Calls Status",
+                    title = "Calls & Dialer",
                     tint = ext.subtleText,
                     testTag = "home_sheet_calls_btn",
                     onClick = {

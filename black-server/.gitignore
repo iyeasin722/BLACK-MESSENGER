@@ -1,0 +1,14 @@
+# Environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Dependencies and build artifacts
+node_modules/
+dist/
+coverage/
+
+# Local media uploads and logs
+uploads/
+*.log
+npm-debug.log*
