@@ -11,6 +11,9 @@ class BlackMessengerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            org.webrtc.ContextUtils.initialize(applicationContext)
+        }
         createNotificationChannels()
     }
 

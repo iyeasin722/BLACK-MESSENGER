@@ -24,6 +24,9 @@
 -keep class org.drinkless.tdlib.** { *; }
 -keep class dev.g000sha256.tdl.** { *; }
 
-# Keep native WebRTC JNI bindings intact
+# Keep native WebRTC & NTgCalls C++ JNI bindings intact
 -keep class org.webrtc.** { *; }
+-keep class io.github.pytgcalls.** { *; }
+-keep class org.jni_zero.** { *; }
+-keep class J.N { *; }
 

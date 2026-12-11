@@ -1283,6 +1283,26 @@ class ChatDetailViewModel @Inject constructor(
         }
     }
 
+    fun startVoiceOrVideoCall(isVideo: Boolean, userIdOverride: Long? = null) {
+        val current = _uiState.value
+        val targetUserId = userIdOverride ?: current.peerProfile?.userId ?: current.chatMeta?.privateUserId
+        if (targetUserId == null || targetUserId <= 0L) {
+            _uiState.value = current.copy(feedbackBanner = "Calling is only available in private Telegram chats.")
+            return
+        }
+        viewModelScope.launch {
+            telegramRepository.startTelegramCall(userId = targetUserId, isVideo = isVideo)
+                .onSuccess {
+                    _uiState.value = _uiState.value.copy(showPeerProfileSheet = false, feedbackBanner = null)
+                }
+                .onFailure { err ->
+                    _uiState.value = _uiState.value.copy(
+                        feedbackBanner = err.message ?: "Unable to start Telegram call."
+                    )
+                }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         liveCollectionJob?.cancel()

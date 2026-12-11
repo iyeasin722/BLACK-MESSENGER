@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
@@ -167,6 +169,40 @@ fun ChatDetailScreen(
             viewModel.startVoiceRecording()
         } else {
             micDeniedBanner = "Microphone permission is required to record Telegram voice messages."
+        }
+    }
+
+    var pendingCallRequest by remember { mutableStateOf<Pair<Long?, Boolean>?>(null) }
+
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val req = pendingCallRequest
+        pendingCallRequest = null
+        if (!audioOk) {
+            micDeniedBanner = "Microphone permission is required for Telegram voice & video calls."
+        } else if (req != null) {
+            micDeniedBanner = null
+            viewModel.startVoiceOrVideoCall(isVideo = req.second, userIdOverride = req.first)
+        }
+    }
+
+    fun launchTelegramCall(userIdOverride: Long?, isVideo: Boolean) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isEmpty()) {
+            viewModel.startVoiceOrVideoCall(isVideo = isVideo, userIdOverride = userIdOverride)
+        } else {
+            pendingCallRequest = userIdOverride to isVideo
+            callPermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -270,7 +306,9 @@ fun ChatDetailScreen(
         onSetAutoDeleteTimer = viewModel::setAutoDeleteTimer,
         onLoadStickersAndGifs = viewModel::loadStickersAndGifs,
         onSendSticker = viewModel::sendSticker,
-        onSendSavedAnimation = viewModel::sendSavedAnimation
+        onSendSavedAnimation = viewModel::sendSavedAnimation,
+        onStartVoiceCall = { uid -> launchTelegramCall(uid, isVideo = false) },
+        onStartVideoCall = { uid -> launchTelegramCall(uid, isVideo = true) }
     )
 }
 
@@ -343,7 +381,9 @@ fun ChatDetailContent(
     onSetAutoDeleteTimer: (Int) -> Unit = {},
     onLoadStickersAndGifs: () -> Unit = {},
     onSendSticker: (TdLibStickerItem) -> Unit = {},
-    onSendSavedAnimation: (TdLibAnimationUi) -> Unit = {}
+    onSendSavedAnimation: (TdLibAnimationUi) -> Unit = {},
+    onStartVoiceCall: (Long?) -> Unit = {},
+    onStartVideoCall: (Long?) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -362,7 +402,6 @@ fun ChatDetailContent(
     var showAutoDeleteDialog by remember { mutableStateOf(false) }
     var showStickersGifsSheet by remember { mutableStateOf(false) }
     var sendOptionsExpanded by remember { mutableStateOf(false) }
-    var showVoipNoticeDialog by remember { mutableStateOf(false) }
     val isBotChat = chatMeta?.isBot == true || chatMeta?.chatType == ChatType.BOT || state.botInfo != null
 
     BackHandler(enabled = state.isInChatSearchActive) {
@@ -504,6 +543,16 @@ fun ChatDetailContent(
                                     )
                                 }
                             }
+                            if (chatMeta?.privateUserId != null && !isBotChat) {
+                                IconButton(
+                                    onClick = { onStartVoiceCall(chatMeta.privateUserId) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("chat_header_voice_call_btn")
+                                ) {
+                                    Icon(Icons.Filled.Call, contentDescription = "Telegram voice call", tint = accent)
+                                }
+                            }
                             IconButton(
                                 onClick = { onToggleSearch(true) },
                                 modifier = Modifier
@@ -582,32 +631,24 @@ fun ChatDetailContent(
                                             }
                                         )
                                     }
-                                    if (chatMeta?.privateUserId != null && !isBotChat &&
-                                        (!state.peerPhoneNumber.isNullOrBlank() || !state.peerUsername.isNullOrBlank())
-                                    ) {
+                                    if (chatMeta?.privateUserId != null && !isBotChat) {
                                         DropdownMenuItem(
-                                            text = { Text("Call Contact") },
+                                            text = { Text("Telegram Voice Call") },
                                             leadingIcon = { Icon(Icons.Outlined.Call, contentDescription = null, tint = accent) },
                                             onClick = {
                                                 menuExpanded = false
-                                                val digits = state.peerPhoneNumber?.filter { it.isDigit() }.orEmpty()
-                                                if (digits.isNotEmpty()) {
-                                                    runCatching {
-                                                        context.startActivity(
-                                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
-                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                        )
-                                                    }.onFailure {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "No phone dialer app available.",
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
-                                                    }
-                                                } else {
-                                                    showVoipNoticeDialog = true
-                                                }
-                                            }
+                                                onStartVoiceCall(chatMeta.privateUserId)
+                                            },
+                                            modifier = Modifier.testTag("chat_menu_voice_call_btn")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Telegram Video Call") },
+                                            leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = ext.telegramAccent) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onStartVideoCall(chatMeta.privateUserId)
+                                            },
+                                            modifier = Modifier.testTag("chat_menu_video_call_btn")
                                         )
                                     }
                                     if (chatMeta?.chatType == ChatType.GROUP || chatMeta?.chatType == ChatType.CHANNEL) {
@@ -1465,7 +1506,13 @@ fun ChatDetailContent(
             onLinkClick = onLinkClick,
             onOpenMiniApp = onOpenPeerMiniApp,
             onRestartBot = onRestartPeerBot,
-            onAddBotToGroup = onAddBotToGroup
+            onAddBotToGroup = onAddBotToGroup,
+            onVoiceCallClick = if (state.peerProfile?.isBot != true && (state.peerProfile?.userId ?: chatMeta?.privateUserId) != null) {
+                { onStartVoiceCall(state.peerProfile?.userId ?: chatMeta?.privateUserId) }
+            } else null,
+            onVideoCallClick = if (state.peerProfile?.isBot != true && (state.peerProfile?.userId ?: chatMeta?.privateUserId) != null) {
+                { onStartVideoCall(state.peerProfile?.userId ?: chatMeta?.privateUserId) }
+            } else null
         )
     }
 
@@ -1598,48 +1645,6 @@ fun ChatDetailContent(
                 onLinkClick(tgUrl)
             },
             onSendWebAppData = onSendWebAppData
-        )
-    }
-
-    if (showVoipNoticeDialog) {
-        val digits = state.peerPhoneNumber?.filter { it.isDigit() }.orEmpty()
-        val cleanUser = state.peerUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
-        val deepLink = when {
-            cleanUser != null -> "tg://resolve?domain=$cleanUser"
-            digits.isNotEmpty() -> "tg://resolve?phone=$digits"
-            else -> null
-        }
-        TelegramVoipNoticeDialog(
-            peerName = state.title,
-            phoneDigits = digits,
-            telegramDeepLink = deepLink,
-            onPhoneDial = if (digits.isNotEmpty()) {
-                {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "No phone dialer app available.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } else null,
-            onSendVoiceNote = {
-                Toast.makeText(context, "Hold or tap the mic button in the composer to send a Voice Note.", Toast.LENGTH_SHORT).show()
-            },
-            onOpenOfficialTelegram = deepLink?.let { url ->
-                {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "Official Telegram app is not installed.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { showVoipNoticeDialog = false }
         )
     }
 

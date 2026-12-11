@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
@@ -125,7 +126,9 @@ fun PeerProfileBottomSheet(
     onLinkClick: (String) -> Unit = {},
     onOpenMiniApp: (() -> Unit)? = null,
     onRestartBot: (() -> Unit)? = null,
-    onAddBotToGroup: ((targetChatId: Long) -> Unit)? = null
+    onAddBotToGroup: ((targetChatId: Long) -> Unit)? = null,
+    onVoiceCallClick: (() -> Unit)? = null,
+    onVideoCallClick: (() -> Unit)? = null
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -140,7 +143,6 @@ fun PeerProfileBottomSheet(
     var selectedPeerPostsTab by remember { mutableIntStateOf(0) }
     var selectedBotTab by remember { mutableIntStateOf(0) }
     var showAddToGroupDialog by remember { mutableStateOf(false) }
-    var showVoipNoticeDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -570,8 +572,7 @@ fun PeerProfileBottomSheet(
                     }
 
                     val phoneDigits = profile?.phoneNumber?.filter { it.isDigit() }.orEmpty()
-                    val cleanUsername = profile?.username?.trim()?.removePrefix("@").orEmpty()
-                    if (phoneDigits.isNotEmpty() || cleanUsername.isNotEmpty()) {
+                    if (onVoiceCallClick != null || phoneDigits.isNotEmpty()) {
                         PeerActionTile(
                             icon = Icons.Outlined.Call,
                             label = "Call",
@@ -580,7 +581,9 @@ fun PeerProfileBottomSheet(
                                 .weight(1f)
                                 .testTag("peer_profile_call_btn"),
                             onClick = {
-                                if (phoneDigits.isNotEmpty()) {
+                                if (onVoiceCallClick != null) {
+                                    onVoiceCallClick()
+                                } else if (phoneDigits.isNotEmpty()) {
                                     runCatching {
                                         context.startActivity(
                                             Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$phoneDigits"))
@@ -589,10 +592,19 @@ fun PeerProfileBottomSheet(
                                     }.onFailure {
                                         Toast.makeText(context, "No calling app found.", Toast.LENGTH_SHORT).show()
                                     }
-                                } else {
-                                    showVoipNoticeDialog = true
                                 }
                             }
+                        )
+                    }
+                    if (onVideoCallClick != null) {
+                        PeerActionTile(
+                            icon = Icons.Filled.Videocam,
+                            label = "Video",
+                            tint = ext.telegramAccent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("peer_profile_video_call_btn"),
+                            onClick = onVideoCallClick
                         )
                     }
 
@@ -991,49 +1003,6 @@ fun PeerProfileBottomSheet(
                     Text("Close", color = ext.cyanAccent)
                 }
             }
-        )
-    }
-
-    if (showVoipNoticeDialog && profile != null) {
-        val phoneDigits = profile.phoneNumber.filter { it.isDigit() }
-        val cleanUsername = profile.username?.trim()?.removePrefix("@").orEmpty()
-        val deepLink = cleanUsername.takeIf { it.isNotEmpty() }?.let { "tg://resolve?domain=$it" }
-            ?: phoneDigits.takeIf { it.isNotEmpty() }?.let { "tg://resolve?phone=$it" }
-        TelegramVoipNoticeDialog(
-            peerName = profile.displayName.ifBlank { fallbackName },
-            phoneDigits = phoneDigits,
-            telegramDeepLink = deepLink,
-            onPhoneDial = if (phoneDigits.isNotEmpty()) {
-                {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$phoneDigits"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "No phone dialer app found.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } else null,
-            onSendVoiceNote = onMessageClick?.let { openMsg ->
-                {
-                    onDismiss()
-                    openMsg()
-                }
-            },
-            onOpenOfficialTelegram = deepLink?.let { tgUri ->
-                {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(tgUri))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "Official Telegram app is not installed.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { showVoipNoticeDialog = false }
         )
     }
 }

@@ -12,6 +12,9 @@ import dev.g000sha256.tdl.dto.BasicGroup
 import dev.g000sha256.tdl.dto.BasicGroupFullInfo
 import dev.g000sha256.tdl.dto.Birthdate
 import dev.g000sha256.tdl.dto.BlockListMain
+import dev.g000sha256.tdl.dto.CallId
+import dev.g000sha256.tdl.dto.CallProblem
+import dev.g000sha256.tdl.dto.CallProtocol
 import dev.g000sha256.tdl.dto.CallbackQueryAnswer
 import dev.g000sha256.tdl.dto.CallbackQueryPayload
 import dev.g000sha256.tdl.dto.Chat
@@ -37,6 +40,7 @@ import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.FoundChatMessages
 import dev.g000sha256.tdl.dto.ImportedContact
 import dev.g000sha256.tdl.dto.ImportedContacts
+import dev.g000sha256.tdl.dto.InputCall
 import dev.g000sha256.tdl.dto.InputChatPhotoStatic
 import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputMessageContent
@@ -65,6 +69,7 @@ import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
 import dev.g000sha256.tdl.dto.ThemeParameters
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
+import dev.g000sha256.tdl.dto.UpdateCall
 import dev.g000sha256.tdl.dto.UpdateChatAction
 import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
 import dev.g000sha256.tdl.dto.UpdateChatFolders
@@ -86,6 +91,7 @@ import dev.g000sha256.tdl.dto.UpdateMessageInteractionInfo
 import dev.g000sha256.tdl.dto.UpdateMessageIsPinned
 import dev.g000sha256.tdl.dto.UpdateMessageSendFailed
 import dev.g000sha256.tdl.dto.UpdateMessageSendSucceeded
+import dev.g000sha256.tdl.dto.UpdateNewCallSignalingData
 import dev.g000sha256.tdl.dto.UpdateNewChat
 import dev.g000sha256.tdl.dto.UpdateNewMessage
 import dev.g000sha256.tdl.dto.UpdatePoll
@@ -217,6 +223,8 @@ interface TdLibSessionDriver {
     val chatDraftMessageUpdates: Flow<UpdateChatDraftMessage>
     val chatMessageAutoDeleteTimeUpdates: Flow<UpdateChatMessageAutoDeleteTime>
     val chatFoldersUpdates: Flow<UpdateChatFolders>
+    val callUpdates: Flow<UpdateCall>
+    val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData>
 
     suspend fun getAuthorizationState(): TdlResult<AuthorizationState>
     suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok>
@@ -374,6 +382,24 @@ interface TdLibSessionDriver {
     suspend fun getInstalledStickerSets(): TdlResult<StickerSets>
     suspend fun getStickerSet(setId: Long): TdlResult<StickerSet>
     suspend fun getSavedAnimations(): TdlResult<Animations>
+
+    suspend fun createCall(userId: Long, protocol: CallProtocol, isVideo: Boolean): TdlResult<CallId>
+    suspend fun acceptCall(callId: Int, protocol: CallProtocol): TdlResult<Ok>
+    suspend fun discardCall(
+        callId: Int,
+        isDisconnected: Boolean,
+        inviteLink: String = "",
+        duration: Int = 0,
+        isVideo: Boolean = false,
+        connectionId: Long = 0L
+    ): TdlResult<Ok>
+    suspend fun sendCallSignalingData(callId: Int, data: ByteArray): TdlResult<Ok>
+    suspend fun sendCallRating(
+        call: InputCall,
+        rating: Int,
+        comment: String = "",
+        problems: Array<CallProblem> = emptyArray()
+    ): TdlResult<Ok>
 }
 
 interface TdLibSessionDriverFactory {
@@ -466,6 +492,12 @@ class TdlCoroutinesSessionDriver(
 
     override val chatFoldersUpdates: Flow<UpdateChatFolders>
         get() = client.chatFoldersUpdates
+
+    override val callUpdates: Flow<UpdateCall>
+        get() = client.callUpdates
+
+    override val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData>
+        get() = client.newCallSignalingDataUpdates
 
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         client.getAuthorizationState()
@@ -1066,6 +1098,38 @@ class TdlCoroutinesSessionDriver(
 
     override suspend fun getSavedAnimations(): TdlResult<Animations> =
         client.getSavedAnimations()
+
+    override suspend fun createCall(userId: Long, protocol: CallProtocol, isVideo: Boolean): TdlResult<CallId> =
+        client.createCall(userId = userId, protocol = protocol, isVideo = isVideo)
+
+    override suspend fun acceptCall(callId: Int, protocol: CallProtocol): TdlResult<Ok> =
+        client.acceptCall(callId = callId, protocol = protocol)
+
+    override suspend fun discardCall(
+        callId: Int,
+        isDisconnected: Boolean,
+        inviteLink: String,
+        duration: Int,
+        isVideo: Boolean,
+        connectionId: Long
+    ): TdlResult<Ok> = client.discardCall(
+        callId = callId,
+        isDisconnected = isDisconnected,
+        inviteLink = inviteLink,
+        duration = duration,
+        isVideo = isVideo,
+        connectionId = connectionId
+    )
+
+    override suspend fun sendCallSignalingData(callId: Int, data: ByteArray): TdlResult<Ok> =
+        client.sendCallSignalingData(callId = callId, data = data)
+
+    override suspend fun sendCallRating(
+        call: InputCall,
+        rating: Int,
+        comment: String,
+        problems: Array<CallProblem>
+    ): TdlResult<Ok> = client.sendCallRating(call, rating, comment, problems)
 }
 
 internal fun buildChatMemberStatusForAction(action: TdLibAdminAction): ChatMemberStatus = when (action) {

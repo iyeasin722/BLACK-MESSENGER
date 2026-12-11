@@ -40,11 +40,12 @@ class Stage2ModelsUnitTest {
     }
 
     @Test
-    fun `call capability status honestly reports missing native libtgcalls`() {
+    fun `call capability status reports active native NTgCalls engine`() {
         val status = TdLibCallCapabilityStatus()
-        assertFalse(status.isSupported)
-        assertFalse(status.hasNativeVoipEngine)
+        assertTrue(status.isSupported)
+        assertTrue(status.hasNativeVoipEngine)
         assertTrue(status.hasSignalingDtos)
-        assertTrue(status.technicalBlocker.contains("libtgcalls"))
+        assertTrue(status.artifactCoordinates.contains("ntgcalls"))
+        assertTrue(status.technicalBlocker.contains("NTgCalls"))
     }
 }

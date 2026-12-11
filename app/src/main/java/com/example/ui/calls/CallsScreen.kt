@@ -1,9 +1,13 @@
 package com.example.ui.calls
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,12 +28,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -72,8 +77,12 @@ import com.example.core.designsystem.SectionHeader
 import com.example.core.designsystem.SignalPulseDot
 import com.example.core.model.ChatSummary
 import com.example.tdlib.TdLibContact
-import com.example.ui.chatdetail.TelegramVoipNoticeDialog
 import com.example.ui.theme.LocalBlackExtendedColors
+
+private sealed interface PendingCallRequest {
+    data class ByUserId(val userId: Long, val isVideo: Boolean) : PendingCallRequest
+    data class ByPhone(val rawPhone: String, val isVideo: Boolean) : PendingCallRequest
+}
 
 @Composable
 fun CallsScreen(
@@ -85,6 +94,55 @@ fun CallsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var pendingRequest by remember { mutableStateOf<PendingCallRequest?>(null) }
+
+    fun executePendingRequest(req: PendingCallRequest) {
+        when (req) {
+            is PendingCallRequest.ByUserId -> viewModel.startTelegramCall(
+                userId = req.userId,
+                isVideo = req.isVideo,
+                onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() }
+            )
+            is PendingCallRequest.ByPhone -> viewModel.startTelegramCallByPhone(
+                rawPhone = req.rawPhone,
+                isVideo = req.isVideo,
+                onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() }
+            )
+        }
+    }
+
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val req = pendingRequest
+        pendingRequest = null
+        if (!audioGranted) {
+            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        if (req != null) {
+            executePendingRequest(req)
+        }
+    }
+
+    fun requestCallWithPermissions(req: PendingCallRequest, isVideo: Boolean) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isEmpty()) {
+            executePendingRequest(req)
+        } else {
+            pendingRequest = req
+            callPermissionsLauncher.launch(needed.toTypedArray())
+        }
+    }
 
     CallsScreenContent(
         state = state,
@@ -99,6 +157,12 @@ fun CallsScreen(
                 onChatReady = onOpenChat,
                 onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
             )
+        },
+        onStartTelegramCall = { userId, isVideo ->
+            requestCallWithPermissions(PendingCallRequest.ByUserId(userId, isVideo), isVideo)
+        },
+        onStartTelegramCallByPhone = { rawPhone, isVideo ->
+            requestCallWithPermissions(PendingCallRequest.ByPhone(rawPhone, isVideo), isVideo)
         }
     )
 }
@@ -111,12 +175,13 @@ fun CallsScreenContent(
     onOpenArchitecture: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onOpenVoiceChat: (ChatSummary) -> Unit = {},
-    onOpenContactVoiceChat: (Long) -> Unit = {}
+    onOpenContactVoiceChat: (Long) -> Unit = {},
+    onStartTelegramCall: (userId: Long, isVideo: Boolean) -> Unit = { _, _ -> },
+    onStartTelegramCallByPhone: (rawPhone: String, isVideo: Boolean) -> Unit = { _, _ -> }
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
     var dialNumberInput by remember { mutableStateOf("") }
-    var pendingVoipNotice by remember { mutableStateOf<PendingVoipCallInfo?>(null) }
 
     Scaffold(
         containerColor = ext.voidBackground,
@@ -164,17 +229,17 @@ fun CallsScreenContent(
                             ) {
                                 Column {
                                     Text(
-                                        text = "Quick Phone Dialer",
+                                        text = "Quick Call & Dialer",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Dial any number via device Phone app or Telegram link",
+                                        text = "Place in-app Telegram VoIP voice/video calls or GSM Phone dial",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.subtleText
                                     )
                                 }
-                                HonestStatusChip(label = "READY", accentColor = ext.success)
+                                HonestStatusChip(label = "VOIP ACTIVE", accentColor = ext.success)
                             }
 
                             OutlinedTextField(
@@ -195,11 +260,11 @@ fun CallsScreenContent(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { launchPhoneDialer(context, dialNumberInput) },
-                                    enabled = dialNumberInput.any { it.isDigit() },
+                                    onClick = { onStartTelegramCallByPhone(dialNumberInput, false) },
+                                    enabled = dialNumberInput.any { it.isDigit() } && state.isTelegramReady,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ext.cyanAccent,
@@ -208,37 +273,39 @@ fun CallsScreenContent(
                                     modifier = Modifier
                                         .weight(1f)
                                         .minimumInteractiveComponentSize()
-                                        .testTag("calls_dial_btn")
+                                        .testTag("calls_tg_voice_dial_btn")
                                 ) {
-                                    Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Phone Dial", fontWeight = FontWeight.Bold)
+                                    Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("TG Voice", fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        val digits = dialNumberInput.filter { it.isDigit() }
-                                        if (digits.isEmpty()) {
-                                            Toast.makeText(context, "Enter a phone number first.", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            pendingVoipNotice = PendingVoipCallInfo(
-                                                peerName = if (dialNumberInput.startsWith("+")) dialNumberInput else "+$digits",
-                                                phoneDigits = digits,
-                                                username = null,
-                                                userId = null
-                                            )
-                                        }
-                                    },
-                                    enabled = dialNumberInput.any { it.isDigit() },
+                                    onClick = { onStartTelegramCallByPhone(dialNumberInput, true) },
+                                    enabled = dialNumberInput.any { it.isDigit() } && state.isTelegramReady,
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, ext.telegramAccent),
                                     modifier = Modifier
                                         .weight(1f)
                                         .minimumInteractiveComponentSize()
-                                        .testTag("calls_tg_dial_btn")
+                                        .testTag("calls_tg_video_dial_btn")
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = ext.telegramAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Telegram VoIP", color = ext.telegramAccent)
+                                    Icon(Icons.Filled.Videocam, contentDescription = null, tint = ext.telegramAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("TG Video", color = ext.telegramAccent, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { launchPhoneDialer(context, dialNumberInput) },
+                                    enabled = dialNumberInput.any { it.isDigit() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, ext.success),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("calls_dial_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Call, contentDescription = null, tint = ext.success, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("GSM", color = ext.success, maxLines = 1)
                                 }
                             }
                         }
@@ -263,21 +330,15 @@ fun CallsScreenContent(
                     item {
                         SectionHeader(
                             title = "Telegram Contacts",
-                            subtitle = "${state.callableContacts.size} contacts"
+                            subtitle = "${state.callableContacts.size} contacts · Tap call or video icon"
                         )
                     }
                     items(state.callableContacts, key = { "contact_${it.userId}" }) { contact ->
                         CallableContactRow(
                             contact = contact,
+                            onTelegramVoiceCall = { onStartTelegramCall(contact.userId, false) },
+                            onTelegramVideoCall = { onStartTelegramCall(contact.userId, true) },
                             onPhoneCall = { launchPhoneDialer(context, contact.phoneNumber) },
-                            onTelegramCall = {
-                                pendingVoipNotice = PendingVoipCallInfo(
-                                    peerName = contact.displayName,
-                                    phoneDigits = contact.phoneNumber.filter { it.isDigit() },
-                                    username = contact.username,
-                                    userId = contact.userId
-                                )
-                            },
                             onVoiceNoteChat = { onOpenContactVoiceChat(contact.userId) }
                         )
                     }
@@ -316,7 +377,7 @@ fun CallsScreenContent(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Open chat for Telegram voice notes",
+                                        text = "Open chat for voice notes or in-app call",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.subtleText,
                                         maxLines = 1,
@@ -336,13 +397,14 @@ fun CallsScreenContent(
 
                 item {
                     IntegrationBanner(
-                        title = "In-App TDLib MTProto VoIP Boundary",
+                        title = "In-App Native Telegram VoIP Engine",
                         body = stringResource(R.string.calls_future_notice),
-                        tone = BannerTone.WARNING
+                        tone = if (state.telegramCapability.isSupported) BannerTone.INFO else BannerTone.WARNING
                     )
                 }
 
                 item {
+                    val capAccent = if (state.telegramCapability.isSupported) ext.success else ext.warning
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -368,13 +430,13 @@ fun CallsScreenContent(
                                         modifier = Modifier
                                             .size(44.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(ext.warning.copy(alpha = 0.14f)),
+                                            .background(capAccent.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Call,
                                             contentDescription = "Telegram Calling Status",
-                                            tint = ext.warning
+                                            tint = capAccent
                                         )
                                     }
                                     Column {
@@ -398,7 +460,7 @@ fun CallsScreenContent(
 
                             HonestStatusChip(
                                 label = state.telegramCapability.statusLabel.uppercase(),
-                                accentColor = ext.warning
+                                accentColor = capAccent
                             )
 
                             Text(
@@ -447,42 +509,14 @@ fun CallsScreenContent(
             }
         }
     }
-
-    pendingVoipNotice?.let { target ->
-        val cleanUser = target.username?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
-        val deepLink = when {
-            cleanUser != null -> "tg://resolve?domain=$cleanUser"
-            target.phoneDigits.isNotEmpty() -> "tg://resolve?phone=${target.phoneDigits}"
-            else -> null
-        }
-        TelegramVoipNoticeDialog(
-            peerName = target.peerName,
-            phoneDigits = target.phoneDigits,
-            telegramDeepLink = deepLink,
-            onPhoneDial = if (target.phoneDigits.isNotEmpty()) {
-                { launchPhoneDialer(context, target.phoneDigits) }
-            } else null,
-            onSendVoiceNote = target.userId?.let { uid ->
-                { onOpenContactVoiceChat(uid) }
-            },
-            onOpenOfficialTelegram = { launchTelegramPeerCall(context, target.phoneDigits, target.username) },
-            onDismiss = { pendingVoipNotice = null }
-        )
-    }
 }
-
-private data class PendingVoipCallInfo(
-    val peerName: String,
-    val phoneDigits: String,
-    val username: String?,
-    val userId: Long?
-)
 
 @Composable
 private fun CallableContactRow(
     contact: TdLibContact,
+    onTelegramVoiceCall: () -> Unit,
+    onTelegramVideoCall: () -> Unit,
     onPhoneCall: () -> Unit,
-    onTelegramCall: () -> Unit,
     onVoiceNoteChat: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
@@ -500,7 +534,7 @@ private fun CallableContactRow(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 BlackMonogramTile(
                     name = contact.displayName,
@@ -529,6 +563,32 @@ private fun CallableContactRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (!contact.isBot) {
+                    IconButton(
+                        onClick = onTelegramVoiceCall,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("callable_voice_${contact.userId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = "Telegram voice call",
+                            tint = ext.cyanAccent
+                        )
+                    }
+                    IconButton(
+                        onClick = onTelegramVideoCall,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("callable_video_${contact.userId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Videocam,
+                            contentDescription = "Telegram video call",
+                            tint = ext.telegramAccent
+                        )
+                    }
+                }
                 if (contact.phoneNumber.isNotBlank()) {
                     IconButton(
                         onClick = onPhoneCall,
@@ -541,18 +601,6 @@ private fun CallableContactRow(
                         )
                     }
                 }
-                if (contact.phoneNumber.isNotBlank() || contact.username != null) {
-                    IconButton(
-                        onClick = onTelegramCall,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = "Open Telegram call",
-                            tint = ext.cyanAccent
-                        )
-                    }
-                }
                 IconButton(
                     onClick = onVoiceNoteChat,
                     modifier = Modifier.minimumInteractiveComponentSize()
@@ -560,7 +608,7 @@ private fun CallableContactRow(
                     Icon(
                         imageVector = Icons.Filled.Mic,
                         contentDescription = "Send voice note in chat",
-                        tint = ext.telegramAccent
+                        tint = ext.subtleText
                     )
                 }
             }
@@ -586,40 +634,3 @@ private fun launchPhoneDialer(context: Context, rawPhone: String) {
         Toast.makeText(context, "No phone dialer app available.", Toast.LENGTH_SHORT).show()
     }
 }
-
-private fun launchTelegramPeerCall(context: Context, rawPhone: String?, rawUsername: String?) {
-    val cleanUser = rawUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
-    val digits = rawPhone?.filter { it.isDigit() }.orEmpty()
-    val deepLink = when {
-        cleanUser != null -> "tg://resolve?domain=$cleanUser"
-        digits.isNotEmpty() -> "tg://resolve?phone=$digits"
-        else -> null
-    }
-    if (deepLink == null) {
-        Toast.makeText(context, "No username or phone number available for Telegram call.", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val opened = runCatching {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        true
-    }.getOrDefault(false)
-    if (!opened) {
-        if (digits.isNotEmpty()) {
-            Toast.makeText(
-                context,
-                "Telegram app is not installed; opening phone dialer instead.",
-                Toast.LENGTH_SHORT
-            ).show()
-            launchPhoneDialer(context, digits)
-        } else {
-            Toast.makeText(
-                context,
-                "Install the official Telegram app to place VoIP calls or use Voice Notes in chat.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-}
-

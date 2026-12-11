@@ -45,6 +45,7 @@ hiltNavigationCompose = "1.3.0"
 kotlinxSerializationJson = "1.8.0"
 workRuntimeKtx = "2.11.2"
 tdlCoroutines = "18.0.0"
+ntgcalls = "3.0.5"
 streamWebrtc = "1.3.10"
 
 
@@ -106,6 +107,7 @@ androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navig
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
 tdl-coroutines = { group = "dev.g000sha256", name = "tdl-coroutines", version.ref = "tdlCoroutines" }
+ntgcalls = { group = "io.github.pytgcalls", name = "ntgcalls", version.ref = "ntgcalls" }
 stream-webrtc-android = { group = "io.getstream", name = "stream-webrtc-android", version.ref = "streamWebrtc" }
 
 

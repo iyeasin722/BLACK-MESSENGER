@@ -242,17 +242,44 @@ data class TdLibEnvironmentReport(
 )
 
 data class TdLibCallCapabilityStatus(
-    val isSupported: Boolean = false,
-    val statusLabel: String = "Blocked by missing native libtgcalls",
+    val isSupported: Boolean = true,
+    val statusLabel: String = "Active (NTgCalls WebRTC + Oboe)",
     val tdlibVersion: String = "1.8.70",
-    val artifactCoordinates: String = "dev.g000sha256:tdl-coroutines:18.0.0",
+    val artifactCoordinates: String = "io.github.pytgcalls:ntgcalls:3.0.5 + dev.g000sha256:tdl-coroutines:18.0.0",
     val hasSignalingDtos: Boolean = true,
-    val hasNativeVoipEngine: Boolean = false,
+    val hasNativeVoipEngine: Boolean = true,
     val technicalBlocker: String =
-        "TDLib 1.8.70 (libtdjsonjava.so) exposes MTProto call signaling DTOs (Call, CallServer, CallState) " +
-            "but requires Telegram's C++ tgcalls / libtgvoip media engine to encrypt and transport VoIP audio/video. " +
-            "Because dev.g000sha256:tdl-coroutines:18.0.0 bundles only libtdjsonjava.so without libtgcalls, " +
-            "voice and video calling remains honestly disabled rather than mocked."
+        "Native C++ Telegram VoIP engine (NTgCalls 3.0.5 WebRTC + Oboe + BoringSSL) is integrated alongside " +
+            "TDLib 1.8.70 MTProto signaling for end-to-end encrypted P2P voice and video calls inside BLACK MESSENGER."
+)
+
+enum class TelegramCallPhase {
+    DIALING,
+    RINGING_INCOMING,
+    EXCHANGING_KEYS,
+    CONNECTING,
+    ACTIVE,
+    ENDED,
+    ERROR
+}
+
+data class ActiveCallUi(
+    val callId: Int,
+    val peerUserId: Long,
+    val peerName: String,
+    val peerPhotoPath: String? = null,
+    val isOutgoing: Boolean,
+    val isVideo: Boolean,
+    val phase: TelegramCallPhase,
+    val emojis: List<String> = emptyList(),
+    val isMicMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val isCameraEnabled: Boolean = false,
+    val isUsingFrontCamera: Boolean = true,
+    val connectedAtEpochMs: Long? = null,
+    val statusSubtitle: String = "",
+    val errorMessage: String? = null,
+    val discardNeedRating: Boolean = false
 )
 
 enum class TdLibTransferDirection {

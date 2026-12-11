@@ -6,6 +6,7 @@ import com.example.core.model.ChatSummary
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.SecureTokenStore
+import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibConnectionState
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.webrtc.VideoSink
 import javax.inject.Inject
 
 data class DrawerUiState(
@@ -37,7 +39,8 @@ data class DrawerUiState(
     val totalUnreadCount: Int = 0,
     val accounts: List<TelegramAccountSummary> = emptyList(),
     val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID,
-    val activeWebApp: TelegramWebAppLaunch? = null
+    val activeWebApp: TelegramWebAppLaunch? = null,
+    val activeCall: ActiveCallUi? = null
 )
 
 @HiltViewModel
@@ -58,7 +61,8 @@ class DrawerViewModel @Inject constructor(
         telegramRepository.accounts,
         telegramRepository.activeAccountId,
         telegramRepository.chats,
-        activeWebApp
+        activeWebApp,
+        telegramRepository.activeCall
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
@@ -72,6 +76,7 @@ class DrawerViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val chats = values[7] as List<TdLibChat>
         val webLaunch = values[8] as TelegramWebAppLaunch?
+        val currentCall = values[9] as ActiveCallUi?
 
         val ready = tdAuth as? TdLibAuthState.Ready
         val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
@@ -97,7 +102,8 @@ class DrawerViewModel @Inject constructor(
             totalUnreadCount = unreadCount,
             accounts = accounts,
             activeAccountId = activeAccountId,
-            activeWebApp = webLaunch
+            activeWebApp = webLaunch,
+            activeCall = currentCall
         )
     }.stateIn(
         scope = viewModelScope,
@@ -230,4 +236,36 @@ class DrawerViewModel @Inject constructor(
             }
         }
     }
+
+    fun acceptCall(callId: Int) {
+        viewModelScope.launch {
+            telegramRepository.acceptIncomingCall(callId)
+        }
+    }
+
+    fun endOrDeclineCall() {
+        viewModelScope.launch {
+            telegramRepository.endOrDeclineCall()
+        }
+    }
+
+    fun toggleCallMute() = telegramRepository.toggleCallMute()
+
+    fun toggleCallSpeaker() = telegramRepository.toggleCallSpeaker()
+
+    fun toggleCallCamera() = telegramRepository.toggleCallCamera()
+
+    fun switchCallCamera() = telegramRepository.switchCallCamera()
+
+    fun attachCallVideoSinks(localSink: VideoSink?, remoteSink: VideoSink?) {
+        telegramRepository.attachCallVideoSinks(localSink, remoteSink)
+    }
+
+    fun submitCallRating(callId: Int, rating: Int, comment: String) {
+        viewModelScope.launch {
+            telegramRepository.submitCallRating(callId, rating, comment)
+        }
+    }
+
+    fun dismissCallOverlay() = telegramRepository.dismissCallOverlay()
 }

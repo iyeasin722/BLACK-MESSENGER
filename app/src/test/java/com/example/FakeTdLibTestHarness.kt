@@ -102,6 +102,10 @@ import dev.g000sha256.tdl.dto.Animations
 import dev.g000sha256.tdl.dto.BotCommand
 import dev.g000sha256.tdl.dto.BotInfo
 import dev.g000sha256.tdl.dto.BotMenuButton
+import dev.g000sha256.tdl.dto.Call
+import dev.g000sha256.tdl.dto.CallId
+import dev.g000sha256.tdl.dto.CallProblem
+import dev.g000sha256.tdl.dto.CallProtocol
 import dev.g000sha256.tdl.dto.CallbackQueryAnswer
 import dev.g000sha256.tdl.dto.CallbackQueryPayload
 import dev.g000sha256.tdl.dto.ChatAction
@@ -109,6 +113,7 @@ import dev.g000sha256.tdl.dto.ChatFolderInfo
 import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
 import dev.g000sha256.tdl.dto.ChatListFolder
 import dev.g000sha256.tdl.dto.DraftMessage
+import dev.g000sha256.tdl.dto.InputCall
 import dev.g000sha256.tdl.dto.InputMessageAnimation
 import dev.g000sha256.tdl.dto.InputMessageSticker
 import dev.g000sha256.tdl.dto.InternalLinkType
@@ -121,11 +126,13 @@ import dev.g000sha256.tdl.dto.ReplyMarkup
 import dev.g000sha256.tdl.dto.StickerSet
 import dev.g000sha256.tdl.dto.StickerSetInfo
 import dev.g000sha256.tdl.dto.StickerSets
+import dev.g000sha256.tdl.dto.UpdateCall
 import dev.g000sha256.tdl.dto.UpdateChatAction
 import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
 import dev.g000sha256.tdl.dto.UpdateChatFolders
 import dev.g000sha256.tdl.dto.UpdateChatMessageAutoDeleteTime
 import dev.g000sha256.tdl.dto.UpdateChatReplyMarkup
+import dev.g000sha256.tdl.dto.UpdateNewCallSignalingData
 import dev.g000sha256.tdl.dto.UpdatePoll
 import dev.g000sha256.tdl.dto.UserTypeBot
 import dev.g000sha256.tdl.dto.WebAppInfo
@@ -253,6 +260,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     private val _chatDraftMessageUpdates = MutableSharedFlow<UpdateChatDraftMessage>(extraBufferCapacity = 64)
     private val _chatAutoDeleteUpdates = MutableSharedFlow<UpdateChatMessageAutoDeleteTime>(extraBufferCapacity = 64)
     private val _chatFoldersUpdates = MutableSharedFlow<UpdateChatFolders>(extraBufferCapacity = 64)
+    private val _callUpdates = MutableSharedFlow<UpdateCall>(extraBufferCapacity = 64)
+    private val _newCallSignalingDataUpdates = MutableSharedFlow<UpdateNewCallSignalingData>(extraBufferCapacity = 64)
 
     override val authorizationStateUpdates: Flow<UpdateAuthorizationState> = _authUpdates
     override val connectionStateUpdates: Flow<UpdateConnectionState> = _connUpdates
@@ -280,6 +289,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val chatDraftMessageUpdates: Flow<UpdateChatDraftMessage> = _chatDraftMessageUpdates
     override val chatMessageAutoDeleteTimeUpdates: Flow<UpdateChatMessageAutoDeleteTime> = _chatAutoDeleteUpdates
     override val chatFoldersUpdates: Flow<UpdateChatFolders> = _chatFoldersUpdates
+    override val callUpdates: Flow<UpdateCall> = _callUpdates
+    override val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData> = _newCallSignalingDataUpdates
 
     var logVerbosityLevel: Int? = null
     var capturedDatabaseDir: String? = null
@@ -356,6 +367,12 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var nextWebAppLinkUrlResult: TdlResult<WebAppUrl> = tdlSuccess(WebAppUrl("https://miniapp.example.com/named", true))
     var nextWebAppUrlResult: TdlResult<WebAppUrl> = tdlSuccess(WebAppUrl("https://miniapp.example.com/menu", true))
     val requestedWebAppLinks = mutableListOf<Triple<Long, String, String>>()
+    val createdCalls = mutableListOf<Triple<Long, CallProtocol, Boolean>>()
+    val acceptedCalls = mutableListOf<Pair<Int, CallProtocol>>()
+    val discardedCalls = mutableListOf<Triple<Int, Boolean, Int>>()
+    val sentCallSignalingPackets = mutableListOf<Pair<Int, ByteArray>>()
+    val sentCallRatings = mutableListOf<Triple<InputCall, Int, String>>()
+    var nextCreatedCallId: Int = 901
     var translatedPrefix: String = "[Translated]"
     var fakeSessions: List<Session> = listOf(
         Session(
@@ -448,6 +465,14 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     fun emitSendSucceeded(oldMessageId: Long, message: Message) {
         _msgSendSucceededUpdates.tryEmit(UpdateMessageSendSucceeded(message, oldMessageId))
+    }
+
+    fun emitCall(call: Call) {
+        _callUpdates.tryEmit(UpdateCall(call))
+    }
+
+    fun emitCallSignalingData(callId: Int, data: ByteArray) {
+        _newCallSignalingDataUpdates.tryEmit(UpdateNewCallSignalingData(callId, data))
     }
 
     fun emitSendFailed(oldMessageId: Long, message: Message, code: Int, reason: String) {
@@ -1347,6 +1372,43 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun getSavedAnimations(): TdlResult<Animations> =
         tdlSuccess(Animations(fakeSavedAnimations.toTypedArray()))
+
+    override suspend fun createCall(userId: Long, protocol: CallProtocol, isVideo: Boolean): TdlResult<CallId> {
+        createdCalls.add(Triple(userId, protocol, isVideo))
+        return tdlSuccess(CallId(nextCreatedCallId++))
+    }
+
+    override suspend fun acceptCall(callId: Int, protocol: CallProtocol): TdlResult<Ok> {
+        acceptedCalls.add(callId to protocol)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun discardCall(
+        callId: Int,
+        isDisconnected: Boolean,
+        inviteLink: String,
+        duration: Int,
+        isVideo: Boolean,
+        connectionId: Long
+    ): TdlResult<Ok> {
+        discardedCalls.add(Triple(callId, isDisconnected, duration))
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun sendCallSignalingData(callId: Int, data: ByteArray): TdlResult<Ok> {
+        sentCallSignalingPackets.add(callId to data)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun sendCallRating(
+        call: InputCall,
+        rating: Int,
+        comment: String,
+        problems: Array<CallProblem>
+    ): TdlResult<Ok> {
+        sentCallRatings.add(Triple(call, rating, comment))
+        return tdlSuccess(Ok())
+    }
 
     private fun InputMessageContent.toFallbackMessageContent(): MessageContent = when (this) {
         is dev.g000sha256.tdl.dto.InputMessageText -> MessageText(text = this.text, linkPreview = null, linkPreviewOptions = null)

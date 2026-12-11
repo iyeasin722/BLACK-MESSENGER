@@ -111,4 +111,26 @@ class CallsViewModel @Inject constructor(
                 .onFailure { onError(it.message ?: "Unable to open Telegram chat.") }
         }
     }
+
+    fun startTelegramCall(
+        userId: Long,
+        isVideo: Boolean,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            telegramRepository.startTelegramCall(userId = userId, isVideo = isVideo)
+                .onFailure { onError(it.message ?: "Unable to start Telegram call.") }
+        }
+    }
+
+    fun startTelegramCallByPhone(
+        rawPhone: String,
+        isVideo: Boolean,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            telegramRepository.startTelegramCallByPhone(rawPhone = rawPhone, isVideo = isVideo)
+                .onFailure { onError(it.message ?: "Unable to place Telegram call to $rawPhone.") }
+        }
+    }
 }

@@ -140,6 +140,7 @@ dependencies {
   // implementation(libs.retrofit)
   // implementation(libs.stream.webrtc.android)
   implementation(libs.tdl.coroutines)
+  implementation(libs.ntgcalls)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

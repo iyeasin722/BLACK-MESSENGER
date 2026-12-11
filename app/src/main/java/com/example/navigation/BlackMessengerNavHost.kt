@@ -115,6 +115,7 @@ import com.example.firebase.FirebaseCloudSyncRouteScreen
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.TelegramAuthScreen
+import com.example.ui.calls.ActiveCallOverlay
 import com.example.ui.calls.CallsScreen
 import com.example.ui.chatdetail.ChatDetailScreen
 import com.example.ui.chatdetail.TelegramWebAppDialog
@@ -652,6 +653,21 @@ fun BlackMessengerNavHost(
                         )
                     },
                     onSendWebAppData = drawerViewModel::sendWebAppData
+                )
+            }
+
+            drawerTelemetry.activeCall?.let { currentCall ->
+                ActiveCallOverlay(
+                    call = currentCall,
+                    onAccept = drawerViewModel::acceptCall,
+                    onEndOrDecline = drawerViewModel::endOrDeclineCall,
+                    onToggleMute = drawerViewModel::toggleCallMute,
+                    onToggleSpeaker = drawerViewModel::toggleCallSpeaker,
+                    onToggleCamera = drawerViewModel::toggleCallCamera,
+                    onSwitchCamera = drawerViewModel::switchCallCamera,
+                    onAttachVideoSinks = drawerViewModel::attachCallVideoSinks,
+                    onSubmitRating = drawerViewModel::submitCallRating,
+                    onDismiss = drawerViewModel::dismissCallOverlay
                 )
             }
         }

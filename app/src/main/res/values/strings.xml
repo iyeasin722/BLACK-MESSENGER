@@ -15,6 +15,6 @@
     <string name="telegram_disclosure_body">BLACK MESSENGER uses Telegram\'s official MTProto protocol via TDLib (libtdjsonjava.so). All accounts, messages, media, groups, and channels are powered by Telegram servers while preserving BLACK\'s original interface and encrypted local storage.</string>
 
     <string name="telegram_mode_subtitle">Powered by Telegram MTProto</string>
-    <string name="calls_future_notice">Telegram VoIP calling requires Telegram\'s native C++ libtgcalls engine, which is not bundled with tdl-coroutines 18.0.0 (libtdjsonjava.so only). Calling actions remain honestly disabled until libtgcalls is integrated.</string>
+    <string name="calls_future_notice">In-app Telegram voice and video calls run on Telegram\'s native C++ NTgCalls 3.0.5 WebRTC + Oboe engine with TDLib MTProto end-to-end encrypted P2P signaling.</string>
     <string name="contacts_permission_rationale">BLACK MESSENGER only reads device contacts locally when you grant permission so you can match people on your device. Nothing is uploaded automatically.</string>
 </resources>

@@ -38,8 +38,8 @@ fun ArchitectureScreen(onBack: () -> Unit) {
             "Uploads and downloads stream through TDLib UpdateFile telemetry (real byte progress, EMA speed, ETA, cancellation) paired with WorkManager background retries. Voice notes capture M4A/AAC audio via MediaRecorder (RECORD_AUDIO) and play back via MediaPlayer.",
         "05 // GitHub Releases APK Auto-Updater" to
             "Checks iyeasin722/BLACK-MESSENGER GitHub Releases for version updates (tag v1.0.1, BLACK-MESSENGER-v1.0.1.apk), verifies HTTPS downloads, and launches Android PackageInstaller via FileProvider.",
-        "06 // Honest VoIP Boundary (libtgcalls)" to
-            "TDLib 1.8.70 exposes MTProto call signaling DTOs, while encrypted real-time voice/video transport requires Telegram's native C++ libtgcalls engine. Because tdl-coroutines:18.0.0 ships libtdjsonjava.so without libtgcalls, real-time calling stays honestly disabled instead of mocked."
+        "06 // Native VoIP Engine (NTgCalls WebRTC + Oboe)" to
+            "TDLib 1.8.70 handles MTProto P2P call signaling (key exchange, RTC server descriptors, signaling packets, and ratings), paired with native C++ NTgCalls 3.0.5 (WebRTC + Oboe + BoringSSL, libntgcalls.so) for end-to-end encrypted real-time voice and video calls."
     )
 
     Scaffold(

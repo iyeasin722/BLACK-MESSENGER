@@ -41,6 +41,8 @@ import com.example.update.installer.AndroidPackageArchiveVerifier
 import com.example.update.installer.AndroidPackageInstallerSessionDriver
 import com.example.update.installer.PackageArchiveVerifier
 import com.example.update.installer.PackageInstallerSessionDriver
+import com.example.voip.NtgCallsVoipEngine
+import com.example.voip.TelegramVoipEngine
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -176,4 +178,8 @@ abstract class GatewayBindingsModule {
     @Binds
     @Singleton
     abstract fun bindPackageInstallerDriver(impl: AndroidPackageInstallerSessionDriver): PackageInstallerSessionDriver
+
+    @Binds
+    @Singleton
+    abstract fun bindTelegramVoipEngine(impl: NtgCallsVoipEngine): TelegramVoipEngine
 }

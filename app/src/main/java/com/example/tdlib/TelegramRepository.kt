@@ -15,6 +15,11 @@ import com.example.core.model.GhostCapturedEvent
 import com.example.core.model.GhostEventKind
 import com.example.core.model.InlineButtonKind
 import com.example.core.model.MessageInlineButtonUi
+import com.example.voip.NoOpTelegramVoipEngine
+import com.example.voip.TelegramVoipEngine
+import com.example.voip.VoipConnectionState
+import com.example.voip.VoipProtocolConfig
+import com.example.voip.VoipRtcServer
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.Animation
 import dev.g000sha256.tdl.dto.AuthorizationState
@@ -29,6 +34,16 @@ import dev.g000sha256.tdl.dto.AuthorizationStateWaitPassword
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitRegistration
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
+import dev.g000sha256.tdl.dto.Call
+import dev.g000sha256.tdl.dto.CallProtocol
+import dev.g000sha256.tdl.dto.CallServerTypeTelegramReflector
+import dev.g000sha256.tdl.dto.CallServerTypeWebrtc
+import dev.g000sha256.tdl.dto.CallStateDiscarded
+import dev.g000sha256.tdl.dto.CallStateError
+import dev.g000sha256.tdl.dto.CallStateExchangingKeys
+import dev.g000sha256.tdl.dto.CallStateHangingUp
+import dev.g000sha256.tdl.dto.CallStatePending
+import dev.g000sha256.tdl.dto.CallStateReady
 import dev.g000sha256.tdl.dto.CallbackQueryPayloadData
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatActionCancel
@@ -53,6 +68,7 @@ import dev.g000sha256.tdl.dto.DraftMessageContentText
 import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.InputAnimation
+import dev.g000sha256.tdl.dto.InputCallDiscarded
 import dev.g000sha256.tdl.dto.InputFileId
 import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputMessageAnimation
@@ -146,6 +162,7 @@ class TelegramRepository private constructor(
     private val accountStore: MultiAccountStore,
     private val mediaStaging: TelegramMediaStaging,
     private val localCacheStore: TelegramLocalCacheStore,
+    private val voipEngine: TelegramVoipEngine,
     private val scope: CoroutineScope
 ) {
     @Inject
@@ -155,7 +172,8 @@ class TelegramRepository private constructor(
         encryptionKeyProvider: TdLibEncryptionKeyProvider,
         accountStore: MultiAccountStore,
         mediaStaging: TelegramMediaStaging,
-        localCacheStore: TelegramLocalCacheStore
+        localCacheStore: TelegramLocalCacheStore,
+        voipEngine: TelegramVoipEngine
     ) : this(
         environment = environment,
         driverFactory = driverFactory,
@@ -163,6 +181,7 @@ class TelegramRepository private constructor(
         accountStore = accountStore,
         mediaStaging = mediaStaging,
         localCacheStore = localCacheStore,
+        voipEngine = voipEngine,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     )
 
@@ -174,7 +193,8 @@ class TelegramRepository private constructor(
             mediaStaging: TelegramMediaStaging,
             scope: CoroutineScope,
             accountStore: MultiAccountStore = InMemoryMultiAccountStore(encryptionKeyProvider),
-            localCacheStore: TelegramLocalCacheStore = NoOpTelegramLocalCacheStore
+            localCacheStore: TelegramLocalCacheStore = NoOpTelegramLocalCacheStore,
+            voipEngine: TelegramVoipEngine = NoOpTelegramVoipEngine
         ): TelegramRepository = TelegramRepository(
             environment = environment,
             driverFactory = driverFactory,
@@ -182,7 +202,21 @@ class TelegramRepository private constructor(
             accountStore = accountStore,
             mediaStaging = mediaStaging,
             localCacheStore = localCacheStore,
+            voipEngine = voipEngine,
             scope = scope
+        )
+    }
+
+    init {
+        voipEngine.setListeners(
+            onSignalingData = { callIdLong, data ->
+                scope.launch {
+                    activeDriver?.sendCallSignalingData(callIdLong.toInt(), data)
+                }
+            },
+            onConnectionChanged = { callIdLong, state ->
+                handleVoipEngineConnectionChanged(callIdLong.toInt(), state)
+            }
         )
     }
 
@@ -221,6 +255,9 @@ class TelegramRepository private constructor(
     private val typingClearJobs = ConcurrentHashMap<Long, Job>()
     private val cachedRawStickerSets = ConcurrentHashMap<Long, StickerSet>()
     private val cachedRawAnimations = java.util.Collections.synchronizedList(mutableListOf<Animation>())
+    private val startedNativeCallIds = ConcurrentHashMap.newKeySet<Int>()
+    private val pendingSignalingByCallId = ConcurrentHashMap<Int, MutableList<ByteArray>>()
+    private val callWasVideoMap = ConcurrentHashMap<Int, Boolean>()
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -236,6 +273,9 @@ class TelegramRepository private constructor(
 
     private val _callCapabilityStatus = MutableStateFlow(TdLibCallCapabilityStatus())
     val callCapabilityStatus: StateFlow<TdLibCallCapabilityStatus> = _callCapabilityStatus.asStateFlow()
+
+    private val _activeCall = MutableStateFlow<ActiveCallUi?>(null)
+    val activeCall: StateFlow<ActiveCallUi?> = _activeCall.asStateFlow()
 
     private val _chats = MutableStateFlow<List<TdLibChat>>(emptyList())
     val chats: StateFlow<List<TdLibChat>> = _chats.asStateFlow()
@@ -382,8 +422,6 @@ class TelegramRepository private constructor(
         val report = buildEnvironmentReport(nativeLoaded, accountId)
         _environmentReport.value = report
         _callCapabilityStatus.value = TdLibCallCapabilityStatus(
-            isSupported = false,
-            hasNativeVoipEngine = false,
             tdlibVersion = report.tdlibVersion
         )
 
@@ -3036,6 +3074,421 @@ class TelegramRepository private constructor(
         TdLibNotificationScope.CHANNEL_CHATS -> NotificationSettingsScopeChannelChats()
     }
 
+    // ─────────────────────────────────────────────────────────────────────────────
+    // Native C++ NTgCalls VoIP & TDLib P2P Call Signaling
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    fun attachCallVideoSinks(localSink: org.webrtc.VideoSink?, remoteSink: org.webrtc.VideoSink?) {
+        voipEngine.attachVideoSinks(localSink, remoteSink)
+    }
+
+    suspend fun startTelegramCall(userId: Long, isVideo: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.failure(IllegalStateException("Sign in to Telegram before placing a call."))
+        }
+        if (userId <= 0L) {
+            return Result.failure(IllegalArgumentException("Invalid Telegram user for call."))
+        }
+        val existing = _activeCall.value
+        if (existing != null && existing.phase != TelegramCallPhase.ENDED && existing.phase != TelegramCallPhase.ERROR) {
+            return Result.failure(IllegalStateException("Another call is already in progress."))
+        }
+        val proto = buildTdCallProtocol(voipEngine.getProtocol())
+        val peerName = resolveCallPeerName(userId)
+        val peerPhoto = resolveCallPeerPhoto(userId)
+        return when (val res = driver.createCall(userId = userId, protocol = proto, isVideo = isVideo)) {
+            is TdlResult.Success -> {
+                val callId = res.result.id
+                callWasVideoMap[callId] = isVideo
+                _activeCall.value = ActiveCallUi(
+                    callId = callId,
+                    peerUserId = userId,
+                    peerName = peerName,
+                    peerPhotoPath = peerPhoto,
+                    isOutgoing = true,
+                    isVideo = isVideo,
+                    phase = TelegramCallPhase.DIALING,
+                    isSpeakerOn = isVideo,
+                    isCameraEnabled = isVideo,
+                    isUsingFrontCamera = true,
+                    statusSubtitle = "Calling via Telegram..."
+                )
+                refreshCallPeerAsync(driver, callId, userId)
+                Result.success(Unit)
+            }
+            is TdlResult.Failure -> {
+                Result.failure(IllegalStateException("Telegram Call (${res.code}): ${res.message}"))
+            }
+        }
+    }
+
+    suspend fun startTelegramCallByPhone(rawPhone: String, isVideo: Boolean): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.failure(IllegalStateException("Sign in to Telegram before placing a call."))
+        }
+        val digits = rawPhone.filter { it.isDigit() }
+        if (digits.length < 7) {
+            return Result.failure(IllegalArgumentException("Enter a valid phone number."))
+        }
+        val formatted = if (rawPhone.trim().startsWith("+")) "+$digits" else digits
+        val localMatch = _contacts.value.firstOrNull { c ->
+            c.phoneNumber.filter { it.isDigit() } == digits
+        }
+        val targetUserId = localMatch?.userId ?: when (val found = driver.searchUserByPhoneNumber(formatted)) {
+            is TdlResult.Success -> {
+                rawUsers[found.result.id] = found.result
+                found.result.id
+            }
+            is TdlResult.Failure -> {
+                return Result.failure(
+                    IllegalStateException("No Telegram account found for $formatted (${found.message}).")
+                )
+            }
+        }
+        return startTelegramCall(userId = targetUserId, isVideo = isVideo)
+    }
+
+    suspend fun acceptIncomingCall(callId: Int): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        val current = _activeCall.value
+        val proto = buildTdCallProtocol(voipEngine.getProtocol())
+        if (current != null && current.callId == callId) {
+            _activeCall.value = current.copy(
+                phase = TelegramCallPhase.EXCHANGING_KEYS,
+                statusSubtitle = "Accepting call..."
+            )
+        }
+        return driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+    }
+
+    suspend fun endOrDeclineCall(): Result<Unit> {
+        val current = _activeCall.value ?: return Result.success(Unit)
+        val callId = current.callId
+        val durationSec = current.connectedAtEpochMs?.let { started ->
+            ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
+        } ?: 0
+        val wasConnected = current.phase == TelegramCallPhase.ACTIVE || current.phase == TelegramCallPhase.CONNECTING
+        voipEngine.stopCall(callId.toLong())
+        startedNativeCallIds.remove(callId)
+        pendingSignalingByCallId.remove(callId)
+
+        val driver = activeDriver
+        if (driver != null && current.phase != TelegramCallPhase.ENDED && current.phase != TelegramCallPhase.ERROR) {
+            _activeCall.value = current.copy(statusSubtitle = "Ending call...")
+            driver.discardCall(
+                callId = callId,
+                isDisconnected = !wasConnected,
+                duration = durationSec,
+                isVideo = current.isCameraEnabled || current.isVideo
+            )
+        } else {
+            _activeCall.value = null
+        }
+        return Result.success(Unit)
+    }
+
+    fun toggleCallMute() {
+        val current = _activeCall.value ?: return
+        val nextMuted = !current.isMicMuted
+        _activeCall.value = current.copy(isMicMuted = nextMuted)
+        voipEngine.setMicMuted(current.callId.toLong(), nextMuted)
+    }
+
+    fun toggleCallSpeaker() {
+        val current = _activeCall.value ?: return
+        val nextSpeaker = !current.isSpeakerOn
+        _activeCall.value = current.copy(isSpeakerOn = nextSpeaker)
+        voipEngine.setSpeakerphoneEnabled(nextSpeaker)
+    }
+
+    fun toggleCallCamera() {
+        val current = _activeCall.value ?: return
+        val nextCamera = !current.isCameraEnabled
+        val nextSpeaker = if (nextCamera && !current.isSpeakerOn) true else current.isSpeakerOn
+        _activeCall.value = current.copy(
+            isVideo = current.isVideo || nextCamera,
+            isCameraEnabled = nextCamera,
+            isSpeakerOn = nextSpeaker
+        )
+        voipEngine.setVideoEnabled(current.callId.toLong(), nextCamera, current.isUsingFrontCamera)
+        if (nextSpeaker != current.isSpeakerOn) {
+            voipEngine.setSpeakerphoneEnabled(nextSpeaker)
+        }
+    }
+
+    fun switchCallCamera() {
+        val current = _activeCall.value ?: return
+        val nextFront = !current.isUsingFrontCamera
+        _activeCall.value = current.copy(isUsingFrontCamera = nextFront)
+        if (current.isCameraEnabled) {
+            voipEngine.setVideoEnabled(current.callId.toLong(), true, nextFront)
+        }
+    }
+
+    suspend fun submitCallRating(callId: Int, rating: Int, comment: String = ""): Result<Unit> {
+        val driver = activeDriver
+        _activeCall.value = null
+        if (driver == null) return Result.success(Unit)
+        return driver.sendCallRating(
+            call = InputCallDiscarded(callId),
+            rating = rating.coerceIn(1, 5),
+            comment = comment.trim()
+        ).toUnitResult()
+    }
+
+    fun dismissCallOverlay() {
+        val current = _activeCall.value ?: return
+        if (current.phase == TelegramCallPhase.ENDED || current.phase == TelegramCallPhase.ERROR) {
+            _activeCall.value = null
+        }
+    }
+
+    private fun buildTdCallProtocol(cfg: VoipProtocolConfig): CallProtocol = CallProtocol(
+        udpP2p = cfg.udpP2p,
+        udpReflector = cfg.udpReflector,
+        minLayer = cfg.minLayer,
+        maxLayer = cfg.maxLayer,
+        libraryVersions = cfg.libraryVersions.toTypedArray()
+    )
+
+    private fun resolveCallPeerName(userId: Long): String {
+        return TdLibDtoMappers.resolveUserName(rawUsers[userId]) ?: "Telegram User #$userId"
+    }
+
+    private fun resolveCallPeerPhoto(userId: Long): String? {
+        val user = rawUsers[userId] ?: return null
+        return TdLibDtoMappers.completedFilePath(user.profilePhoto?.small)
+            ?: TdLibDtoMappers.completedFilePath(user.profilePhoto?.big)
+            ?: user.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] }
+            ?: user.profilePhoto?.big?.id?.let { downloadedAvatarPathsByFileId[it] }
+    }
+
+    private fun refreshCallPeerAsync(driver: TdLibSessionDriver, callId: Int, userId: Long) {
+        if (rawUsers.containsKey(userId)) {
+            val u = rawUsers[userId]
+            scheduleAvatarDownloadIfNeeded(driver, u?.profilePhoto?.small ?: u?.profilePhoto?.big)
+            return
+        }
+        scope.launch {
+            val res = runCatching { driver.getUser(userId) }.getOrNull()
+            if (res is TdlResult.Success && driver === activeDriver) {
+                val u = res.result
+                rawUsers[userId] = u
+                val photoPath = scheduleAvatarDownloadIfNeeded(driver, u.profilePhoto?.small ?: u.profilePhoto?.big)
+                val resolvedName = TdLibDtoMappers.resolveUserName(u) ?: return@launch
+                val cur = _activeCall.value
+                if (cur != null && cur.callId == callId) {
+                    _activeCall.value = cur.copy(
+                        peerName = resolvedName,
+                        peerPhotoPath = photoPath ?: cur.peerPhotoPath
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun handleCallUpdate(driver: TdLibSessionDriver, call: Call) {
+        callWasVideoMap[call.id] = call.isVideo || (callWasVideoMap[call.id] == true)
+        val existing = _activeCall.value
+        if (existing != null && existing.callId != call.id &&
+            existing.phase != TelegramCallPhase.ENDED && existing.phase != TelegramCallPhase.ERROR
+        ) {
+            if (!call.isOutgoing && call.state is CallStatePending) {
+                driver.discardCall(callId = call.id, isDisconnected = false, isVideo = call.isVideo)
+            }
+            return
+        }
+
+        val base = if (existing != null && existing.callId == call.id) {
+            existing
+        } else {
+            ActiveCallUi(
+                callId = call.id,
+                peerUserId = call.userId,
+                peerName = resolveCallPeerName(call.userId),
+                peerPhotoPath = resolveCallPeerPhoto(call.userId),
+                isOutgoing = call.isOutgoing,
+                isVideo = call.isVideo,
+                phase = TelegramCallPhase.DIALING,
+                isSpeakerOn = call.isVideo,
+                isCameraEnabled = call.isVideo
+            )
+        }
+        refreshCallPeerAsync(driver, call.id, call.userId)
+
+        when (val st = call.state) {
+            is CallStatePending -> {
+                val phase = if (call.isOutgoing) TelegramCallPhase.DIALING else TelegramCallPhase.RINGING_INCOMING
+                val sub = when {
+                    !call.isOutgoing -> if (call.isVideo) "Incoming Telegram Video Call" else "Incoming Telegram Voice Call"
+                    st.isReceived -> "Ringing..."
+                    else -> "Calling..."
+                }
+                _activeCall.value = base.copy(phase = phase, statusSubtitle = sub)
+            }
+
+            is CallStateExchangingKeys -> {
+                _activeCall.value = base.copy(
+                    phase = TelegramCallPhase.EXCHANGING_KEYS,
+                    statusSubtitle = "Exchanging encryption keys..."
+                )
+            }
+
+            is CallStateReady -> {
+                _activeCall.value = base.copy(
+                    phase = TelegramCallPhase.CONNECTING,
+                    emojis = st.emojis.toList(),
+                    statusSubtitle = "Connecting encrypted P2P media..."
+                )
+                if (startedNativeCallIds.add(call.id)) {
+                    val servers = st.servers.map { srv ->
+                        when (val type = srv.type) {
+                            is CallServerTypeTelegramReflector -> VoipRtcServer(
+                                id = srv.id,
+                                ipv4 = srv.ipAddress,
+                                ipv6 = srv.ipv6Address,
+                                port = srv.port,
+                                username = "",
+                                password = "",
+                                turn = false,
+                                stun = false,
+                                tcp = type.isTcp,
+                                peerTag = type.peerTag
+                            )
+                            is CallServerTypeWebrtc -> VoipRtcServer(
+                                id = srv.id,
+                                ipv4 = srv.ipAddress,
+                                ipv6 = srv.ipv6Address,
+                                port = srv.port,
+                                username = type.username,
+                                password = type.password,
+                                turn = type.supportsTurn,
+                                stun = type.supportsStun,
+                                tcp = false,
+                                peerTag = ByteArray(0)
+                            )
+                        }
+                    }
+                    val connectRes = voipEngine.createAndConnectP2pCall(
+                        callId = call.id.toLong(),
+                        isOutgoing = call.isOutgoing,
+                        isVideo = base.isCameraEnabled || call.isVideo,
+                        encryptionKey = st.encryptionKey,
+                        servers = servers,
+                        libraryVersions = st.protocol.libraryVersions.toList(),
+                        allowP2p = st.allowP2p,
+                        customParameters = st.customParameters,
+                        useFrontCamera = base.isUsingFrontCamera
+                    )
+                    if (connectRes.isSuccess) {
+                        val queued = pendingSignalingByCallId.remove(call.id)
+                        queued?.forEach { pkt ->
+                            voipEngine.sendSignalingData(call.id.toLong(), pkt)
+                        }
+                    } else {
+                        startedNativeCallIds.remove(call.id)
+                        pendingSignalingByCallId.remove(call.id)
+                        val msg = connectRes.exceptionOrNull()?.message ?: "Failed to start native NTgCalls stream."
+                        _activeCall.value = base.copy(
+                            phase = TelegramCallPhase.ERROR,
+                            emojis = st.emojis.toList(),
+                            errorMessage = msg,
+                            statusSubtitle = msg
+                        )
+                        driver.discardCall(callId = call.id, isDisconnected = true, isVideo = call.isVideo)
+                    }
+                }
+            }
+
+            is CallStateHangingUp -> {
+                _activeCall.value = base.copy(statusSubtitle = "Ending call...")
+            }
+
+            is CallStateDiscarded -> {
+                voipEngine.stopCall(call.id.toLong())
+                startedNativeCallIds.remove(call.id)
+                pendingSignalingByCallId.remove(call.id)
+                callWasVideoMap.remove(call.id)
+                if (st.needRating) {
+                    _activeCall.value = base.copy(
+                        phase = TelegramCallPhase.ENDED,
+                        discardNeedRating = true,
+                        statusSubtitle = "Call ended"
+                    )
+                } else {
+                    _activeCall.value = null
+                }
+            }
+
+            is CallStateError -> {
+                voipEngine.stopCall(call.id.toLong())
+                startedNativeCallIds.remove(call.id)
+                pendingSignalingByCallId.remove(call.id)
+                callWasVideoMap.remove(call.id)
+                _activeCall.value = base.copy(
+                    phase = TelegramCallPhase.ERROR,
+                    errorMessage = st.error.message,
+                    statusSubtitle = st.error.message
+                )
+            }
+        }
+    }
+
+    private fun handleIncomingSignalingData(callId: Int, data: ByteArray) {
+        if (startedNativeCallIds.contains(callId)) {
+            voipEngine.sendSignalingData(callId.toLong(), data)
+        } else {
+            pendingSignalingByCallId.getOrPut(callId) { java.util.Collections.synchronizedList(mutableListOf()) }
+                .add(data)
+        }
+    }
+
+    private fun handleVoipEngineConnectionChanged(callId: Int, state: VoipConnectionState) {
+        val current = _activeCall.value ?: return
+        if (current.callId != callId) return
+        when (state) {
+            VoipConnectionState.CONNECTING -> {
+                if (current.phase != TelegramCallPhase.ACTIVE) {
+                    _activeCall.value = current.copy(
+                        phase = TelegramCallPhase.CONNECTING,
+                        statusSubtitle = "Connecting peer-to-peer..."
+                    )
+                }
+            }
+            VoipConnectionState.CONNECTED -> {
+                _activeCall.value = current.copy(
+                    phase = TelegramCallPhase.ACTIVE,
+                    connectedAtEpochMs = current.connectedAtEpochMs ?: System.currentTimeMillis(),
+                    statusSubtitle = "End-to-End Encrypted"
+                )
+            }
+            VoipConnectionState.FAILED,
+            VoipConnectionState.TIMEOUT -> {
+                voipEngine.stopCall(callId.toLong())
+                startedNativeCallIds.remove(callId)
+                pendingSignalingByCallId.remove(callId)
+                _activeCall.value = current.copy(
+                    phase = TelegramCallPhase.ERROR,
+                    errorMessage = if (state == VoipConnectionState.TIMEOUT) "Call connection timed out." else "Call connection failed.",
+                    statusSubtitle = if (state == VoipConnectionState.TIMEOUT) "Connection timed out" else "Connection failed"
+                )
+                scope.launch {
+                    activeDriver?.discardCall(callId = callId, isDisconnected = true, isVideo = current.isVideo)
+                }
+            }
+            VoipConnectionState.CLOSED -> {
+                voipEngine.stopCall(callId.toLong())
+                startedNativeCallIds.remove(callId)
+                pendingSignalingByCallId.remove(callId)
+                if (current.phase != TelegramCallPhase.ENDED && current.phase != TelegramCallPhase.ERROR) {
+                    _activeCall.value = null
+                }
+            }
+        }
+    }
+
     private fun startCollectors(driver: TdLibSessionDriver) {
         val jobs = mutableListOf<Job>()
 
@@ -3577,6 +4030,20 @@ class TelegramRepository private constructor(
                         publishChatMessages(chatId)
                     }
                 }
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.callUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
+                handleCallUpdate(driver, update.call)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.newCallSignalingDataUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
+                handleIncomingSignalingData(update.callId, update.data)
             }
         }
 
@@ -4306,6 +4773,11 @@ class TelegramRepository private constructor(
         _folderChatIds.value = emptyMap()
         _installedStickerSets.value = emptyList()
         _savedAnimations.value = emptyList()
+        _activeCall.value?.let { voipEngine.stopCall(it.callId.toLong()) }
+        startedNativeCallIds.clear()
+        pendingSignalingByCallId.clear()
+        callWasVideoMap.clear()
+        _activeCall.value = null
     }
 
     private fun tearDownCollectorsLocked() {

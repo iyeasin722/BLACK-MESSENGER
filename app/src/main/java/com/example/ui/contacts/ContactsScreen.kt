@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Key
@@ -107,7 +108,6 @@ import com.example.tdlib.TelegramRepository
 import com.example.tdlib.TelegramWebAppLaunch
 import com.example.ui.chatdetail.AddOrEditContactDialog
 import com.example.ui.chatdetail.PeerProfileBottomSheet
-import com.example.ui.chatdetail.TelegramVoipNoticeDialog
 import com.example.ui.chatdetail.TelegramWebAppDialog
 import com.example.ui.chatdetail.isTelegramLinkUrl
 import com.example.ui.theme.BlackMessengerTheme
@@ -562,6 +562,17 @@ class ContactsViewModel @Inject constructor(
         toggleBlockByUserId(userId, contact.isBlocked, contact.displayName)
     }
 
+    fun startTelegramCall(userId: Long, isVideo: Boolean) {
+        if (userId <= 0L) return
+        viewModelScope.launch {
+            telegramRepository.startTelegramCall(userId = userId, isVideo = isVideo)
+                .onSuccess { peerSheetState.value = peerSheetState.value.copy(show = false) }
+                .onFailure { err ->
+                    statusBanner.value = err.message ?: "Unable to start Telegram call."
+                }
+        }
+    }
+
     fun onPermissionResult(granted: Boolean) {
         hasPermission.value = granted
         if (granted) {
@@ -652,6 +663,38 @@ fun ContactsScreen(
         viewModel.onPermissionResult(granted)
     }
 
+    var pendingCallTarget by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val req = pendingCallTarget
+        pendingCallTarget = null
+        if (!audioOk) {
+            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_SHORT).show()
+        } else if (req != null) {
+            viewModel.startTelegramCall(req.first, req.second)
+        }
+    }
+
+    fun launchContactCall(userId: Long, isVideo: Boolean) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isEmpty()) {
+            viewModel.startTelegramCall(userId, isVideo)
+        } else {
+            pendingCallTarget = userId to isVideo
+            callPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
     ContactsContent(
         state = state,
         secretChatMode = secretChatMode,
@@ -690,7 +733,8 @@ fun ContactsScreen(
         onOpenTelegramLink = { url -> viewModel.openTelegramLink(url, onStartChat) },
         onSendWebAppData = viewModel::sendWebAppData,
         onCloseWebApp = viewModel::closeWebApp,
-        onDismissBanner = viewModel::dismissBanner
+        onDismissBanner = viewModel::dismissBanner,
+        onStartTelegramCall = ::launchContactCall
     )
 }
 
@@ -724,7 +768,8 @@ fun ContactsContent(
     onOpenTelegramLink: (String) -> Unit = {},
     onSendWebAppData: (String) -> Unit = {},
     onCloseWebApp: () -> Unit = {},
-    onDismissBanner: () -> Unit = {}
+    onDismissBanner: () -> Unit = {},
+    onStartTelegramCall: (Long, Boolean) -> Unit = { _, _ -> }
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -736,7 +781,6 @@ fun ContactsContent(
     var prefillLastForAdd by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var pendingVoipContact by remember { mutableStateOf<Triple<String, String, Long?>?>(null) }
 
     BackHandler(enabled = isSearchActive) {
         isSearchActive = false
@@ -1361,68 +1405,76 @@ fun ContactsContent(
 
                 val phoneDigits = contact.usernameOrPhone.filter { it.isDigit() }
                 val hasPhone = contact.usernameOrPhone.startsWith("+") || phoneDigits.length >= 6
-                val cleanUsername = contact.usernameOrPhone.takeIf { it.startsWith("@") }?.removePrefix("@")
-                if (hasPhone || cleanUsername != null) {
+                val contactUserId = contact.id.toLongOrNull()
+                if (!contact.isDeviceContact && !contact.isBot && contactUserId != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (hasPhone) {
-                            OutlinedButton(
-                                onClick = {
-                                    val tel = if (contact.usernameOrPhone.startsWith("+")) {
-                                        contact.usernameOrPhone.filter { it.isDigit() || it == '+' }
-                                    } else {
-                                        "+$phoneDigits"
-                                    }
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$tel"))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }.onFailure {
-                                        Toast.makeText(context, "No dialer app available.", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, ext.cyanAccent),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("contact_sheet_phone_call_btn")
-                            ) {
-                                Icon(Icons.Outlined.Call, contentDescription = null, tint = ext.cyanAccent)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Phone Call", color = ext.cyanAccent)
-                            }
+                        Button(
+                            onClick = {
+                                selectedContact = null
+                                onStartTelegramCall(contactUserId, false)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ext.cyanAccent,
+                                contentColor = if (ext.isDark) Color(0xFF05070A) else Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("contact_sheet_tg_call_btn")
+                        ) {
+                            Icon(Icons.Filled.Call, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("TG Voice", fontWeight = FontWeight.Bold)
                         }
-                        if (!contact.isDeviceContact && (cleanUsername != null || phoneDigits.isNotEmpty())) {
-                            OutlinedButton(
-                                onClick = {
-                                    val deepLink = if (cleanUsername != null) {
-                                        "tg://resolve?domain=$cleanUsername"
-                                    } else {
-                                        "tg://resolve?phone=$phoneDigits"
-                                    }
-                                    selectedContact = null
-                                    pendingVoipContact = Triple(
-                                        contact.displayName,
-                                        deepLink,
-                                        contact.id.toLongOrNull()
-                                    )
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, ext.telegramAccent),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("contact_sheet_tg_call_btn")
-                            ) {
-                                Icon(Icons.Filled.Call, contentDescription = null, tint = ext.telegramAccent)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Telegram Call", color = ext.telegramAccent)
-                            }
+                        OutlinedButton(
+                            onClick = {
+                                selectedContact = null
+                                onStartTelegramCall(contactUserId, true)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ext.telegramAccent),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("contact_sheet_tg_video_btn")
+                        ) {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, tint = ext.telegramAccent)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("TG Video", color = ext.telegramAccent)
                         }
+                    }
+                }
+                if (hasPhone) {
+                    OutlinedButton(
+                        onClick = {
+                            val tel = if (contact.usernameOrPhone.startsWith("+")) {
+                                contact.usernameOrPhone.filter { it.isDigit() || it == '+' }
+                            } else {
+                                "+$phoneDigits"
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_DIAL, Uri.parse("tel:$tel"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "No dialer app available.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ext.cyanAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("contact_sheet_phone_call_btn")
+                    ) {
+                        Icon(Icons.Outlined.Call, contentDescription = null, tint = ext.cyanAccent)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Phone Call (GSM)", color = ext.cyanAccent)
                     }
                 }
 
@@ -1566,7 +1618,9 @@ fun ContactsContent(
             onLinkClick = { rawUrl -> onOpenTelegramLink(rawUrl) },
             onOpenMiniApp = profile?.let { p -> { onOpenPeerMiniApp(p.userId, p.displayName, p.botChatId) } },
             onRestartBot = profile?.let { p -> { onRestartBot(p.userId) } },
-            onAddBotToGroup = profile?.let { p -> { chatId -> onAddBotToGroup(p.userId, chatId, p.displayName) } }
+            onAddBotToGroup = profile?.let { p -> { chatId -> onAddBotToGroup(p.userId, chatId, p.displayName) } },
+            onVoiceCallClick = profile?.takeIf { !it.isBot }?.let { p -> { onStartTelegramCall(p.userId, false) } },
+            onVideoCallClick = profile?.takeIf { !it.isBot }?.let { p -> { onStartTelegramCall(p.userId, true) } }
         )
     }
 
@@ -1593,38 +1647,6 @@ fun ContactsContent(
                 onOpenTelegramLink(tgUrl)
             },
             onSendWebAppData = onSendWebAppData
-        )
-    }
-
-    pendingVoipContact?.let { (name, deepLink, uid) ->
-        val phoneDigits = deepLink.substringAfter("phone=", "").filter { it.isDigit() }
-        TelegramVoipNoticeDialog(
-            peerName = name,
-            phoneDigits = phoneDigits,
-            telegramDeepLink = deepLink,
-            onPhoneDial = if (phoneDigits.isNotEmpty()) {
-                {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$phoneDigits"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "No dialer app available.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } else null,
-            onSendVoiceNote = uid?.let { { onOpenChatByUserId(it) } },
-            onOpenOfficialTelegram = {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }.onFailure {
-                    Toast.makeText(context, "Official Telegram app is not installed.", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onDismiss = { pendingVoipContact = null }
         )
     }
 }
