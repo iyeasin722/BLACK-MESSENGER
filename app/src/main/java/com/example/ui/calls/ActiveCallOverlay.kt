@@ -6,17 +6,15 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,13 +25,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -41,9 +39,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.outlined.VolumeDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -53,7 +49,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,16 +61,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,7 +80,6 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.TextureViewRenderer
 import org.webrtc.VideoSink
-import java.util.Locale
 
 @Composable
 fun ActiveCallOverlay(
@@ -109,6 +99,7 @@ fun ActiveCallOverlay(
 
     var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var showEmojiHelp by remember(call.callId) { mutableStateOf(false) }
 
     val acceptPermissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -136,7 +127,7 @@ fun ActiveCallOverlay(
         when (call.phase) {
             TelegramCallPhase.ENDED, TelegramCallPhase.ERROR -> onDismiss()
             TelegramCallPhase.RINGING_INCOMING -> onEndOrDecline()
-            else -> Toast.makeText(context, "Tap End Call to hang up.", Toast.LENGTH_SHORT).show()
+            else -> Toast.makeText(context, "Slide to end the active Telegram call.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -153,10 +144,34 @@ fun ActiveCallOverlay(
     var nowMs by remember(call.callId) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(call.callId, call.phase, call.connectedAtEpochMs) {
         if (call.phase == TelegramCallPhase.ACTIVE && call.connectedAtEpochMs != null) {
+            nowMs = System.currentTimeMillis()
             while (true) {
-                nowMs = System.currentTimeMillis()
                 delay(1_000L)
+                nowMs = System.currentTimeMillis()
             }
+        }
+    }
+
+    val topGlowColor = when (call.phase) {
+        TelegramCallPhase.ACTIVE -> Color(0xFF0A2422)
+        TelegramCallPhase.RINGING_INCOMING -> Color(0xFF0C2233)
+        TelegramCallPhase.ERROR -> Color(0xFF281018)
+        else -> Color(0xFF0B192C)
+    }
+
+    fun triggerAcceptWithPermissions() {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (call.isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isEmpty()) {
+            onAccept(call.callId)
+        } else {
+            acceptPermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -164,19 +179,19 @@ fun ActiveCallOverlay(
         modifier = Modifier
             .fillMaxSize()
             .testTag("active_call_overlay"),
-        color = Color(0xFF06090F)
+        color = Color(0xFF05080F)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Subtle ambient gradient backdrop
+            // Telegram-inspired full-screen layered gradient canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF0A1424),
-                                Color(0xFF05080D),
-                                Color(0xFF09121C)
+                                topGlowColor,
+                                Color(0xFF060B14),
+                                Color(0xFF0A1420)
                             )
                         )
                     )
@@ -209,17 +224,41 @@ fun ActiveCallOverlay(
                         .testTag("call_remote_video_surface")
                 )
 
+                // Top & bottom scrims keep controls readable over live remote video
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                            )
+                        )
+                )
+
                 if (call.isCameraEnabled) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .statusBarsPadding()
-                            .padding(top = 64.dp, end = 16.dp)
+                            .padding(top = 68.dp, end = 16.dp)
                             .size(width = 104.dp, height = 148.dp)
                             .testTag("call_local_pip_surface"),
                         shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.5.dp, ext.cyanAccent.copy(alpha = 0.7f)),
-                        shadowElevation = 8.dp
+                        border = BorderStroke(1.5.dp, ext.cyanAccent.copy(alpha = 0.75f)),
+                        shadowElevation = 10.dp
                     ) {
                         AndroidView(
                             factory = { ctx ->
@@ -246,328 +285,231 @@ fun ActiveCallOverlay(
                 }
             }
 
-            // Main Call Foreground UI
-            Column(
+            // Main Call Foreground UI (height-adaptive for compact/multi-window viewports)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top encryption / emoji verification pill
+                val isCompactHeight = maxHeight < 600.dp
+                val outerVerticalPadding = if (isCompactHeight) 10.dp else 18.dp
+                val bottomControlSpacing = if (isCompactHeight) 10.dp else 18.dp
+
                 Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = outerVerticalPadding),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    // Top encryption badge & 4-emoji verification pill
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (call.emojis.isNotEmpty()) Arrangement.SpaceBetween else Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "End-to-End Encrypted",
-                                tint = ext.success,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "TELEGRAM E2E VOIP · NTGCALLS",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    if (call.emojis.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color.Black.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.35f)),
-                            modifier = Modifier.testTag("call_emoji_verification")
-                        ) {
-                            Text(
-                                text = call.emojis.joinToString("  "),
-                                fontSize = 22.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Center Content: Terminal Modal OR Active/Ringing Peer Card
-                when (call.phase) {
-                    TelegramCallPhase.ENDED -> {
-                        CallEndedRatingCard(
-                            call = call,
-                            onSubmitRating = { rating, comment ->
-                                onSubmitRating(call.callId, rating, comment)
-                            },
-                            onDismiss = onDismiss
-                        )
-                    }
-                    TelegramCallPhase.ERROR -> {
-                        CallErrorCard(
-                            peerName = call.peerName,
-                            errorMessage = call.errorMessage ?: call.statusSubtitle.ifBlank { "Telegram call connection failed." },
-                            onDismiss = onDismiss
-                        )
-                    }
-                    else -> {
-                        val pulseTransition = rememberInfiniteTransition(label = "call_pulse")
-                        val pulseScale by pulseTransition.animateFloat(
-                            initialValue = 1.0f,
-                            targetValue = if (call.phase == TelegramCallPhase.ACTIVE) 1.03f else 1.12f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 1100),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "pulse_scale"
-                        )
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            if (!showVideoSurface || call.phase == TelegramCallPhase.RINGING_INCOMING) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(132.dp)
-                                        .scale(pulseScale)
-                                        .clip(CircleShape)
-                                        .background(ext.cyanAccent.copy(alpha = 0.14f))
-                                        .border(2.dp, ext.cyanAccent.copy(alpha = 0.45f), CircleShape),
-                                    contentAlignment = Alignment.Center
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    BlackMonogramTile(
-                                        name = call.peerName,
-                                        sizeDp = 104,
-                                        photoPath = call.peerPhotoPath
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "End-to-End Encrypted",
+                                        tint = ext.success,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "TELEGRAM E2E VOIP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.90f),
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
 
-                            Text(
-                                text = call.peerName,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-
-                            val timerText = call.connectedAtEpochMs?.let { started ->
-                                if (call.phase == TelegramCallPhase.ACTIVE) {
-                                    formatCallDuration((nowMs - started) / 1000L)
-                                } else null
+                            if (call.emojis.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.Black.copy(alpha = 0.48f),
+                                    border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.42f)),
+                                    modifier = Modifier
+                                        .testTag("call_emoji_verification")
+                                        .clickable { showEmojiHelp = !showEmojiHelp }
+                                ) {
+                                    Text(
+                                        text = call.emojis.joinToString(" "),
+                                        fontSize = 18.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
+                        }
 
+                        AnimatedVisibility(
+                            visible = showEmojiHelp && call.emojis.isNotEmpty(),
+                            enter = fadeIn(),
+                            exit = fadeOut()
+                        ) {
                             Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.Black.copy(alpha = 0.45f)
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0D1726).copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.35f)),
+                                modifier = Modifier.widthIn(max = 320.dp)
                             ) {
                                 Text(
-                                    text = timerText ?: call.statusSubtitle.ifBlank {
-                                        when (call.phase) {
-                                            TelegramCallPhase.DIALING -> "Requesting Telegram call..."
-                                            TelegramCallPhase.RINGING_INCOMING -> if (call.isVideo) "Incoming Telegram Video Call" else "Incoming Telegram Voice Call"
-                                            TelegramCallPhase.EXCHANGING_KEYS -> "Exchanging encryption keys..."
-                                            TelegramCallPhase.CONNECTING -> "Connecting P2P media..."
-                                            TelegramCallPhase.ACTIVE -> "00:00"
-                                            TelegramCallPhase.ENDED -> "Call ended"
-                                            TelegramCallPhase.ERROR -> "Call failed"
-                                        }
+                                    text = "If these 4 emojis match on ${call.peerName}'s screen, this Telegram call is end-to-end encrypted.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Center Content: Terminal Modal OR Telegram Avatar + Timer Stage
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when (call.phase) {
+                            TelegramCallPhase.ENDED -> {
+                                CallEndedRatingCard(
+                                    call = call,
+                                    onSubmitRating = { rating, comment ->
+                                        onSubmitRating(call.callId, rating, comment)
                                     },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (call.phase == TelegramCallPhase.ACTIVE) ext.success else ext.cyanAccent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    onDismiss = onDismiss
+                                )
+                            }
+                            TelegramCallPhase.ERROR -> {
+                                CallErrorCard(
+                                    peerName = call.peerName,
+                                    errorMessage = call.errorMessage ?: call.statusSubtitle.ifBlank { "Telegram call connection failed." },
+                                    onDismiss = onDismiss
+                                )
+                            }
+                            else -> {
+                                CallAvatarPulseStage(
+                                    call = call,
+                                    showAvatar = !showVideoSurface || call.phase == TelegramCallPhase.RINGING_INCOMING,
+                                    nowMs = nowMs,
+                                    compact = isCompactHeight
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom Call Action Bar (always anchored in viewport)
+                    when (call.phase) {
+                        TelegramCallPhase.RINGING_INCOMING -> {
+                            IncomingCallSwipeBar(
+                                isVideo = call.isVideo,
+                                onDecline = onEndOrDecline,
+                                onAccept = ::triggerAcceptWithPermissions,
+                                modifier = Modifier.padding(bottom = if (isCompactHeight) 2.dp else 10.dp)
+                            )
+                        }
+
+                        TelegramCallPhase.ENDED, TelegramCallPhase.ERROR -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        else -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(bottomControlSpacing),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = if (isCompactHeight) 2.dp else 8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = Color.White.copy(alpha = 0.09f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isCompactHeight) 10.dp else 14.dp,
+                                            vertical = if (isCompactHeight) 8.dp else 12.dp
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 12.dp else 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val actionButtonSize = if (isCompactHeight) 48 else 54
+                                        CallRoundAction(
+                                            icon = if (call.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                            label = if (call.isMicMuted) "Unmute" else "Mute",
+                                            containerColor = if (call.isMicMuted) Color.White else Color.White.copy(alpha = 0.14f),
+                                            iconTint = if (call.isMicMuted) Color(0xFF0A0D12) else Color.White,
+                                            testTag = "call_mute_btn",
+                                            sizeDp = actionButtonSize,
+                                            onClick = onToggleMute
+                                        )
+                                        CallRoundAction(
+                                            icon = if (call.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Outlined.VolumeDown,
+                                            label = if (call.isSpeakerOn) "Speaker" else "Earpiece",
+                                            containerColor = if (call.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.14f),
+                                            iconTint = if (call.isSpeakerOn) Color(0xFF0A0D12) else Color.White,
+                                            testTag = "call_speaker_btn",
+                                            sizeDp = actionButtonSize,
+                                            onClick = onToggleSpeaker
+                                        )
+                                        CallRoundAction(
+                                            icon = if (call.isCameraEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                                            label = if (call.isCameraEnabled) "Cam On" else "Video",
+                                            containerColor = if (call.isCameraEnabled) ext.cyanAccent else Color.White.copy(alpha = 0.14f),
+                                            iconTint = if (call.isCameraEnabled) Color(0xFF05070A) else Color.White,
+                                            testTag = "call_video_btn",
+                                            sizeDp = actionButtonSize,
+                                            onClick = {
+                                                if (!call.isCameraEnabled &&
+                                                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                                                ) {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                } else {
+                                                    onToggleCamera()
+                                                }
+                                            }
+                                        )
+                                        if (call.isCameraEnabled) {
+                                            CallRoundAction(
+                                                icon = Icons.Filled.Cameraswitch,
+                                                label = "Flip",
+                                                containerColor = Color.White.copy(alpha = 0.14f),
+                                                iconTint = Color.White,
+                                                testTag = "call_flip_camera_btn",
+                                                sizeDp = actionButtonSize,
+                                                onClick = onSwitchCamera
+                                            )
+                                        }
+                                    }
+                                }
+
+                                CallEndSlider(
+                                    onEndCall = onEndOrDecline
                                 )
                             }
                         }
                     }
                 }
-
-                // Bottom Call Action Bar
-                when (call.phase) {
-                    TelegramCallPhase.RINGING_INCOMING -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .padding(bottom = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CallRoundAction(
-                                icon = Icons.Filled.CallEnd,
-                                label = "Decline",
-                                containerColor = ext.danger,
-                                iconTint = Color.White,
-                                testTag = "call_decline_btn",
-                                sizeDp = 68,
-                                onClick = onEndOrDecline
-                            )
-                            CallRoundAction(
-                                icon = if (call.isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                                label = "Accept",
-                                containerColor = ext.success,
-                                iconTint = Color.White,
-                                testTag = "call_accept_btn",
-                                sizeDp = 68,
-                                onClick = {
-                                    val needed = buildList {
-                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                                            add(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                        if (call.isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                                            add(Manifest.permission.CAMERA)
-                                        }
-                                    }
-                                    if (needed.isEmpty()) {
-                                        onAccept(call.callId)
-                                    } else {
-                                        acceptPermissionsLauncher.launch(needed.toTypedArray())
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    TelegramCallPhase.ENDED, TelegramCallPhase.ERROR -> {
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-
-                    else -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(28.dp),
-                                color = Color.White.copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CallRoundAction(
-                                        icon = if (call.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                        label = if (call.isMicMuted) "Unmute" else "Mute",
-                                        containerColor = if (call.isMicMuted) Color.White else Color.White.copy(alpha = 0.14f),
-                                        iconTint = if (call.isMicMuted) Color(0xFF0A0D12) else Color.White,
-                                        testTag = "call_mute_btn",
-                                        sizeDp = 54,
-                                        onClick = onToggleMute
-                                    )
-                                    CallRoundAction(
-                                        icon = if (call.isSpeakerOn) Icons.Filled.VolumeUp else Icons.Outlined.VolumeDown,
-                                        label = "Speaker",
-                                        containerColor = if (call.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.14f),
-                                        iconTint = if (call.isSpeakerOn) Color(0xFF0A0D12) else Color.White,
-                                        testTag = "call_speaker_btn",
-                                        sizeDp = 54,
-                                        onClick = onToggleSpeaker
-                                    )
-                                    CallRoundAction(
-                                        icon = if (call.isCameraEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                                        label = if (call.isCameraEnabled) "Cam On" else "Video",
-                                        containerColor = if (call.isCameraEnabled) ext.cyanAccent else Color.White.copy(alpha = 0.14f),
-                                        iconTint = if (call.isCameraEnabled) Color(0xFF05070A) else Color.White,
-                                        testTag = "call_video_btn",
-                                        sizeDp = 54,
-                                        onClick = {
-                                            if (!call.isCameraEnabled &&
-                                                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-                                            ) {
-                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                            } else {
-                                                onToggleCamera()
-                                            }
-                                        }
-                                    )
-                                    if (call.isCameraEnabled) {
-                                        CallRoundAction(
-                                            icon = Icons.Filled.Cameraswitch,
-                                            label = "Flip",
-                                            containerColor = Color.White.copy(alpha = 0.14f),
-                                            iconTint = Color.White,
-                                            testTag = "call_flip_camera_btn",
-                                            sizeDp = 54,
-                                            onClick = onSwitchCamera
-                                        )
-                                    }
-                                }
-                            }
-
-                            CallRoundAction(
-                                icon = Icons.Filled.CallEnd,
-                                label = "End Call",
-                                containerColor = ext.danger,
-                                iconTint = Color.White,
-                                testTag = "call_end_btn",
-                                sizeDp = 66,
-                                onClick = onEndOrDecline
-                            )
-                        }
-                    }
-                }
             }
         }
-    }
-}
-
-@Composable
-private fun CallRoundAction(
-    icon: ImageVector,
-    label: String,
-    containerColor: Color,
-    iconTint: Color,
-    testTag: String,
-    sizeDp: Int,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(sizeDp.dp)
-                .minimumInteractiveComponentSize()
-                .clip(CircleShape)
-                .testTag(testTag)
-                .clickable(onClick = onClick),
-            shape = CircleShape,
-            color = containerColor
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = iconTint,
-                    modifier = Modifier.size((sizeDp * 0.44f).dp)
-                )
-            }
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.85f)
-        )
     }
 }
 
@@ -737,11 +679,4 @@ private fun CallErrorCard(
             }
         }
     }
-}
-
-private fun formatCallDuration(totalSeconds: Long): String {
-    val clamped = totalSeconds.coerceAtLeast(0L)
-    val mins = clamped / 60L
-    val secs = clamped % 60L
-    return String.format(Locale.US, "%02d:%02d", mins, secs)
 }
