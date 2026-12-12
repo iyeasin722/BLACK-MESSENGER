@@ -17,7 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
-import androidx.hilt.AndroidEntryPoint
+import dagger.hilt.android.AndroidEntryPoint
 import com.example.MainActivity
 import com.example.R
 import com.example.tdlib.ActiveCallUi
