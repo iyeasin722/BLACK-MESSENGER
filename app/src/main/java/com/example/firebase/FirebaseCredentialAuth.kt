@@ -1,5 +1,6 @@
 package com.example.firebase
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -8,7 +9,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
@@ -28,8 +28,18 @@ sealed interface GoogleAuthAttemptResult {
 object FirebaseCredentialAuth {
     private const val TAG = "FirebaseCredentialAuth"
 
+    @SuppressLint("DiscouragedApi")
     suspend fun signInWithGoogle(activityContext: Context): GoogleAuthAttemptResult {
-        val webClientId = activityContext.getString(R.string.default_web_client_id)
+        val webClientIdResId = activityContext.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            activityContext.packageName
+        )
+        val webClientId = if (webClientIdResId != 0) {
+            activityContext.getString(webClientIdResId).trim()
+        } else {
+            ""
+        }
         if (webClientId.isBlank()) {
             return GoogleAuthAttemptResult.Failure("Google OAuth web client ID is missing in build config.")
         }
