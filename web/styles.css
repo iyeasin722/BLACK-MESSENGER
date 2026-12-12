@@ -289,14 +289,28 @@ body {
   font-size: 0.82rem;
   font-weight: 600;
   margin-bottom: 1.15rem;
+  animation: statusPillPulse 3.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 .pulse-dot {
+  position: relative;
+  flex-shrink: 0;
   width: 8px;
   height: 8px;
   border-radius: 999px;
   background: var(--emerald);
   box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.2);
+  animation: pulseDotCore 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.pulse-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(34, 197, 94, 0.55);
+  animation: pulseDotRing 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
 }
 
 .hero-copy h1 {
@@ -357,6 +371,7 @@ body {
   background: rgba(34, 197, 94, 0.22);
   color: #4ade80;
   font-weight: 700;
+  animation: healthGlowPulse 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 .download-toast-copy {
@@ -404,6 +419,21 @@ body {
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0.25rem 0.7rem;
+  transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  animation: trustBadgePulse 3.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.trust-chip:nth-child(2) {
+  animation-delay: 0.6s;
+}
+
+.trust-chip:nth-child(3) {
+  animation-delay: 1.2s;
+}
+
+.trust-chip:hover {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--text-primary);
 }
 
 .meta-strip {
@@ -451,14 +481,29 @@ body {
 }
 
 .chip-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
   background: rgba(34, 197, 94, 0.14);
   color: #4ade80;
   border: 1px solid rgba(34, 197, 94, 0.35);
-  padding: 0.2rem 0.55rem;
+  padding: 0.2rem 0.6rem;
   border-radius: 999px;
   font-family: var(--font-mono);
   font-weight: 600;
   font-size: 0.7rem;
+  animation: healthGlowPulse 2.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.chip-live::before {
+  content: "";
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+  animation: liveDotPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 .preview-tabs {
@@ -555,6 +600,10 @@ body {
 
 .tg-chat-top span {
   font-size: 0.7rem;
+}
+
+.tg-chat-top .accent {
+  animation: liveTextPulse 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 .secret-name {
@@ -1028,5 +1077,104 @@ body {
   .mobile-sticky-info small {
     font-size: 0.74rem;
     color: var(--cyan-soft);
+  }
+}
+
+@keyframes pulseDotCore {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+  }
+  50% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0.12);
+  }
+}
+
+@keyframes pulseDotRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  75%,
+  100% {
+    transform: scale(2.5);
+    opacity: 0;
+  }
+}
+
+@keyframes statusPillPulse {
+  0%,
+  100% {
+    border-color: rgba(41, 182, 246, 0.3);
+    box-shadow: 0 0 0 0 rgba(41, 182, 246, 0);
+  }
+  50% {
+    border-color: rgba(103, 232, 249, 0.52);
+    box-shadow: 0 0 18px rgba(41, 182, 246, 0.14);
+  }
+}
+
+@keyframes liveDotPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.65);
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.78;
+    box-shadow: 0 0 12px rgba(74, 222, 128, 0.95);
+  }
+}
+
+@keyframes healthGlowPulse {
+  0%,
+  100% {
+    border-color: rgba(34, 197, 94, 0.35);
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+  50% {
+    border-color: rgba(74, 222, 128, 0.6);
+    box-shadow: 0 0 14px rgba(34, 197, 94, 0.22);
+  }
+}
+
+@keyframes trustBadgePulse {
+  0%,
+  100% {
+    border-color: var(--border);
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+  50% {
+    border-color: rgba(34, 197, 94, 0.34);
+    box-shadow: 0 0 12px rgba(34, 197, 94, 0.08);
+  }
+}
+
+@keyframes liveTextPulse {
+  0%,
+  100% {
+    opacity: 1;
+    text-shadow: 0 0 0 rgba(41, 182, 246, 0);
+  }
+  50% {
+    opacity: 0.75;
+    text-shadow: 0 0 10px rgba(41, 182, 246, 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill,
+  .pulse-dot,
+  .pulse-dot::after,
+  .download-toast-icon,
+  .trust-chip,
+  .chip-live,
+  .chip-live::before,
+  .tg-chat-top .accent {
+    animation: none;
   }
 }
