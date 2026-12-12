@@ -156,6 +156,15 @@ class VoiceAudioHelper @Inject constructor(
         _playbackState.value = VoicePlaybackState()
     }
 
+    fun stopAllForVoipCall() {
+        if (recorder != null || activeRecordingFile != null) {
+            cancelRecording()
+        }
+        if (mediaPlayer != null || _playbackState.value.isPlaying) {
+            stopPlayback()
+        }
+    }
+
     private fun startPlaybackTicker(mp: MediaPlayer, path: String) {
         playbackTickerJob?.cancel()
         playbackTickerJob = scope.launch {

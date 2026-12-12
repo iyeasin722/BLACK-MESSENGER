@@ -184,8 +184,14 @@ fun ChatDetailScreen(
         if (!audioOk) {
             micDeniedBanner = "Microphone permission is required for Telegram voice & video calls."
         } else if (req != null) {
-            micDeniedBanner = null
-            viewModel.startVoiceOrVideoCall(isVideo = req.second, userIdOverride = req.first)
+            val cameraOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val effectiveIsVideo = req.second && cameraOk
+            if (req.second && !cameraOk) {
+                micDeniedBanner = "Camera permission denied — starting Telegram voice-only call."
+            } else {
+                micDeniedBanner = null
+            }
+            viewModel.startVoiceOrVideoCall(isVideo = effectiveIsVideo, userIdOverride = req.first)
         }
     }
 

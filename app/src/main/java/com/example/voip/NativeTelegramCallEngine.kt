@@ -1,10 +1,7 @@
 package com.example.voip
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.pytgcalls.ConnectionState
 import io.github.pytgcalls.NTgCalls
@@ -125,7 +122,8 @@ object NoOpTelegramVoipEngine : TelegramVoipEngine {
 
 @Singleton
 class NtgCallsVoipEngine @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val callAudioRouter: CallAudioRouter
 ) : TelegramVoipEngine {
 
     private val lock = Any()
@@ -144,9 +142,38 @@ class NtgCallsVoipEngine @Inject constructor(
     @Volatile
     private var remoteVideoSink: VideoSink? = null
 
-    private var savedAudioMode: Int? = null
-    private var savedSpeakerState: Boolean? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var activeVoipCallId: Long? = null
+    @Volatile
+    private var userRequestedMute: Boolean = false
+    @Volatile
+    private var focusMutedTemporarily: Boolean = false
+
+    init {
+        callAudioRouter.setAudioFocusObserver { focusChange ->
+            val callId = activeVoipCallId ?: return@setAudioFocusObserver
+            val engine = nativeEngine ?: return@setAudioFocusObserver
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    if (!userRequestedMute && !focusMutedTemporarily) {
+                        focusMutedTemporarily = true
+                        runCatching { engine.mute(callId) }
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    focusMutedTemporarily = true
+                    runCatching { engine.mute(callId) }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    if (focusMutedTemporarily && !userRequestedMute) {
+                        focusMutedTemporarily = false
+                        runCatching { engine.unmute(callId) }
+                    }
+                }
+            }
+        }
+    }
 
     override val isEngineAvailable: Boolean
         get() = ensureEngine() != null
@@ -234,7 +261,10 @@ class NtgCallsVoipEngine @Inject constructor(
         val engine = ensureEngine()
             ?: return Result.failure(IllegalStateException("Native C++ NTgCalls engine failed to load."))
         return runCatching {
-            acquireCommunicationAudioRoute(speakerOn = isVideo)
+            activeVoipCallId = callId
+            userRequestedMute = false
+            focusMutedTemporarily = false
+            callAudioRouter.acquireCallAudioSession(speakerOn = isVideo)
             engine.createP2pCall(callId)
             engine.skipExchange(callId, encryptionKey, isOutgoing)
 
@@ -275,6 +305,8 @@ class NtgCallsVoipEngine @Inject constructor(
     }
 
     override fun setMicMuted(callId: Long, muted: Boolean) {
+        userRequestedMute = muted
+        if (!muted) focusMutedTemporarily = false
         val engine = nativeEngine ?: return
         runCatching {
             if (muted) engine.mute(callId) else engine.unmute(callId)
@@ -294,18 +326,18 @@ class NtgCallsVoipEngine @Inject constructor(
     }
 
     override fun setSpeakerphoneEnabled(enabled: Boolean) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching {
-            am.isSpeakerphoneOn = enabled
-        }
+        callAudioRouter.setSpeakerphoneEnabled(enabled)
     }
 
     override fun stopCall(callId: Long) {
+        activeVoipCallId = null
+        userRequestedMute = false
+        focusMutedTemporarily = false
         val engine = nativeEngine
         if (engine != null) {
             runCatching { engine.stop(callId) }
         }
-        releaseAudioRoute()
+        callAudioRouter.releaseCallAudioSession()
     }
 
     private fun applyStreamSources(
@@ -402,40 +434,10 @@ class NtgCallsVoipEngine @Inject constructor(
         }
     }
 
-    private fun acquireCommunicationAudioRoute(speakerOn: Boolean) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching {
-            if (savedAudioMode == null) savedAudioMode = am.mode
-            if (savedSpeakerState == null) savedSpeakerState = am.isSpeakerphoneOn
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            am.isSpeakerphoneOn = speakerOn
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest == null) {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .build()
-                audioFocusRequest = req
-                am.requestAudioFocus(req)
-            }
-        }
-    }
-
     private fun releaseAudioRoute() {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-                audioFocusRequest = null
-            }
-            savedSpeakerState?.let { am.isSpeakerphoneOn = it }
-            savedAudioMode?.let { am.mode = it }
-            savedSpeakerState = null
-            savedAudioMode = null
-        }
+        activeVoipCallId = null
+        userRequestedMute = false
+        focusMutedTemporarily = false
+        callAudioRouter.releaseCallAudioSession()
     }
 }

@@ -655,6 +655,7 @@ fun BlackMessengerNavHost(
                 ActiveCallOverlay(
                     call = currentCall,
                     onAccept = drawerViewModel::acceptCall,
+                    onAcceptVoiceOnly = drawerViewModel::acceptCallVoiceOnly,
                     onEndOrDecline = drawerViewModel::endOrDeclineCall,
                     onToggleMute = drawerViewModel::toggleCallMute,
                     onToggleSpeaker = drawerViewModel::toggleCallSpeaker,

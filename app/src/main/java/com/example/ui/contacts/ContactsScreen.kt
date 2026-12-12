@@ -672,9 +672,14 @@ fun ContactsScreen(
         val req = pendingCallTarget
         pendingCallTarget = null
         if (!audioOk) {
-            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_LONG).show()
         } else if (req != null) {
-            viewModel.startTelegramCall(req.first, req.second)
+            val cameraOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val effectiveVideo = req.second && cameraOk
+            if (req.second && !cameraOk) {
+                Toast.makeText(context, "Camera denied — placing Telegram voice call instead.", Toast.LENGTH_SHORT).show()
+            }
+            viewModel.startTelegramCall(req.first, effectiveVideo)
         }
     }
 

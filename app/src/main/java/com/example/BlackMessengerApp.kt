@@ -4,10 +4,19 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.example.voip.TelegramCallCoordinator
+import com.example.voip.TelegramCallNotificationHelper
 import dagger.hilt.android.HiltAndroidApp
+import javax.inject.Inject
 
 @HiltAndroidApp
 class BlackMessengerApp : Application() {
+
+    @Inject
+    lateinit var callCoordinator: TelegramCallCoordinator
+
+    @Inject
+    lateinit var callNotificationHelper: TelegramCallNotificationHelper
 
     override fun onCreate() {
         super.onCreate()
@@ -15,6 +24,8 @@ class BlackMessengerApp : Application() {
             org.webrtc.ContextUtils.initialize(applicationContext)
         }
         createNotificationChannels()
+        callNotificationHelper.ensureCallChannels()
+        callCoordinator.start()
     }
 
     private fun createNotificationChannels() {

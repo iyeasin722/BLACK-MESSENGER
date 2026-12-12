@@ -17,4 +17,16 @@
     <string name="telegram_mode_subtitle">Powered by Telegram MTProto</string>
     <string name="calls_future_notice">In-app Telegram voice and video calls run on Telegram\'s native C++ NTgCalls 3.0.5 WebRTC + Oboe engine with TDLib MTProto end-to-end encrypted P2P signaling.</string>
     <string name="contacts_permission_rationale">BLACK MESSENGER only reads device contacts locally when you grant permission so you can match people on your device. Nothing is uploaded automatically.</string>
+
+    <string name="call_channel_incoming_name">Incoming Telegram Calls</string>
+    <string name="call_channel_incoming_desc">High-priority incoming Telegram voice and video call alerts</string>
+    <string name="call_channel_ongoing_name">Active Telegram Calls</string>
+    <string name="call_channel_ongoing_desc">Ongoing Telegram voice and video call controls</string>
+    <string name="call_action_mute">Mute</string>
+    <string name="call_action_unmute">Unmute</string>
+    <string name="call_action_speaker">Speaker</string>
+    <string name="call_action_earpiece">Earpiece</string>
+    <string name="call_action_hangup">Hang up</string>
+    <string name="call_action_answer">Answer</string>
+    <string name="call_action_decline">Decline</string>
 </resources>

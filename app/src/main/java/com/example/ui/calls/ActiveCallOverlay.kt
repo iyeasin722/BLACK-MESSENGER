@@ -85,6 +85,7 @@ import org.webrtc.VideoSink
 fun ActiveCallOverlay(
     call: ActiveCallUi,
     onAccept: (Int) -> Unit,
+    onAcceptVoiceOnly: (Int) -> Unit = onAccept,
     onEndOrDecline: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
@@ -106,10 +107,18 @@ fun ActiveCallOverlay(
     ) { results ->
         val audioOk = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (audioOk) {
-            onAccept(call.callId)
+        if (!audioOk) {
+            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
+        val cameraOk = !call.isVideo ||
+            results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (call.isVideo && !cameraOk) {
+            Toast.makeText(context, "Camera permission denied — answering as Telegram voice call.", Toast.LENGTH_SHORT).show()
+            onAcceptVoiceOnly(call.callId)
         } else {
-            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_SHORT).show()
+            onAccept(call.callId)
         }
     }
 
@@ -119,7 +128,7 @@ fun ActiveCallOverlay(
         if (granted) {
             onToggleCamera()
         } else {
-            Toast.makeText(context, "Camera permission is required for Telegram video calls.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Camera permission denied — continuing in voice-only mode.", Toast.LENGTH_SHORT).show()
         }
     }
 

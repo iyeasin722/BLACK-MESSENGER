@@ -320,4 +320,92 @@ class TelegramCallVoipTest {
 
         scope.cancel()
     }
+
+    @Test
+    fun `incoming video call accepted voice-only starts NTgCalls without local video`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val voip = FakeTelegramVoipEngine()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = readyRepo(driver, voip, scope)
+
+        driver.emitCall(
+            Call(
+                id = 778,
+                uniqueId = 88778L,
+                userId = 404L,
+                isOutgoing = false,
+                isVideo = true,
+                state = CallStatePending(isCreated = true, isReceived = true)
+            )
+        )
+
+        assertTrue(repo.acceptIncomingCallVoiceOnly(778).isSuccess)
+        val afterAccept = repo.activeCall.value
+        assertNotNull(afterAccept)
+        assertFalse(afterAccept?.isCameraEnabled == true)
+        assertTrue(afterAccept?.isVoiceOnlyFallback == true)
+
+        driver.emitCall(
+            Call(
+                id = 778,
+                uniqueId = 88778L,
+                userId = 404L,
+                isOutgoing = false,
+                isVideo = true,
+                state = CallStateReady(
+                    protocol = CallProtocol(true, true, 65, 92, arrayOf("4.1.2")),
+                    servers = emptyArray(),
+                    config = "{}",
+                    encryptionKey = ByteArray(256) { 0x11 },
+                    emojis = arrayOf("🔥", "🚀", "🎧", "🛡"),
+                    allowP2p = true,
+                    isGroupCallSupported = false,
+                    customParameters = "{}"
+                )
+            )
+        )
+
+        assertEquals(1, voip.startedCalls.size)
+        assertFalse(voip.startedCalls.first().isVideo)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `microphone permission revocation during active call stops VoIP engine and discards call`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val voip = FakeTelegramVoipEngine()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = readyRepo(driver, voip, scope)
+
+        driver.emitCall(
+            Call(
+                id = 779,
+                uniqueId = 88779L,
+                userId = 404L,
+                isOutgoing = true,
+                isVideo = false,
+                state = CallStateReady(
+                    protocol = CallProtocol(true, true, 65, 92, arrayOf("4.1.2")),
+                    servers = emptyArray(),
+                    config = "{}",
+                    encryptionKey = ByteArray(256) { 0x11 },
+                    emojis = arrayOf("🔥", "🚀", "🎧", "🛡"),
+                    allowP2p = true,
+                    isGroupCallSupported = false,
+                    customParameters = "{}"
+                )
+            )
+        )
+        voip.emitConnectionState(779L, VoipConnectionState.CONNECTED)
+        assertEquals(TelegramCallPhase.ACTIVE, repo.activeCall.value?.phase)
+
+        repo.handleMicrophonePermissionRevoked()
+
+        assertTrue(voip.stoppedCallIds.contains(779L))
+        assertEquals(1, driver.discardedCalls.size)
+        assertEquals(TelegramCallPhase.ERROR, repo.activeCall.value?.phase)
+
+        scope.cancel()
+    }
 }

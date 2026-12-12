@@ -258,6 +258,7 @@ class TelegramRepository private constructor(
     private val startedNativeCallIds = ConcurrentHashMap.newKeySet<Int>()
     private val pendingSignalingByCallId = ConcurrentHashMap<Int, MutableList<ByteArray>>()
     private val callWasVideoMap = ConcurrentHashMap<Int, Boolean>()
+    private val voiceOnlyCallIds = ConcurrentHashMap.newKeySet<Int>()
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -3163,6 +3164,61 @@ class TelegramRepository private constructor(
         return driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
     }
 
+    suspend fun acceptIncomingCallVoiceOnly(callId: Int): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        voiceOnlyCallIds.add(callId)
+        val current = _activeCall.value
+        val proto = buildTdCallProtocol(voipEngine.getProtocol())
+        if (current != null && current.callId == callId) {
+            _activeCall.value = current.copy(
+                phase = TelegramCallPhase.EXCHANGING_KEYS,
+                isCameraEnabled = false,
+                isVoiceOnlyFallback = true,
+                statusSubtitle = "Accepting voice-only call..."
+            )
+        }
+        return driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+    }
+
+    fun fallbackToVoiceOnlyIfCameraDenied() {
+        val current = _activeCall.value ?: return
+        if (!current.isCameraEnabled && current.isVoiceOnlyFallback) return
+        voiceOnlyCallIds.add(current.callId)
+        _activeCall.value = current.copy(
+            isCameraEnabled = false,
+            isVoiceOnlyFallback = true
+        )
+        if (startedNativeCallIds.contains(current.callId)) {
+            voipEngine.setVideoEnabled(current.callId.toLong(), false, current.isUsingFrontCamera)
+        }
+    }
+
+    suspend fun handleMicrophonePermissionRevoked() {
+        val current = _activeCall.value ?: return
+        if (current.phase == TelegramCallPhase.ENDED || current.phase == TelegramCallPhase.ERROR) return
+        val callId = current.callId
+        val durationSec = current.connectedAtEpochMs?.let { started ->
+            ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
+        } ?: 0
+        val wasConnected = current.phase == TelegramCallPhase.ACTIVE || current.phase == TelegramCallPhase.CONNECTING
+        voipEngine.stopCall(callId.toLong())
+        startedNativeCallIds.remove(callId)
+        pendingSignalingByCallId.remove(callId)
+        voiceOnlyCallIds.remove(callId)
+        callWasVideoMap.remove(callId)
+        _activeCall.value = current.copy(
+            phase = TelegramCallPhase.ERROR,
+            errorMessage = "Microphone permission is required for Telegram calls.",
+            statusSubtitle = "Microphone permission revoked"
+        )
+        activeDriver?.discardCall(
+            callId = callId,
+            isDisconnected = !wasConnected,
+            duration = durationSec,
+            isVideo = false
+        )
+    }
+
     suspend fun endOrDeclineCall(): Result<Unit> {
         val current = _activeCall.value ?: return Result.success(Unit)
         val callId = current.callId
@@ -3173,6 +3229,7 @@ class TelegramRepository private constructor(
         voipEngine.stopCall(callId.toLong())
         startedNativeCallIds.remove(callId)
         pendingSignalingByCallId.remove(callId)
+        voiceOnlyCallIds.remove(callId)
 
         val driver = activeDriver
         if (driver != null && current.phase != TelegramCallPhase.ENDED && current.phase != TelegramCallPhase.ERROR) {
@@ -3206,10 +3263,14 @@ class TelegramRepository private constructor(
     fun toggleCallCamera() {
         val current = _activeCall.value ?: return
         val nextCamera = !current.isCameraEnabled
+        if (nextCamera) {
+            voiceOnlyCallIds.remove(current.callId)
+        }
         val nextSpeaker = if (nextCamera && !current.isSpeakerOn) true else current.isSpeakerOn
         _activeCall.value = current.copy(
             isVideo = current.isVideo || nextCamera,
             isCameraEnabled = nextCamera,
+            isVoiceOnlyFallback = if (nextCamera) false else current.isVoiceOnlyFallback,
             isSpeakerOn = nextSpeaker
         )
         voipEngine.setVideoEnabled(current.callId.toLong(), nextCamera, current.isUsingFrontCamera)
@@ -3371,10 +3432,11 @@ class TelegramRepository private constructor(
                             )
                         }
                     }
+                    val forceVoiceOnly = voiceOnlyCallIds.contains(call.id)
                     val connectRes = voipEngine.createAndConnectP2pCall(
                         callId = call.id.toLong(),
                         isOutgoing = call.isOutgoing,
-                        isVideo = base.isCameraEnabled || call.isVideo,
+                        isVideo = !forceVoiceOnly && (base.isCameraEnabled || call.isVideo),
                         encryptionKey = st.encryptionKey,
                         servers = servers,
                         libraryVersions = st.protocol.libraryVersions.toList(),
@@ -3390,6 +3452,7 @@ class TelegramRepository private constructor(
                     } else {
                         startedNativeCallIds.remove(call.id)
                         pendingSignalingByCallId.remove(call.id)
+                        voiceOnlyCallIds.remove(call.id)
                         val msg = connectRes.exceptionOrNull()?.message ?: "Failed to start native NTgCalls stream."
                         _activeCall.value = base.copy(
                             phase = TelegramCallPhase.ERROR,
@@ -3411,6 +3474,7 @@ class TelegramRepository private constructor(
                 startedNativeCallIds.remove(call.id)
                 pendingSignalingByCallId.remove(call.id)
                 callWasVideoMap.remove(call.id)
+                voiceOnlyCallIds.remove(call.id)
                 if (st.needRating) {
                     _activeCall.value = base.copy(
                         phase = TelegramCallPhase.ENDED,
@@ -3427,6 +3491,7 @@ class TelegramRepository private constructor(
                 startedNativeCallIds.remove(call.id)
                 pendingSignalingByCallId.remove(call.id)
                 callWasVideoMap.remove(call.id)
+                voiceOnlyCallIds.remove(call.id)
                 _activeCall.value = base.copy(
                     phase = TelegramCallPhase.ERROR,
                     errorMessage = st.error.message,

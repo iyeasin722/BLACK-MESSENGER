@@ -2,6 +2,11 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.ThemePreference
 import com.example.tdlib.ActiveCallUi
@@ -208,5 +214,116 @@ class ActiveCallOverlayUiTest {
         composeRule.onNodeWithTag("call_rate_star_4").performClick()
         composeRule.onNodeWithTag("call_rating_submit_btn").performClick()
         assertEquals(Triple(909, 4, ""), submittedRating)
+    }
+
+    private fun permissionResultOwner(results: Map<String, Boolean>): ActivityResultRegistryOwner {
+        val registry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?
+            ) {
+                @Suppress("UNCHECKED_CAST")
+                dispatchResult(requestCode, results as O)
+            }
+        }
+        return object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = registry
+        }
+    }
+
+    @Test
+    fun incomingVideoCallWithCameraDeniedAndMicGrantedFallsBackToVoiceOnly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(Manifest.permission.RECORD_AUDIO)
+        shadowApp.denyPermissions(Manifest.permission.CAMERA)
+
+        var fullAcceptCount = 0
+        var voiceOnlyAcceptId: Int? = null
+        val owner = permissionResultOwner(
+            mapOf(
+                Manifest.permission.RECORD_AUDIO to true,
+                Manifest.permission.CAMERA to false
+            )
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                    ActiveCallOverlay(
+                        call = ActiveCallUi(
+                            callId = 612,
+                            peerUserId = 9001L,
+                            peerName = "Amina Rahman",
+                            isOutgoing = false,
+                            isVideo = true,
+                            phase = TelegramCallPhase.RINGING_INCOMING
+                        ),
+                        onAccept = { fullAcceptCount++ },
+                        onAcceptVoiceOnly = { voiceOnlyAcceptId = it },
+                        onEndOrDecline = {},
+                        onToggleMute = {},
+                        onToggleSpeaker = {},
+                        onToggleCamera = {},
+                        onSwitchCamera = {},
+                        onAttachVideoSinks = { _, _ -> },
+                        onSubmitRating = { _, _, _ -> },
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("call_accept_btn").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, fullAcceptCount)
+        assertEquals(612, voiceOnlyAcceptId)
+    }
+
+    @Test
+    fun incomingCallWithoutMicrophonePermissionDoesNotAccept() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+
+        var acceptCount = 0
+        val owner = permissionResultOwner(
+            mapOf(
+                Manifest.permission.RECORD_AUDIO to false,
+                Manifest.permission.CAMERA to false
+            )
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                    ActiveCallOverlay(
+                        call = ActiveCallUi(
+                            callId = 613,
+                            peerUserId = 9001L,
+                            peerName = "Amina Rahman",
+                            isOutgoing = false,
+                            isVideo = false,
+                            phase = TelegramCallPhase.RINGING_INCOMING
+                        ),
+                        onAccept = { acceptCount++ },
+                        onAcceptVoiceOnly = { acceptCount++ },
+                        onEndOrDecline = {},
+                        onToggleMute = {},
+                        onToggleSpeaker = {},
+                        onToggleCamera = {},
+                        onSwitchCamera = {},
+                        onAttachVideoSinks = { _, _ -> },
+                        onSubmitRating = { _, _, _ -> },
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("call_accept_btn").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, acceptCount)
     }
 }

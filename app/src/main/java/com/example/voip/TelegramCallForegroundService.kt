@@ -1,0 +1,236 @@
+package com.example.voip
+
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.example.tdlib.ActiveCallUi
+import com.example.tdlib.TelegramCallPhase
+import com.example.tdlib.TelegramRepository
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+/**
+ * Android Foreground Service maintaining background execution for eligible active Telegram calls
+ * with dynamic microphone/camera foreground service types and CallStyle notifications.
+ */
+@AndroidEntryPoint
+class TelegramCallForegroundService : Service() {
+
+    @Inject
+    lateinit var telegramRepository: TelegramRepository
+
+    @Inject
+    lateinit var notificationHelper: TelegramCallNotificationHelper
+
+    internal var repositoryOverrideForTest: TelegramRepository? = null
+
+    private val activeRepository: TelegramRepository
+        get() = repositoryOverrideForTest ?: telegramRepository
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var observationJob: Job? = null
+    private var lastSyncedSignature: SyncSignature? = null
+    private var isPromotedForeground: Boolean = false
+
+    private data class SyncSignature(
+        val callId: Int,
+        val phase: TelegramCallPhase,
+        val isMicMuted: Boolean,
+        val isSpeakerOn: Boolean,
+        val isCameraEnabled: Boolean,
+        val connectedAtEpochMs: Long?,
+        val fgsTypes: Int,
+        val voiceOnlyFallback: Boolean
+    )
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val repo = activeRepository
+        when (intent?.action) {
+            ACTION_STOP_SERVICE -> {
+                stopServiceCleanly()
+                return START_NOT_STICKY
+            }
+            TelegramCallNotificationHelper.ACTION_END_CALL,
+            TelegramCallNotificationHelper.ACTION_DECLINE_CALL -> {
+                serviceScope.launch {
+                    repo.endOrDeclineCall()
+                    stopServiceCleanly()
+                }
+                return START_NOT_STICKY
+            }
+            TelegramCallNotificationHelper.ACTION_TOGGLE_MUTE -> {
+                repo.toggleCallMute()
+            }
+            TelegramCallNotificationHelper.ACTION_TOGGLE_SPEAKER -> {
+                repo.toggleCallSpeaker()
+            }
+        }
+
+        val current = repo.activeCall.value
+        if (!isEligibleForegroundCall(current)) {
+            if (!isPromotedForeground && CallPermissionsHelper.hasMicrophonePermission(this)) {
+                val transientFgsTypes = CallPermissionsHelper.computeForegroundServiceTypes(
+                    context = this,
+                    isCameraEnabled = false
+                )
+                runCatching {
+                    ServiceCompat.startForeground(
+                        this,
+                        TelegramCallNotificationHelper.CALL_NOTIFICATION_ID,
+                        notificationHelper.buildTransientStoppingNotification(),
+                        transientFgsTypes
+                    )
+                }
+            }
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        if (!promoteOrUpdateForeground(current!!, repo)) {
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        ensureActiveCallObserver(repo)
+        return START_NOT_STICKY
+    }
+
+    private fun ensureActiveCallObserver(repo: TelegramRepository) {
+        if (observationJob?.isActive == true) return
+        observationJob = serviceScope.launch {
+            repo.activeCall.collectLatest { call ->
+                if (!isEligibleForegroundCall(call)) {
+                    stopServiceCleanly()
+                } else {
+                    promoteOrUpdateForeground(call!!, repo)
+                }
+            }
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopServiceCleanly()
+    }
+
+    override fun onDestroy() {
+        isPromotedForeground = false
+        lastSyncedSignature = null
+        observationJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun promoteOrUpdateForeground(call: ActiveCallUi, repo: TelegramRepository): Boolean {
+        if (!CallPermissionsHelper.hasMicrophonePermission(this)) {
+            notificationHelper.cancelCallNotification()
+            return false
+        }
+
+        var effectiveCall = call
+        val cameraGranted = CallPermissionsHelper.hasCameraPermission(this)
+        if (effectiveCall.isCameraEnabled && !cameraGranted) {
+            repo.fallbackToVoiceOnlyIfCameraDenied()
+            effectiveCall = effectiveCall.copy(isCameraEnabled = false, isVoiceOnlyFallback = true)
+        }
+
+        val fgsTypes = CallPermissionsHelper.computeForegroundServiceTypes(
+            context = this,
+            isCameraEnabled = effectiveCall.isCameraEnabled
+        )
+        val signature = SyncSignature(
+            callId = effectiveCall.callId,
+            phase = effectiveCall.phase,
+            isMicMuted = effectiveCall.isMicMuted,
+            isSpeakerOn = effectiveCall.isSpeakerOn,
+            isCameraEnabled = effectiveCall.isCameraEnabled,
+            connectedAtEpochMs = effectiveCall.connectedAtEpochMs,
+            fgsTypes = fgsTypes,
+            voiceOnlyFallback = effectiveCall.isVoiceOnlyFallback
+        )
+        if (isPromotedForeground && lastSyncedSignature == signature) {
+            return true
+        }
+
+        val notification = notificationHelper.buildOngoingCallNotification(effectiveCall)
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                TelegramCallNotificationHelper.CALL_NOTIFICATION_ID,
+                notification,
+                fgsTypes
+            )
+            isPromotedForeground = true
+            lastSyncedSignature = signature
+            true
+        } catch (e: SecurityException) {
+            notificationHelper.postNotificationIfPermitted(notification)
+            false
+        } catch (e: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            ) {
+                notificationHelper.postNotificationIfPermitted(notification)
+                false
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun stopServiceCleanly() {
+        isPromotedForeground = false
+        lastSyncedSignature = null
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        notificationHelper.cancelCallNotification()
+        stopSelf()
+    }
+
+    companion object {
+        const val ACTION_SYNC_CALL = "com.example.voip.service.ACTION_SYNC_CALL"
+        const val ACTION_STOP_SERVICE = "com.example.voip.service.ACTION_STOP_SERVICE"
+
+        fun isEligibleForegroundCall(call: ActiveCallUi?): Boolean {
+            if (call == null) return false
+            return when (call.phase) {
+                TelegramCallPhase.DIALING,
+                TelegramCallPhase.EXCHANGING_KEYS,
+                TelegramCallPhase.CONNECTING,
+                TelegramCallPhase.ACTIVE -> true
+                TelegramCallPhase.RINGING_INCOMING,
+                TelegramCallPhase.ENDED,
+                TelegramCallPhase.ERROR -> false
+            }
+        }
+
+        fun startOrUpdate(context: Context): Result<Unit> {
+            val intent = Intent(context, TelegramCallForegroundService::class.java).apply {
+                action = ACTION_SYNC_CALL
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, TelegramCallForegroundService::class.java))
+            }
+        }
+    }
+}

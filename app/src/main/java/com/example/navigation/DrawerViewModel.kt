@@ -243,6 +243,12 @@ class DrawerViewModel @Inject constructor(
         }
     }
 
+    fun acceptCallVoiceOnly(callId: Int) {
+        viewModelScope.launch {
+            telegramRepository.acceptIncomingCallVoiceOnly(callId)
+        }
+    }
+
     fun endOrDeclineCall() {
         viewModelScope.launch {
             telegramRepository.endOrDeclineCall()

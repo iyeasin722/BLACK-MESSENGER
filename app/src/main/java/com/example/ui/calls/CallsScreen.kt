@@ -119,11 +119,22 @@ fun CallsScreen(
         val req = pendingRequest
         pendingRequest = null
         if (!audioGranted) {
-            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Microphone permission is required for Telegram calls.", Toast.LENGTH_LONG).show()
             return@rememberLauncherForActivityResult
         }
         if (req != null) {
-            executePendingRequest(req)
+            val cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val effectiveReq = when (req) {
+                is PendingCallRequest.ByUserId -> if (req.isVideo && !cameraGranted) {
+                    Toast.makeText(context, "Camera denied — placing Telegram voice call instead.", Toast.LENGTH_SHORT).show()
+                    req.copy(isVideo = false)
+                } else req
+                is PendingCallRequest.ByPhone -> if (req.isVideo && !cameraGranted) {
+                    Toast.makeText(context, "Camera denied — placing Telegram voice call instead.", Toast.LENGTH_SHORT).show()
+                    req.copy(isVideo = false)
+                } else req
+            }
+            executePendingRequest(effectiveReq)
         }
     }
 

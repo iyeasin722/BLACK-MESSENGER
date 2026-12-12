@@ -279,7 +279,8 @@ data class ActiveCallUi(
     val connectedAtEpochMs: Long? = null,
     val statusSubtitle: String = "",
     val errorMessage: String? = null,
-    val discardNeedRating: Boolean = false
+    val discardNeedRating: Boolean = false,
+    val isVoiceOnlyFallback: Boolean = false
 )
 
 enum class TdLibTransferDirection {
