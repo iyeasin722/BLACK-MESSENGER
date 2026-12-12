@@ -88,6 +88,9 @@ import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMonolithMark
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
+import com.example.core.designsystem.OtpCountdownBadge
+import com.example.core.designsystem.OtpCountdownResendButton
+import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.ui.auth.CountryPickerBottomSheet
@@ -608,30 +611,42 @@ private fun TelegramOnboardingAuthStep(
                             .fillMaxWidth()
                             .testTag("onboarding_otp_input")
                     )
-                    Button(
+                    OtpVerifyPulseButton(
+                        text = if (authUiState.isSubmitting) "Verifying..." else "Verify Code",
                         onClick = authViewModel::submitOtp,
                         enabled = !authUiState.isSubmitting,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
-                    ) {
-                        Text(if (authUiState.isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
+                        isSubmitting = authUiState.isSubmitting,
+                        isCodeReady = authUiState.otpInput.length >= 5,
+                        accent = ext.cyanAccent,
+                        onAccent = onAccent,
+                        buttonHeight = 52.dp,
+                        cornerRadius = 14.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        buttonTestTag = "onboarding_submit_otp_btn"
+                    )
+                    if (!auth.canResend && authUiState.resendCountdownSec > 0) {
+                        OtpCountdownBadge(
+                            countdownSec = authUiState.resendCountdownSec,
+                            accent = ext.cyanAccent
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (auth.canResend) {
-                            OutlinedButton(
+                            OtpCountdownResendButton(
+                                countdownSec = authUiState.resendCountdownSec,
+                                isSubmitting = authUiState.isSubmitting,
+                                accent = ext.cyanAccent,
                                 onClick = authViewModel::resendCode,
-                                enabled = !authUiState.isSubmitting && authUiState.resendCountdownSec == 0,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (authUiState.resendCountdownSec > 0) "Resend (${authUiState.resendCountdownSec}s)" else "Resend Code")
-                            }
+                                modifier = Modifier.weight(1f),
+                                buttonTestTag = "onboarding_resend_otp_btn"
+                            )
                         }
                         OutlinedButton(
                             onClick = authViewModel::recheckEnvironment,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
                         ) {
                             Text("Change Number")
                         }

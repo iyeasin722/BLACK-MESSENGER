@@ -112,6 +112,8 @@ import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.model.ThemePreference
+import com.example.tdlib.CountryDialEntry
+import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
@@ -131,7 +133,7 @@ fun SettingsScreen(
     onOpenArchitecture: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onOpenCalls: () -> Unit = {},
-    onAddAccount: () -> Unit = onOpenTelegramAuth,
+    onAddAccount: (() -> Unit)? = null,
     onOpenCloudSync: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     updateViewModel: AppUpdateViewModel = hiltViewModel()
@@ -203,10 +205,29 @@ fun SettingsScreen(
         onOpenCalls = onOpenCalls,
         onOpenArchitecture = onOpenArchitecture,
         onReplayOnboarding = { viewModel.replayOnboarding(onReplayOnboarding) },
-        onAddAccount = onAddAccount,
+        onAddAccount = onAddAccount ?: viewModel::startAddTelegramAccountInSettings,
         onSwitchAccount = viewModel::switchAccount,
         onRemoveAccount = viewModel::removeAccount,
-        onOpenCloudSync = onOpenCloudSync
+        onOpenCloudSync = onOpenCloudSync,
+        onSelectAuthCountry = viewModel::selectAuthCountry,
+        onAuthPhoneChange = viewModel::updateAuthPhone,
+        onSubmitAuthPhone = viewModel::submitTelegramPhoneNumber,
+        onAuthOtpChange = viewModel::updateAuthOtp,
+        onSubmitAuthOtp = viewModel::submitTelegramOtp,
+        onResendAuthOtp = viewModel::resendTelegramOtp,
+        onEditAuthPhone = viewModel::editTelegramPhoneNumber,
+        onAuthEmailChange = viewModel::updateAuthEmail,
+        onSubmitAuthEmail = viewModel::submitTelegramEmail,
+        onAuthEmailCodeChange = viewModel::updateAuthEmailCode,
+        onSubmitAuthEmailCode = viewModel::submitTelegramEmailCode,
+        onAuthFirstNameChange = viewModel::updateAuthRegistrationFirstName,
+        onAuthLastNameChange = viewModel::updateAuthRegistrationLastName,
+        onSubmitAuthRegistration = viewModel::submitTelegramRegistration,
+        onAuthPasswordChange = viewModel::updateAuthPassword,
+        onSubmitAuthPassword = viewModel::submitTelegramTwoFactorPassword,
+        onRestartAuthSession = viewModel::restartTdLibAuthSession,
+        onCancelAddAccount = viewModel::cancelAddTelegramAccountInSettings,
+        onDismissAuthError = viewModel::dismissAuthError
     )
 }
 
@@ -239,7 +260,26 @@ fun SettingsContent(
     onAddAccount: () -> Unit = onOpenTelegramAuth,
     onSwitchAccount: (String) -> Unit = {},
     onRemoveAccount: (String) -> Unit = {},
-    onOpenCloudSync: () -> Unit = {}
+    onOpenCloudSync: () -> Unit = {},
+    onSelectAuthCountry: (CountryDialEntry) -> Unit = {},
+    onAuthPhoneChange: (String) -> Unit = {},
+    onSubmitAuthPhone: () -> Unit = {},
+    onAuthOtpChange: (String) -> Unit = {},
+    onSubmitAuthOtp: () -> Unit = {},
+    onResendAuthOtp: () -> Unit = {},
+    onEditAuthPhone: () -> Unit = {},
+    onAuthEmailChange: (String) -> Unit = {},
+    onSubmitAuthEmail: () -> Unit = {},
+    onAuthEmailCodeChange: (String) -> Unit = {},
+    onSubmitAuthEmailCode: () -> Unit = {},
+    onAuthFirstNameChange: (String) -> Unit = {},
+    onAuthLastNameChange: (String) -> Unit = {},
+    onSubmitAuthRegistration: () -> Unit = {},
+    onAuthPasswordChange: (String) -> Unit = {},
+    onSubmitAuthPassword: () -> Unit = {},
+    onRestartAuthSession: () -> Unit = {},
+    onCancelAddAccount: () -> Unit = {},
+    onDismissAuthError: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -350,14 +390,20 @@ fun SettingsContent(
                     }
                 }
 
-                // Profile & Multi-Account Identity Card
-                if (queryTrimmed.isEmpty() || matches("Account", "Switch", "Add", state.telegramDisplayName)) {
+                // Profile, TDLib Phone/OTP Authentication & Multi-Account Identity Card
+                if (queryTrimmed.isEmpty() || matches("Account", "Switch", "Add", "Phone", "OTP", "Sign In", "Login", "Telegram", state.telegramDisplayName)) {
                     item {
                         SettingsGroupCard(surfaceColor = groupCardSurface) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenTelegramAuth() }
+                                    .clickable {
+                                        if (state.tdLibConnected) {
+                                            showEditProfileDialog = true
+                                        } else {
+                                            onOpenTelegramAuth()
+                                        }
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -404,7 +450,32 @@ fun SettingsContent(
                                 }
                             }
 
-                            if (state.accounts.isNotEmpty() || state.tdLibConnected) {
+                            if (state.tdAuthState !is TdLibAuthState.Ready) {
+                                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                                SettingsTelegramAuthSection(
+                                    state = state,
+                                    onSelectCountry = onSelectAuthCountry,
+                                    onPhoneChange = onAuthPhoneChange,
+                                    onSubmitPhone = onSubmitAuthPhone,
+                                    onOtpChange = onAuthOtpChange,
+                                    onSubmitOtp = onSubmitAuthOtp,
+                                    onResendOtp = onResendAuthOtp,
+                                    onEditPhone = onEditAuthPhone,
+                                    onEmailChange = onAuthEmailChange,
+                                    onSubmitEmail = onSubmitAuthEmail,
+                                    onEmailCodeChange = onAuthEmailCodeChange,
+                                    onSubmitEmailCode = onSubmitAuthEmailCode,
+                                    onFirstNameChange = onAuthFirstNameChange,
+                                    onLastNameChange = onAuthLastNameChange,
+                                    onSubmitRegistration = onSubmitAuthRegistration,
+                                    onPasswordChange = onAuthPasswordChange,
+                                    onSubmitPassword = onSubmitAuthPassword,
+                                    onRestartSession = onRestartAuthSession,
+                                    onCancelAddAccount = onCancelAddAccount,
+                                    onDismissAuthError = onDismissAuthError,
+                                    onOpenFullAuth = onOpenTelegramAuth
+                                )
+                            } else if (state.accounts.isNotEmpty() || state.tdLibConnected) {
                                 HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                                 TelegramMultiAccountSection(
                                     accounts = state.accounts,

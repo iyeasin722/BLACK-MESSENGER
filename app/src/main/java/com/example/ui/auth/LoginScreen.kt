@@ -104,6 +104,9 @@ import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
+import com.example.core.designsystem.OtpCountdownBadge
+import com.example.core.designsystem.OtpCountdownResendButton
+import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.core.model.ThemePreference
 import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthState
@@ -912,22 +915,19 @@ private fun VerificationCodeStep(
             )
         }
 
-        Button(
+        OtpVerifyPulseButton(
+            text = if (isSubmitting) "Verifying..." else "Verify Code",
             onClick = onSubmitOtp,
             enabled = !isSubmitting,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .minimumInteractiveComponentSize()
-                .testTag("login_submit_otp_btn"),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = accent,
-                contentColor = onAccent
-            )
-        ) {
-            Text(if (isSubmitting) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
-        }
+            isSubmitting = isSubmitting,
+            isCodeReady = otpInput.length >= digitBoxCount,
+            accent = accent,
+            onAccent = onAccent,
+            buttonHeight = 52.dp,
+            cornerRadius = 14.dp,
+            modifier = Modifier.fillMaxWidth(),
+            buttonTestTag = "login_submit_otp_btn"
+        )
 
         if (!canResend) {
             Text(
@@ -936,6 +936,12 @@ private fun VerificationCodeStep(
                 color = ext.subtleText,
                 textAlign = TextAlign.Center
             )
+            if (resendCountdownSec > 0) {
+                OtpCountdownBadge(
+                    countdownSec = resendCountdownSec,
+                    accent = accent
+                )
+            }
         }
 
         Row(
@@ -943,24 +949,14 @@ private fun VerificationCodeStep(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (canResend) {
-                OutlinedButton(
+                OtpCountdownResendButton(
+                    countdownSec = resendCountdownSec,
+                    isSubmitting = isSubmitting,
+                    accent = accent,
                     onClick = onResendCode,
-                    enabled = !isSubmitting && resendCountdownSec == 0,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("login_resend_code_btn")
-                ) {
-                    Text(
-                        text = if (resendCountdownSec > 0) {
-                            "Resend (${resendCountdownSec}s)"
-                        } else {
-                            "Resend Code"
-                        },
-                        maxLines = 1
-                    )
-                }
+                    modifier = Modifier.weight(1f),
+                    buttonTestTag = "login_resend_code_btn"
+                )
             }
 
             OutlinedButton(

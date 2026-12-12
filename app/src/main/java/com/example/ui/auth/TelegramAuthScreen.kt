@@ -76,6 +76,9 @@ import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
+import com.example.core.designsystem.OtpCountdownBadge
+import com.example.core.designsystem.OtpCountdownResendButton
+import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.core.designsystem.SectionHeader
 import com.example.tdlib.TdLibAuthState
 import com.example.ui.theme.LocalBlackExtendedColors
@@ -367,33 +370,35 @@ fun TelegramAuthScreen(
                                         .fillMaxWidth()
                                         .testTag("tg_otp_input")
                                 )
-                                Button(
+                                OtpVerifyPulseButton(
+                                    text = if (state.isSubmitting) "Verifying..." else "Verify OTP",
                                     onClick = viewModel::submitOtp,
                                     enabled = !state.isSubmitting,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("tg_submit_otp_btn"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
-                                ) {
-                                    Text(if (state.isSubmitting) "Verifying..." else "Verify OTP", fontWeight = FontWeight.Bold)
+                                    isSubmitting = state.isSubmitting,
+                                    isCodeReady = state.otpInput.length >= 5,
+                                    accent = accent,
+                                    onAccent = onAccent,
+                                    buttonHeight = 52.dp,
+                                    cornerRadius = 14.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    buttonTestTag = "tg_submit_otp_btn"
+                                )
+                                if (!auth.canResend && state.resendCountdownSec > 0) {
+                                    OtpCountdownBadge(
+                                        countdownSec = state.resendCountdownSec,
+                                        accent = accent
+                                    )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (auth.canResend) {
-                                        OutlinedButton(
+                                        OtpCountdownResendButton(
+                                            countdownSec = state.resendCountdownSec,
+                                            isSubmitting = state.isSubmitting,
+                                            accent = accent,
                                             onClick = viewModel::resendCode,
-                                            enabled = !state.isSubmitting && state.resendCountdownSec == 0,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .minimumInteractiveComponentSize()
-                                        ) {
-                                            Text(
-                                                if (state.resendCountdownSec > 0) "Resend (${state.resendCountdownSec}s)" else "Resend Code"
-                                            )
-                                        }
+                                            modifier = Modifier.weight(1f),
+                                            buttonTestTag = "tg_resend_otp_btn"
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::recheckEnvironment,

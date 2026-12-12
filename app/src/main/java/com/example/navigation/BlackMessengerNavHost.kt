@@ -483,11 +483,6 @@ fun BlackMessengerNavHost(
                                     }
                                 },
                                 onOpenCalls = { navController.navigate(CallsRoute) },
-                                onAddAccount = {
-                                    drawerViewModel.startAddAccount {
-                                        navController.navigate(LoginRoute) { launchSingleTop = true }
-                                    }
-                                },
                                 onOpenCloudSync = {
                                     navController.navigate(CloudSyncRoute) { launchSingleTop = true }
                                 }

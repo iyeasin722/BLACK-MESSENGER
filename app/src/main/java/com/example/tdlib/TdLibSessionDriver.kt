@@ -718,7 +718,7 @@ class TdlCoroutinesSessionDriver(
         payload = payload
     )
 
-    private fun buildWebAppOpenParameters(): WebAppOpenParameters = WebAppOpenParameters(
+    internal fun buildWebAppOpenParameters(): WebAppOpenParameters = WebAppOpenParameters(
         theme = ThemeParameters(
             backgroundColor = 0x0B0F14,
             secondaryBackgroundColor = 0x111722,
@@ -736,9 +736,13 @@ class TdlCoroutinesSessionDriver(
             buttonColor = 0x33D6FF,
             buttonTextColor = 0x05080D
         ),
-        applicationName = "BLACK MESSENGER",
+        applicationName = TELEGRAM_WEB_APP_PLATFORM,
         mode = WebAppOpenModeFullSize()
     )
+
+    internal companion object {
+        const val TELEGRAM_WEB_APP_PLATFORM = "android"
+    }
 
     override suspend fun openWebApp(chatId: Long, botUserId: Long, url: String): TdlResult<WebAppInfo> =
         client.openWebApp(

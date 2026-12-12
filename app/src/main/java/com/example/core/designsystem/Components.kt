@@ -43,10 +43,14 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -58,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -66,6 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -791,3 +798,257 @@ fun SectionHeader(
         }
     }
 }
+
+/**
+ * Primary OTP code verification CTA with a smooth, GPU-composited halo and gentle scale pulse.
+ */
+@Composable
+fun OtpVerifyPulseButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    isSubmitting: Boolean,
+    isCodeReady: Boolean,
+    accent: Color,
+    onAccent: Color,
+    modifier: Modifier = Modifier,
+    buttonHeight: Dp = 52.dp,
+    cornerRadius: Dp = 14.dp,
+    buttonTestTag: String? = null
+) {
+    val transition = rememberInfiniteTransition(label = "otp_verify_pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (isCodeReady) 1250 else 1850,
+                easing = FastOutSlowInEasing
+            ),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "otp_verify_pulse_progress"
+    )
+
+    val shouldPulse = enabled && !isSubmitting
+    val pulseScale = if (!shouldPulse) {
+        1f
+    } else if (isCodeReady) {
+        1f + 0.020f * pulse
+    } else {
+        1f + 0.008f * pulse
+    }
+    val glowAlpha = if (!shouldPulse) {
+        0f
+    } else if (isCodeReady) {
+        0.18f + 0.28f * pulse
+    } else {
+        0.06f + 0.12f * pulse
+    }
+    val glowSpreadFactor = if (isCodeReady) 5.dp else 3.dp
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pulseScale
+                scaleY = pulseScale
+            }
+            .drawBehind {
+                if (glowAlpha > 0f) {
+                    val spreadPx = glowSpreadFactor.toPx() * (0.45f + 0.55f * pulse)
+                    val radiusPx = cornerRadius.toPx() + spreadPx * 0.5f
+                    drawRoundRect(
+                        color = accent.copy(alpha = glowAlpha),
+                        topLeft = Offset(-spreadPx * 0.5f, -spreadPx * 0.5f),
+                        size = androidx.compose.ui.geometry.Size(
+                            width = size.width + spreadPx,
+                            height = size.height + spreadPx
+                        ),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(width = (1.6.dp + 1.4.dp * pulse).toPx())
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val buttonModifier = Modifier
+            .fillMaxWidth()
+            .height(buttonHeight)
+            .minimumInteractiveComponentSize()
+            .let { if (buttonTestTag != null) it.testTag(buttonTestTag) else it }
+
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            shape = RoundedCornerShape(cornerRadius),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = onAccent
+            ),
+            modifier = buttonModifier
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = onAccent
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * OTP resend action button featuring a pulsing countdown timer indicator while cooling down
+ * and a gentle ready pulse once the user can request a new code.
+ */
+@Composable
+fun OtpCountdownResendButton(
+    countdownSec: Int,
+    isSubmitting: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    buttonTestTag: String? = null
+) {
+    val ext = LocalBlackExtendedColors.current
+    val isCountingDown = countdownSec > 0
+    val isReady = !isCountingDown && !isSubmitting
+
+    val transition = rememberInfiniteTransition(label = "otp_countdown_pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (isCountingDown) 1000 else 1500,
+                easing = FastOutSlowInEasing
+            ),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "otp_countdown_pulse_progress"
+    )
+
+    val scale = when {
+        isCountingDown -> 1f + 0.012f * pulse
+        isReady -> 1f + 0.015f * pulse
+        else -> 1f
+    }
+    val borderColor = when {
+        isCountingDown -> accent.copy(alpha = 0.24f + 0.30f * pulse)
+        isReady -> accent.copy(alpha = 0.45f + 0.40f * pulse)
+        else -> ext.cardBorder
+    }
+    val contentAlpha = if (isCountingDown) 0.72f + 0.28f * pulse else 1f
+    val contentTint = if (isCountingDown) accent.copy(alpha = contentAlpha) else accent
+
+    val buttonModifier = modifier
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .minimumInteractiveComponentSize()
+        .let { if (buttonTestTag != null) it.testTag(buttonTestTag) else it }
+
+    OutlinedButton(
+        onClick = onClick,
+        enabled = isReady,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = if (isReady || isCountingDown) 1.2.dp else 1.dp,
+            color = borderColor
+        ),
+        modifier = buttonModifier
+    ) {
+        if (isCountingDown) {
+            Icon(
+                imageVector = Icons.Filled.Timer,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer {
+                        val iconScale = 0.90f + 0.16f * pulse
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Resend (${countdownSec}s)",
+                color = ext.subtleText.copy(alpha = contentAlpha),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = "Resend Code",
+                color = accent,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Compact pulsing countdown pill shown when TDLib enforces a wait timer without a resend button.
+ */
+@Composable
+fun OtpCountdownBadge(
+    countdownSec: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    if (countdownSec <= 0) return
+    val ext = LocalBlackExtendedColors.current
+    val transition = rememberInfiniteTransition(label = "otp_countdown_badge_pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "otp_badge_progress"
+    )
+    Surface(
+        modifier = modifier.graphicsLayer {
+            val s = 1f + 0.018f * pulse
+            scaleX = s
+            scaleY = s
+        },
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.08f + 0.08f * pulse),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f + 0.35f * pulse))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Timer,
+                contentDescription = null,
+                tint = accent.copy(alpha = 0.7f + 0.3f * pulse),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Code active • ${countdownSec}s",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = ext.subtleText.copy(alpha = 0.78f + 0.22f * pulse),
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+

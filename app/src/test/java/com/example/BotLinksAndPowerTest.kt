@@ -256,4 +256,9 @@ class BotLinksAndPowerTest {
         assertTrue(refreshedPoll.options[0].isChosen)
         scope.cancel()
     }
+
+    @Test
+    fun `TdlCoroutinesSessionDriver uses valid Telegram android platform for WebApp launches`() {
+        assertEquals("android", com.example.tdlib.TdlCoroutinesSessionDriver.TELEGRAM_WEB_APP_PLATFORM)
+    }
 }
