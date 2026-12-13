@@ -131,8 +131,8 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)
           PKG_ID=$("${BUILD_TOOLS_DIR}/aapt2" dump badging "$APK_PATH" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p")
           echo "Verified package ID: ${PKG_ID}"
-          if [ "$PKG_ID" != "com.aistudio.blackmessenger.yxz94k" ]; then
-            echo "::error::Unexpected package ID '${PKG_ID}' in AndroidManifest.xml."
+          if [ "$PKG_ID" != "com.aistudio.blackmessenger.yxz94k.debug" ]; then
+            echo "::error::Unexpected package ID '${PKG_ID}' in AndroidManifest.xml (expected 'com.aistudio.blackmessenger.yxz94k.debug')."
             exit 1
           fi
 
