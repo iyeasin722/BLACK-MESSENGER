@@ -101,7 +101,9 @@ class TelegramCallForegroundService : Service() {
         }
 
         if (!promoteOrUpdateForeground(current!!, repo)) {
-            stopServiceCleanly()
+            stopServiceCleanly(
+                cancelNotification = !CallPermissionsHelper.hasMicrophonePermission(this)
+            )
             return START_NOT_STICKY
         }
 
@@ -191,13 +193,20 @@ class TelegramCallForegroundService : Service() {
         }
     }
 
-    private fun stopServiceCleanly() {
+    private fun stopServiceCleanly(cancelNotification: Boolean = true) {
         isPromotedForeground = false
         lastSyncedSignature = null
         runCatching {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            val flags = if (cancelNotification) {
+                ServiceCompat.STOP_FOREGROUND_REMOVE
+            } else {
+                ServiceCompat.STOP_FOREGROUND_DETACH
+            }
+            ServiceCompat.stopForeground(this, flags)
         }
-        notificationHelper.cancelCallNotification()
+        if (cancelNotification) {
+            notificationHelper.cancelCallNotification()
+        }
         stopSelf()
     }
 
