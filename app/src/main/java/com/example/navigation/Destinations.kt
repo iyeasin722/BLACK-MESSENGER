@@ -57,3 +57,9 @@ data object ArchitectureRoute
 
 @Serializable
 data object CloudSyncRoute
+
+@Serializable
+data class VideoPlayerRoute(
+    val initialVideoKey: String? = null
+)
+

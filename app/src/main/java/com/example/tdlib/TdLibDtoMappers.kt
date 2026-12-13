@@ -317,7 +317,8 @@ internal object TdLibDtoMappers {
             draftText = draftText,
             draftReplyToMessageId = draftReplyToId,
             messageAutoDeleteTimeSec = chat.messageAutoDeleteTime,
-            folderIds = folderIds
+            folderIds = folderIds,
+            hasProtectedContent = chat.hasProtectedContent
         )
     }
 
@@ -454,6 +455,7 @@ internal object TdLibDtoMappers {
             lastReadOutboxMessageId > 0L &&
             message.id <= lastReadOutboxMessageId
 
+        val chatProtected = chatsById[message.chatId]?.hasProtectedContent == true || !message.canBeSaved
         return TdLibMessage(
             id = message.id,
             chatId = message.chatId,
@@ -476,7 +478,8 @@ internal object TdLibDtoMappers {
             inlineKeyboardRows = inlineRows,
             poll = mappedPoll,
             viaBotUserId = message.viaBotUserId,
-            isScheduled = message.schedulingState != null
+            isScheduled = message.schedulingState != null,
+            hasProtectedContent = chatProtected
         )
     }
 
@@ -710,12 +713,20 @@ internal object TdLibDtoMappers {
         else -> null
     }
 
+    fun extractStoryVideoFile(story: Story): File? = when (val content = story.content) {
+        is StoryContentVideo -> content.video.video
+        else -> null
+    }
+
     fun mapStory(
         story: Story,
         downloadedPaths: Map<Int, String> = emptyMap()
     ): TdLibProfileStoryUi {
         val previewFile = extractStoryPreviewFile(story)
+        val videoContent = (story.content as? StoryContentVideo)?.video
+        val videoFile = videoContent?.video
         val localPath = completedFilePath(previewFile) ?: previewFile?.id?.let { downloadedPaths[it] }
+        val videoLocalPath = completedFilePath(videoFile) ?: videoFile?.id?.let { downloadedPaths[it] }
         val kind = if (story.content is StoryContentVideo) {
             ProfileStoryMediaKind.VIDEO
         } else {
@@ -727,6 +738,11 @@ internal object TdLibDtoMappers {
             mediaKind = kind,
             previewLocalPath = localPath,
             mediaFileId = previewFile?.id,
+            videoFileId = videoFile?.id,
+            videoLocalPath = videoLocalPath,
+            durationSec = videoContent?.duration?.toInt()?.coerceAtLeast(0) ?: 0,
+            width = videoContent?.width ?: 0,
+            height = videoContent?.height ?: 0,
             caption = story.caption.text,
             dateSec = story.date,
             isPostedToProfile = story.isPostedToChatPage,
@@ -946,7 +962,10 @@ internal object TdLibDtoMappers {
                 name = v.fileName.ifBlank { "video_${v.video.id}.mp4" },
                 mime = v.mimeType.ifBlank { "video/mp4" },
                 voiceDuration = v.duration.takeIf { it > 0 },
-                thumbFile = v.thumbnail?.file
+                thumbFile = v.thumbnail?.file,
+                supportsStreaming = v.supportsStreaming,
+                videoWidth = v.width,
+                videoHeight = v.height
             )
             content.caption.text to media
         }
@@ -1052,7 +1071,10 @@ internal object TdLibDtoMappers {
         voiceDuration: Int? = null,
         thumbFile: File? = null,
         isSticker: Boolean = false,
-        isAnimation: Boolean = false
+        isAnimation: Boolean = false,
+        supportsStreaming: Boolean = false,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0
     ): TdLibMediaAttachment {
         val total = maxOf(file.expectedSize, file.size)
         return TdLibMediaAttachment(
@@ -1072,7 +1094,10 @@ internal object TdLibDtoMappers {
             thumbnailFileId = thumbFile?.id,
             thumbnailLocalPath = completedFilePath(thumbFile),
             isSticker = isSticker,
-            isAnimation = isAnimation
+            isAnimation = isAnimation,
+            supportsStreaming = supportsStreaming,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight
         )
     }
 }

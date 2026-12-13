@@ -198,17 +198,27 @@ internal fun CallAvatarPulseStage(
                 null
             }
         }
-        val statusLabel = timerText ?: call.statusSubtitle.ifBlank {
-            when (call.phase) {
-                TelegramCallPhase.DIALING -> "Requesting Telegram call..."
-                TelegramCallPhase.RINGING_INCOMING ->
-                    if (call.isVideo) "Incoming Telegram Video Call" else "Incoming Telegram Voice Call"
-                TelegramCallPhase.EXCHANGING_KEYS -> "Exchanging encryption keys..."
-                TelegramCallPhase.CONNECTING -> "Connecting encrypted media..."
-                TelegramCallPhase.ACTIVE -> "00:00"
-                TelegramCallPhase.ENDED -> "Call ended"
-                TelegramCallPhase.ERROR -> "Call failed"
+        val statusLabel = when {
+            call.isReconnecting -> "Reconnecting C++ media..."
+            timerText != null -> timerText
+            else -> call.statusSubtitle.ifBlank {
+                when (call.phase) {
+                    TelegramCallPhase.DIALING -> "Requesting Telegram call..."
+                    TelegramCallPhase.RINGING_INCOMING ->
+                        if (call.isVideo) "Incoming Telegram Video Call" else "Incoming Telegram Voice Call"
+                    TelegramCallPhase.EXCHANGING_KEYS -> "Exchanging encryption keys..."
+                    TelegramCallPhase.CONNECTING -> "Connecting encrypted media..."
+                    TelegramCallPhase.ACTIVE -> "00:00"
+                    TelegramCallPhase.ENDED -> "Call ended"
+                    TelegramCallPhase.ERROR -> "Call failed"
+                }
             }
+        }
+
+        val statusAccent = when {
+            call.isReconnecting -> ext.warning
+            call.phase == TelegramCallPhase.ACTIVE -> ext.success
+            else -> ext.cyanAccent
         }
 
         Surface(
@@ -216,8 +226,11 @@ internal fun CallAvatarPulseStage(
             color = Color.Black.copy(alpha = 0.42f),
             border = BorderStroke(
                 1.dp,
-                if (call.phase == TelegramCallPhase.ACTIVE) ext.success.copy(alpha = 0.35f)
-                else Color.White.copy(alpha = 0.12f)
+                if (call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE) {
+                    statusAccent.copy(alpha = 0.42f)
+                } else {
+                    Color.White.copy(alpha = 0.12f)
+                }
             ),
             modifier = Modifier
                 .semantics(mergeDescendants = true) {}
@@ -229,7 +242,7 @@ internal fun CallAvatarPulseStage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SignalPulseDot(
-                    color = if (call.phase == TelegramCallPhase.ACTIVE) ext.success else ext.cyanAccent,
+                    color = statusAccent,
                     isActive = true
                 )
                 Text(
@@ -237,7 +250,11 @@ internal fun CallAvatarPulseStage(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontFeatureSettings = "tnum"
                     ),
-                    color = if (call.phase == TelegramCallPhase.ACTIVE) ext.success else Color.White.copy(alpha = 0.92f),
+                    color = if (call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE) {
+                        statusAccent
+                    } else {
+                        Color.White.copy(alpha = 0.92f)
+                    },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

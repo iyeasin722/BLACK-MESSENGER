@@ -2,6 +2,7 @@ package com.example.navigation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.model.ChatMessage
 import com.example.core.model.ChatSummary
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
@@ -18,6 +19,9 @@ import com.example.tdlib.TelegramWebAppLaunch
 import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
+import com.example.videoplayer.BlackVideoEngineManager
+import com.example.videoplayer.BlackVideoItem
+import com.example.videoplayer.VideoSourceType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,7 +51,8 @@ data class DrawerUiState(
 class DrawerViewModel @Inject constructor(
     private val tokenStore: SecureTokenStore,
     private val telegramRepository: TelegramRepository,
-    private val uploadEngine: UploadEngine
+    private val uploadEngine: UploadEngine,
+    private val videoEngineManager: BlackVideoEngineManager
 ) : ViewModel() {
 
     private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
@@ -274,4 +279,35 @@ class DrawerViewModel @Inject constructor(
     }
 
     fun dismissCallOverlay() = telegramRepository.dismissCallOverlay()
+
+    fun openMessageVideoInPlayer(message: ChatMessage, chatTitle: String): String {
+        val chatIdNum = message.chatId.toLongOrNull()
+        val fileId = message.tdFileId
+        val key = when {
+            fileId != null && fileId > 0 -> "tg_${chatIdNum ?: 0L}_${message.numericId ?: message.id}_$fileId"
+            !message.localFilePath.isNullOrBlank() -> "chat_local:${message.localFilePath}"
+            else -> "msg:${message.chatId}:${message.id}"
+        }
+        val existingPath = message.localFilePath?.takeIf { java.io.File(it).exists() } ?: ""
+        val item = BlackVideoItem(
+            videoKey = key,
+            sourceType = VideoSourceType.TELEGRAM_CHANNEL,
+            title = message.attachmentName?.takeIf { it.isNotBlank() } ?: "Telegram Video",
+            folderName = chatTitle.ifBlank { "Telegram Chat" },
+            uriOrPath = existingPath,
+            mimeType = message.attachmentMimeType ?: "video/mp4",
+            durationMs = 0L,
+            sizeBytes = message.attachmentSizeBytes ?: 0L,
+            thumbnailPath = message.thumbnailLocalPath,
+            telegramChatId = chatIdNum,
+            telegramMessageId = message.numericId,
+            telegramFileId = fileId,
+            telegramChannelTitle = chatTitle,
+            supportsStreaming = fileId != null && fileId > 0,
+            isProtectedContent = message.hasProtectedContent,
+            isOfflineSaved = false
+        )
+        videoEngineManager.openVideo(item)
+        return key
+    }
 }

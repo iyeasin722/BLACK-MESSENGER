@@ -4,13 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.ViewGroup
 import android.widget.Toast
-import android.widget.VideoView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -36,6 +36,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -81,6 +83,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.example.core.model.AttachmentKind
 import com.example.core.model.ChatMessage
 import com.example.tdlib.formatByteSize
@@ -97,7 +106,8 @@ import java.util.Locale
 internal fun MediaViewerDialog(
     message: ChatMessage,
     onDismiss: () -> Unit,
-    onRequestDownload: (ChatMessage) -> Unit
+    onRequestDownload: (ChatMessage) -> Unit,
+    onOpenInVideoPlayer: ((ChatMessage) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val ext = LocalBlackExtendedColors.current
@@ -201,7 +211,51 @@ internal fun MediaViewerDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (localFile != null) {
+                    if (kind == AttachmentKind.VIDEO && onOpenInVideoPlayer != null) {
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenInVideoPlayer(message)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("media_viewer_open_black_player_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Movie,
+                                contentDescription = "Open in BLACK VIDEO PLAYER",
+                                tint = ext.cyanAccent
+                            )
+                        }
+                    }
+                    if (message.hasProtectedContent) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.2f),
+                            border = BorderStroke(0.8.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .testTag("media_viewer_protected_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = "Protected content",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Protected",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFF59E0B)
+                                )
+                            }
+                        }
+                    } else if (localFile != null) {
                         IconButton(
                             onClick = {
                                 scope.launch {
@@ -395,6 +449,7 @@ private fun decodeSampledImageBitmap(file: File, maxDimensionPx: Int): ImageBitm
     return BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun FullScreenVideoPlayer(
     videoFile: File,
@@ -403,33 +458,59 @@ private fun FullScreenVideoPlayer(
     accent: Color
 ) {
     val context = LocalContext.current
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(isLooping) }
     var durationMs by remember { mutableIntStateOf(0) }
     var positionMs by remember { mutableIntStateOf(0) }
     var playbackError by remember(videoFile.absolutePath) { mutableStateOf(false) }
 
-    LaunchedEffect(videoViewRef, isPlaying) {
-        while (isActive) {
-            val vv = videoViewRef
-            if (vv != null && durationMs > 0) {
-                positionMs = runCatching { vv.currentPosition }.getOrDefault(positionMs)
-                val currentlyPlaying = runCatching { vv.isPlaying }.getOrDefault(false)
-                if (!currentlyPlaying && isPlaying && positionMs >= durationMs - 250 && !isLooping) {
+    val exoPlayer = remember(videoFile.absolutePath) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(
+                MediaItem.Builder()
+                    .setUri(Uri.fromFile(videoFile))
+                    .setMimeType(mimeType.takeIf { it.startsWith("video/") })
+                    .build()
+            )
+            repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            volume = if (isMuted) 0f else 1f
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    val d = exoPlayer.duration
+                    if (d > 0L && d != C.TIME_UNSET) durationMs = d.toInt()
+                } else if (playbackState == Player.STATE_ENDED && !isLooping) {
                     isPlaying = false
                 }
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = true
+                isPlaying = false
+            }
+        }
+        exoPlayer.addListener(listener)
+        while (isActive) {
+            val d = exoPlayer.duration
+            if (d > 0L && d != C.TIME_UNSET) durationMs = d.toInt()
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L).toInt()
             delay(250L)
         }
     }
 
-    DisposableEffect(videoFile.absolutePath) {
+    DisposableEffect(exoPlayer) {
         onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            mediaPlayerRef = null
-            videoViewRef = null
+            exoPlayer.release()
         }
     }
 
@@ -441,7 +522,7 @@ private fun FullScreenVideoPlayer(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "This video format could not be played in the built-in player.",
+                    text = "This video codec could not be decoded on this device.",
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White
                 )
@@ -459,30 +540,14 @@ private fun FullScreenVideoPlayer(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    VideoView(ctx).apply {
-                        videoViewRef = this
-                        setVideoURI(Uri.fromFile(videoFile))
-                        setOnPreparedListener { mp ->
-                            playbackError = false
-                            mediaPlayerRef = mp
-                            mp.isLooping = isLooping
-                            val vol = if (isMuted) 0f else 1f
-                            mp.setVolume(vol, vol)
-                            durationMs = duration.coerceAtLeast(0)
-                            start()
-                            isPlaying = true
-                        }
-                        setOnCompletionListener {
-                            if (!isLooping) {
-                                isPlaying = false
-                                positionMs = durationMs
-                            }
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            playbackError = true
-                            isPlaying = false
-                            true
-                        }
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
                     }
                 }
             )
@@ -508,7 +573,7 @@ private fun FullScreenVideoPlayer(
                         onValueChange = { target ->
                             val targetInt = target.toInt()
                             positionMs = targetInt
-                            videoViewRef?.seekTo(targetInt)
+                            exoPlayer.seekTo(targetInt.toLong())
                         },
                         valueRange = 0f..durationMs.toFloat(),
                         colors = SliderDefaults.colors(
@@ -526,15 +591,14 @@ private fun FullScreenVideoPlayer(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = {
-                                val vv = videoViewRef ?: return@IconButton
-                                if (vv.isPlaying) {
-                                    vv.pause()
+                                if (exoPlayer.isPlaying) {
+                                    exoPlayer.pause()
                                     isPlaying = false
                                 } else {
                                     if (durationMs > 0 && positionMs >= durationMs - 250) {
-                                        vv.seekTo(0)
+                                        exoPlayer.seekTo(0L)
                                     }
-                                    vv.start()
+                                    exoPlayer.play()
                                     isPlaying = true
                                 }
                             },
@@ -560,8 +624,7 @@ private fun FullScreenVideoPlayer(
                     IconButton(
                         onClick = {
                             isMuted = !isMuted
-                            val vol = if (isMuted) 0f else 1f
-                            runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+                            exoPlayer.volume = if (isMuted) 0f else 1f
                         },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()

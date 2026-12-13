@@ -19,6 +19,7 @@ import dev.g000sha256.tdl.dto.CallbackQueryAnswer
 import dev.g000sha256.tdl.dto.CallbackQueryPayload
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatAction
+import dev.g000sha256.tdl.dto.ChatActiveStories
 import dev.g000sha256.tdl.dto.ChatAdministratorRights
 import dev.g000sha256.tdl.dto.ChatInviteLinkInfo
 import dev.g000sha256.tdl.dto.ChatJoinResult
@@ -58,12 +59,16 @@ import dev.g000sha256.tdl.dto.Ok
 import dev.g000sha256.tdl.dto.PhoneNumberAuthenticationSettings
 import dev.g000sha256.tdl.dto.ReactionTypeEmoji
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
 import dev.g000sha256.tdl.dto.Sessions
 import dev.g000sha256.tdl.dto.StickerSet
 import dev.g000sha256.tdl.dto.StickerSets
 import dev.g000sha256.tdl.dto.StickerTypeRegular
 import dev.g000sha256.tdl.dto.StorageStatisticsFast
 import dev.g000sha256.tdl.dto.Stories
+import dev.g000sha256.tdl.dto.Story
+import dev.g000sha256.tdl.dto.StoryList
+import dev.g000sha256.tdl.dto.StoryListMain
 import dev.g000sha256.tdl.dto.Supergroup
 import dev.g000sha256.tdl.dto.SupergroupFullInfo
 import dev.g000sha256.tdl.dto.SupergroupMembersFilterRecent
@@ -71,6 +76,7 @@ import dev.g000sha256.tdl.dto.ThemeParameters
 import dev.g000sha256.tdl.dto.UpdateAuthorizationState
 import dev.g000sha256.tdl.dto.UpdateCall
 import dev.g000sha256.tdl.dto.UpdateChatAction
+import dev.g000sha256.tdl.dto.UpdateChatActiveStories
 import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
 import dev.g000sha256.tdl.dto.UpdateChatFolders
 import dev.g000sha256.tdl.dto.UpdateChatLastMessage
@@ -95,6 +101,8 @@ import dev.g000sha256.tdl.dto.UpdateNewCallSignalingData
 import dev.g000sha256.tdl.dto.UpdateNewChat
 import dev.g000sha256.tdl.dto.UpdateNewMessage
 import dev.g000sha256.tdl.dto.UpdatePoll
+import dev.g000sha256.tdl.dto.UpdateStory
+import dev.g000sha256.tdl.dto.UpdateStoryDeleted
 import dev.g000sha256.tdl.dto.UpdateUser
 import dev.g000sha256.tdl.dto.User
 import dev.g000sha256.tdl.dto.UserFullInfo
@@ -225,6 +233,12 @@ interface TdLibSessionDriver {
     val chatFoldersUpdates: Flow<UpdateChatFolders>
     val callUpdates: Flow<UpdateCall>
     val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData>
+    val chatActiveStoriesUpdates: Flow<UpdateChatActiveStories>
+        get() = kotlinx.coroutines.flow.emptyFlow()
+    val storyUpdates: Flow<UpdateStory>
+        get() = kotlinx.coroutines.flow.emptyFlow()
+    val storyDeletedUpdates: Flow<UpdateStoryDeleted>
+        get() = kotlinx.coroutines.flow.emptyFlow()
 
     suspend fun getAuthorizationState(): TdlResult<AuthorizationState>
     suspend fun setLogVerbosityLevel(level: Int): TdlResult<Ok>
@@ -266,6 +280,12 @@ interface TdLibSessionDriver {
     suspend fun getChat(chatId: Long): TdlResult<Chat>
     suspend fun getChatHistory(chatId: Long, fromMessageId: Long, offset: Int, limit: Int): TdlResult<Messages>
     suspend fun searchChatMessages(chatId: Long, query: String, limit: Int = 30): TdlResult<FoundChatMessages>
+    suspend fun searchChatVideos(
+        chatId: Long,
+        query: String = "",
+        fromMessageId: Long = 0L,
+        limit: Int = 40
+    ): TdlResult<FoundChatMessages> = searchChatMessages(chatId, query, limit)
     suspend fun searchPublicChats(query: String): TdlResult<Chats>
     suspend fun searchPublicChat(username: String): TdlResult<Chat>
     suspend fun checkChatInviteLink(inviteLink: String): TdlResult<ChatInviteLinkInfo>
@@ -274,6 +294,11 @@ interface TdLibSessionDriver {
     suspend fun getChatPostedToChatPageStories(chatId: Long, fromStoryId: Int = 0, limit: Int = 50): TdlResult<Stories>
     suspend fun getChatArchivedStories(chatId: Long, fromStoryId: Int = 0, limit: Int = 50): TdlResult<Stories>
     suspend fun toggleStoryIsPostedToChatPage(storyPosterChatId: Long, storyId: Int, isPostedToChatPage: Boolean): TdlResult<Ok>
+    suspend fun loadActiveStories(list: StoryList = StoryListMain()): TdlResult<Ok>
+    suspend fun getChatActiveStories(chatId: Long): TdlResult<ChatActiveStories>
+    suspend fun getStory(storyPosterChatId: Long, storyId: Int, onlyLocal: Boolean = false): TdlResult<Story>
+    suspend fun openStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok>
+    suspend fun closeStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok>
     suspend fun sendMessage(
         chatId: Long,
         replyToMessageId: Long?,
@@ -322,6 +347,13 @@ interface TdLibSessionDriver {
     ): TdlResult<Messages>
 
     suspend fun downloadFile(fileId: Int, priority: Int): TdlResult<File>
+    suspend fun downloadFileWithOffset(
+        fileId: Int,
+        priority: Int,
+        offset: Long,
+        limit: Long = 0L,
+        synchronous: Boolean = false
+    ): TdlResult<File> = downloadFile(fileId, priority)
     suspend fun cancelDownloadFile(fileId: Int): TdlResult<Ok>
     suspend fun preliminaryUploadFile(localPath: String, fileType: FileType, priority: Int): TdlResult<File>
     suspend fun cancelPreliminaryUploadFile(fileId: Int): TdlResult<Ok>
@@ -499,6 +531,15 @@ class TdlCoroutinesSessionDriver(
     override val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData>
         get() = client.newCallSignalingDataUpdates
 
+    override val chatActiveStoriesUpdates: Flow<UpdateChatActiveStories>
+        get() = client.chatActiveStoriesUpdates
+
+    override val storyUpdates: Flow<UpdateStory>
+        get() = client.storyUpdates
+
+    override val storyDeletedUpdates: Flow<UpdateStoryDeleted>
+        get() = client.storyDeletedUpdates
+
     override suspend fun getAuthorizationState(): TdlResult<AuthorizationState> =
         client.getAuthorizationState()
 
@@ -643,6 +684,22 @@ class TdlCoroutinesSessionDriver(
             filter = null
         )
 
+    override suspend fun searchChatVideos(
+        chatId: Long,
+        query: String,
+        fromMessageId: Long,
+        limit: Int
+    ): TdlResult<FoundChatMessages> = client.searchChatMessages(
+        chatId = chatId,
+        topicId = null,
+        query = query,
+        senderId = null,
+        fromMessageId = fromMessageId,
+        offset = 0,
+        limit = limit,
+        filter = SearchMessagesFilterVideo()
+    )
+
     override suspend fun searchPublicChats(query: String): TdlResult<Chats> =
         client.searchPublicChats(query = query)
 
@@ -673,6 +730,21 @@ class TdlCoroutinesSessionDriver(
         storyId = storyId,
         isPostedToChatPage = isPostedToChatPage
     )
+
+    override suspend fun loadActiveStories(list: StoryList): TdlResult<Ok> =
+        client.loadActiveStories(storyList = list)
+
+    override suspend fun getChatActiveStories(chatId: Long): TdlResult<ChatActiveStories> =
+        client.getChatActiveStories(chatId = chatId)
+
+    override suspend fun getStory(storyPosterChatId: Long, storyId: Int, onlyLocal: Boolean): TdlResult<Story> =
+        client.getStory(storyPosterChatId = storyPosterChatId, storyId = storyId, onlyLocal = onlyLocal)
+
+    override suspend fun openStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok> =
+        client.openStory(storyPosterChatId = storyPosterChatId, storyId = storyId)
+
+    override suspend fun closeStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok> =
+        client.closeStory(storyPosterChatId = storyPosterChatId, storyId = storyId)
 
     override suspend fun sendMessage(
         chatId: Long,
@@ -873,6 +945,20 @@ class TdlCoroutinesSessionDriver(
             limit = 0L,
             synchronous = false
         )
+
+    override suspend fun downloadFileWithOffset(
+        fileId: Int,
+        priority: Int,
+        offset: Long,
+        limit: Long,
+        synchronous: Boolean
+    ): TdlResult<File> = client.downloadFile(
+        fileId = fileId,
+        priority = priority,
+        offset = offset,
+        limit = limit,
+        synchronous = synchronous
+    )
 
     override suspend fun cancelDownloadFile(fileId: Int): TdlResult<Ok> =
         client.cancelDownloadFile(fileId = fileId, onlyIfPending = false)

@@ -29,4 +29,9 @@
     <string name="call_action_hangup">Hang up</string>
     <string name="call_action_answer">Answer</string>
     <string name="call_action_decline">Decline</string>
+
+    <string name="video_player_title">BLACK VIDEO PLAYER</string>
+    <string name="video_channel_name">Background Media Playback</string>
+    <string name="video_channel_desc">Persistent playback controls for BLACK VIDEO PLAYER</string>
+    <string name="stories_section_title">Stories</string>
 </resources>

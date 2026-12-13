@@ -221,7 +221,8 @@ data class ChatMessage(
     val inlineKeyboardRows: List<List<MessageInlineButtonUi>> = emptyList(),
     val poll: MessagePollUi? = null,
     val viaBotUserId: Long = 0L,
-    val isScheduled: Boolean = false
+    val isScheduled: Boolean = false,
+    val hasProtectedContent: Boolean = false
 )
 
 data class ContactProfile(

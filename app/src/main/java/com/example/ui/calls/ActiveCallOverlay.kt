@@ -366,6 +366,26 @@ fun ActiveCallOverlay(
                             }
                         }
 
+                        if (call.nativeTransportInfo.isNotBlank() &&
+                            call.phase != TelegramCallPhase.ENDED &&
+                            call.phase != TelegramCallPhase.ERROR
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(0.8.dp, ext.cyanAccent.copy(alpha = 0.24f))
+                            ) {
+                                Text(
+                                    text = call.nativeTransportInfo,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.cyanAccent.copy(alpha = 0.92f),
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("call_native_transport_badge")
+                                )
+                            }
+                        }
+
                         AnimatedVisibility(
                             visible = showEmojiHelp && call.emojis.isNotEmpty(),
                             enter = fadeIn(),

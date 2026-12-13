@@ -10,6 +10,7 @@ import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibChatFolderUi
+import com.example.tdlib.TdLibChatStoryCircleUi
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TdLibEnvironmentReport
 import com.example.tdlib.TdLibFileTransfer
@@ -60,7 +61,8 @@ data class HomeUiState(
     val userProfile: UserProfilePrefs = UserProfilePrefs(),
     val activeWebApp: TelegramWebAppLaunch? = null,
     val chatFolders: List<TdLibChatFolderUi> = emptyList(),
-    val selectedFolderId: Int? = null
+    val selectedFolderId: Int? = null,
+    val activeStoryCircles: List<TdLibChatStoryCircleUi> = emptyList()
 )
 
 @HiltViewModel
@@ -99,7 +101,8 @@ class HomeViewModel @Inject constructor(
         activeWebApp,
         telegramRepository.chatFolders,
         telegramRepository.folderChatIds,
-        selectedFolderId
+        selectedFolderId,
+        telegramRepository.activeStoryCircles
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as ChatFeedFilter
@@ -125,6 +128,8 @@ class HomeViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val folderChatIdsMap = values[16] as Map<Int, Set<Long>>
         val folderId = values[17] as Int?
+        @Suppress("UNCHECKED_CAST")
+        val storyCircles = values[18] as List<TdLibChatStoryCircleUi>
 
         val allChats = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
             tdChats.map { it.toChatSummary() }
@@ -179,7 +184,8 @@ class HomeViewModel @Inject constructor(
             userProfile = profile,
             activeWebApp = webApp,
             chatFolders = folders,
-            selectedFolderId = folderId
+            selectedFolderId = folderId,
+            activeStoryCircles = storyCircles
         )
     }.stateIn(
         scope = viewModelScope,
@@ -233,7 +239,32 @@ class HomeViewModel @Inject constructor(
             telegramRepository.refreshChats().onFailure {
                 actionBanner.value = it.message ?: "Unable to sync Telegram chats."
             }
+            telegramRepository.refreshActiveStories()
             isRefreshing.value = false
+        }
+    }
+
+    fun openStory(chatId: Long, storyId: Int) {
+        viewModelScope.launch {
+            telegramRepository.openStoryViewer(chatId, storyId)
+        }
+    }
+
+    fun closeStory(chatId: Long, storyId: Int) {
+        viewModelScope.launch {
+            telegramRepository.closeStoryViewer(chatId, storyId)
+        }
+    }
+
+    fun resolveChatForStory(chatId: Long, onReady: (ChatSummary) -> Unit) {
+        val existing = telegramRepository.chats.value.firstOrNull { it.id == chatId }
+        if (existing != null) {
+            onReady(existing.toChatSummary())
+            return
+        }
+        viewModelScope.launch {
+            telegramRepository.openOrCreatePrivateChat(chatId)
+                .onSuccess { onReady(it.toChatSummary()) }
         }
     }
 

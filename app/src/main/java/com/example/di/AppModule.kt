@@ -12,6 +12,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.example.core.data.local.BlackMessengerDatabase
 import com.example.core.data.local.BmCustomDao
+import com.example.core.data.local.BmVideoDao
 import com.example.core.data.local.RoomTelegramLocalCacheStore
 import com.example.core.data.local.TelegramLocalCacheStore
 import com.example.core.data.local.TgCacheDao
@@ -27,6 +28,8 @@ import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TdLibSessionDriverFactory
 import com.example.tdlib.TdlCoroutinesDriverFactory
 import com.example.tdlib.TelegramMediaStaging
+import com.example.tdlib.TelegramTdLibStreamBridge
+import com.example.videoplayer.TdLibStreamBridge
 import com.example.update.checker.AppBuildInfoProvider
 import com.example.update.checker.DataStoreUpdateCacheStore
 import com.example.update.checker.DefaultAppBuildInfoProvider
@@ -75,7 +78,10 @@ object AppModule {
             BlackMessengerDatabase::class.java,
             "black_messenger.db"
         )
-            .addMigrations(BlackMessengerDatabase.MIGRATION_3_4)
+            .addMigrations(
+                BlackMessengerDatabase.MIGRATION_3_4,
+                BlackMessengerDatabase.MIGRATION_4_5
+            )
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 
@@ -87,6 +93,9 @@ object AppModule {
 
     @Provides
     fun provideBmCustomDao(db: BlackMessengerDatabase): BmCustomDao = db.bmCustomDao()
+
+    @Provides
+    fun provideBmVideoDao(db: BlackMessengerDatabase): BmVideoDao = db.bmVideoDao()
 
     @Provides
     @Singleton
@@ -182,4 +191,8 @@ abstract class GatewayBindingsModule {
     @Binds
     @Singleton
     abstract fun bindTelegramVoipEngine(impl: NtgCallsVoipEngine): TelegramVoipEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindTdLibStreamBridge(impl: TelegramTdLibStreamBridge): TdLibStreamBridge
 }

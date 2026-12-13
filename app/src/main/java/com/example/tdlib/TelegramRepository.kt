@@ -15,6 +15,7 @@ import com.example.core.model.GhostCapturedEvent
 import com.example.core.model.GhostEventKind
 import com.example.core.model.InlineButtonKind
 import com.example.core.model.MessageInlineButtonUi
+import com.example.videoplayer.TdLibFileStreamStatus
 import com.example.voip.NoOpTelegramVoipEngine
 import com.example.voip.TelegramVoipEngine
 import com.example.voip.VoipConnectionState
@@ -103,8 +104,12 @@ import dev.g000sha256.tdl.dto.NotificationSettingsScopeGroupChats
 import dev.g000sha256.tdl.dto.NotificationSettingsScopePrivateChats
 import dev.g000sha256.tdl.dto.ReplyMarkupRemoveKeyboard
 import dev.g000sha256.tdl.dto.ReplyMarkupShowKeyboard
+import dev.g000sha256.tdl.dto.ChatActiveStories
+import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
 import dev.g000sha256.tdl.dto.StickerSet
+import dev.g000sha256.tdl.dto.Story
+import dev.g000sha256.tdl.dto.StoryListMain
 import dev.g000sha256.tdl.dto.User
 import dev.g000sha256.tdl.dto.UserPrivacySetting
 import dev.g000sha256.tdl.dto.UserPrivacySettingAllowChatInvites
@@ -259,6 +264,10 @@ class TelegramRepository private constructor(
     private val pendingSignalingByCallId = ConcurrentHashMap<Int, MutableList<ByteArray>>()
     private val callWasVideoMap = ConcurrentHashMap<Int, Boolean>()
     private val voiceOnlyCallIds = ConcurrentHashMap.newKeySet<Int>()
+    private val chatActiveStoriesByChatId = ConcurrentHashMap<Long, ChatActiveStories>()
+    private val storiesByKey = ConcurrentHashMap<Pair<Long, Int>, Story>()
+    private val latestFilesById = ConcurrentHashMap<Int, File>()
+    private val callReconnectGraceJobs = ConcurrentHashMap<Int, Job>()
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -328,6 +337,9 @@ class TelegramRepository private constructor(
 
     private val _savedAnimations = MutableStateFlow<List<TdLibAnimationUi>>(emptyList())
     val savedAnimations: StateFlow<List<TdLibAnimationUi>> = _savedAnimations.asStateFlow()
+
+    private val _activeStoryCircles = MutableStateFlow<List<TdLibChatStoryCircleUi>>(emptyList())
+    val activeStoryCircles: StateFlow<List<TdLibChatStoryCircleUi>> = _activeStoryCircles.asStateFlow()
 
     val accounts: StateFlow<List<TelegramAccountSummary>> = combine(
         accountStore.accountsFlow,
@@ -2585,11 +2597,13 @@ class TelegramRepository private constructor(
         val archivedStories = (archivedRes as? TdlResult.Success)?.result?.stories?.toList().orEmpty()
 
         val mappedPosted = postedStories.map { story ->
-            scheduleStoryPreviewDownloadIfNeeded(driver, story)
+            storiesByKey[story.posterChatId to story.id] = story
+            scheduleStoryMediaDownloads(driver, story)
             TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId)
         }
         val mappedArchived = archivedStories.map { story ->
-            scheduleStoryPreviewDownloadIfNeeded(driver, story)
+            storiesByKey[story.posterChatId to story.id] = story
+            scheduleStoryMediaDownloads(driver, story)
             TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId)
         }
         val errMsg = (postedRes as? TdlResult.Failure)?.let { "Stories: ${it.message}" }
@@ -2601,28 +2615,298 @@ class TelegramRepository private constructor(
         )
     }
 
-    private fun scheduleStoryPreviewDownloadIfNeeded(
-        driver: TdLibSessionDriver,
-        story: dev.g000sha256.tdl.dto.Story
-    ) {
-        val previewFile = TdLibDtoMappers.extractStoryPreviewFile(story) ?: return
-        avatarFileIds.add(previewFile.id)
-        val completed = TdLibDtoMappers.completedFilePath(previewFile)
-        if (completed != null) {
-            downloadedAvatarPathsByFileId[previewFile.id] = completed
-            return
+    suspend fun refreshActiveStories(): Result<Unit> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.success(Unit)
         }
-        if (previewFile.local.canBeDownloaded && !previewFile.local.isDownloadingCompleted && autoDownloadAttemptedIds.add(previewFile.id)) {
-            scope.launch {
-                if (driver !== activeDriver) return@launch
-                val dl = runCatching { driver.downloadFile(previewFile.id, priority = 8) }.getOrNull()
-                if (dl is TdlResult.Success && driver === activeDriver) {
-                    handleFileUpdate(dl.result)
-                } else {
-                    autoDownloadAttemptedIds.remove(previewFile.id)
+        val res = driver.loadActiveStories(StoryListMain())
+        if (chatActiveStoriesByChatId.isNotEmpty()) {
+            val chatIds = chatActiveStoriesByChatId.keys.toList()
+            for (cid in chatIds) {
+                if (driver !== activeDriver) break
+                val fresh = (driver.getChatActiveStories(cid) as? TdlResult.Success)?.result
+                if (fresh != null) {
+                    handleChatActiveStoriesUpdate(driver, fresh)
                 }
             }
         }
+        republishActiveStories()
+        return res.toUnitResult()
+    }
+
+    suspend fun openStoryViewer(chatId: Long, storyId: Int) {
+        val driver = activeDriver ?: return
+        runCatching { driver.openStory(chatId, storyId) }
+        val existing = storiesByKey[chatId to storyId]
+        if (existing == null) {
+            val fetched = (driver.getStory(chatId, storyId, onlyLocal = false) as? TdlResult.Success)?.result
+            if (fetched != null) {
+                storiesByKey[chatId to storyId] = fetched
+                scheduleStoryMediaDownloads(driver, fetched, priority = 20)
+                republishActiveStories()
+            }
+        } else {
+            scheduleStoryMediaDownloads(driver, existing, priority = 20)
+        }
+    }
+
+    suspend fun closeStoryViewer(chatId: Long, storyId: Int) {
+        val driver = activeDriver ?: return
+        runCatching { driver.closeStory(chatId, storyId) }
+    }
+
+    private suspend fun handleChatActiveStoriesUpdate(driver: TdLibSessionDriver, active: ChatActiveStories) {
+        if (active.stories.isEmpty()) {
+            chatActiveStoriesByChatId.remove(active.chatId)
+            republishActiveStories()
+            return
+        }
+        chatActiveStoriesByChatId[active.chatId] = active
+        if (!rawChats.containsKey(active.chatId)) {
+            (driver.getChat(active.chatId) as? TdlResult.Success)?.result?.let { c ->
+                rawChats[c.id] = c
+                hydrateChatPeerMetadata(driver, c)
+            }
+        }
+        for (info in active.stories) {
+            if (driver !== activeDriver) return
+            val key = active.chatId to info.storyId
+            if (!storiesByKey.containsKey(key)) {
+                val res = runCatching { driver.getStory(active.chatId, info.storyId, onlyLocal = false) }.getOrNull()
+                val fetched = (res as? TdlResult.Success)?.result
+                if (fetched != null) {
+                    storiesByKey[key] = fetched
+                    scheduleStoryMediaDownloads(driver, fetched)
+                }
+            } else {
+                storiesByKey[key]?.let { scheduleStoryMediaDownloads(driver, it) }
+            }
+        }
+        republishActiveStories()
+    }
+
+    private fun scheduleStoryMediaDownloads(
+        driver: TdLibSessionDriver,
+        story: Story,
+        priority: Int = 10
+    ) {
+        val previewFile = TdLibDtoMappers.extractStoryPreviewFile(story)
+        val videoFile = TdLibDtoMappers.extractStoryVideoFile(story)
+        listOfNotNull(previewFile, videoFile).distinctBy { it.id }.forEach { f ->
+            latestFilesById[f.id] = f
+            avatarFileIds.add(f.id)
+            val completed = TdLibDtoMappers.completedFilePath(f)
+            if (completed != null) {
+                downloadedAvatarPathsByFileId[f.id] = completed
+            } else if (f.local.canBeDownloaded && !f.local.isDownloadingCompleted && autoDownloadAttemptedIds.add(f.id)) {
+                scope.launch {
+                    if (driver !== activeDriver) return@launch
+                    val dl = runCatching { driver.downloadFile(f.id, priority = priority) }.getOrNull()
+                    if (dl is TdlResult.Success && driver === activeDriver) {
+                        handleFileUpdate(dl.result)
+                    } else {
+                        autoDownloadAttemptedIds.remove(f.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun republishActiveStories() {
+        val circles = chatActiveStoriesByChatId.values
+            .filter { it.stories.isNotEmpty() }
+            .map { active ->
+                val chat = rawChats[active.chatId]
+                val mappedChat = chat?.let { mapChatWithAvatars(it) }
+                val privateUser = mappedChat?.privateUserId?.let { rawUsers[it] }
+                val title = mappedChat?.title
+                    ?: TdLibDtoMappers.resolveUserName(privateUser)
+                    ?: "Telegram #${active.chatId}"
+                val avatarPath = mappedChat?.photoPath
+                    ?: TdLibDtoMappers.completedFilePath(privateUser?.profilePhoto?.small)
+                    ?: privateUser?.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] }
+                val mappedStories = active.stories.map { info ->
+                    val raw = storiesByKey[active.chatId to info.storyId]
+                    if (raw != null) {
+                        TdLibDtoMappers.mapStory(raw, downloadedAvatarPathsByFileId)
+                    } else {
+                        TdLibProfileStoryUi(
+                            storyId = info.storyId,
+                            chatId = active.chatId,
+                            mediaKind = ProfileStoryMediaKind.PHOTO,
+                            previewLocalPath = avatarPath,
+                            dateSec = info.date,
+                            isPostedToProfile = true,
+                            canTogglePosted = false
+                        )
+                    }
+                }.sortedBy { it.dateSec }
+                val latestInfo = active.stories.maxByOrNull { it.storyId }
+                val latestId = latestInfo?.storyId ?: 0
+                TdLibChatStoryCircleUi(
+                    chatId = active.chatId,
+                    title = title,
+                    avatarPath = avatarPath,
+                    hasUnread = latestId > active.maxReadStoryId,
+                    isLive = false,
+                    maxReadStoryId = active.maxReadStoryId,
+                    latestStoryId = latestId,
+                    latestDateSec = latestInfo?.date ?: 0,
+                    stories = mappedStories
+                )
+            }
+            .sortedWith(
+                compareByDescending<TdLibChatStoryCircleUi> { it.hasUnread }
+                    .thenByDescending { it.latestDateSec }
+            )
+        _activeStoryCircles.value = circles
+    }
+
+    fun snapshotLatestFile(fileId: Int): TdLibFileStreamStatus? {
+        val transfer = _fileTransfers.value.firstOrNull { it.fileId == fileId }
+        val file = latestFilesById[fileId]
+        val localPath = file?.local?.path?.takeIf { it.isNotBlank() }
+            ?: downloadedAvatarPathsByFileId[fileId]
+            ?: transfer?.localPath
+        if (file == null && localPath == null && transfer == null) return null
+        return TdLibFileStreamStatus(
+            fileId = fileId,
+            localPath = localPath,
+            expectedSizeBytes = maxOf(file?.expectedSize ?: 0L, file?.size ?: 0L, transfer?.totalBytes ?: 0L),
+            downloadedSizeBytes = file?.local?.downloadedSize ?: transfer?.transferredBytes ?: 0L,
+            downloadOffsetBytes = file?.local?.downloadOffset ?: 0L,
+            downloadedPrefixBytes = file?.local?.downloadedPrefixSize ?: if (transfer?.isCompleted == true) (transfer.totalBytes) else 0L,
+            isDownloadingActive = file?.local?.isDownloadingActive ?: (transfer?.isActive == true),
+            isDownloadingCompleted = file?.local?.isDownloadingCompleted ?: (transfer?.isCompleted == true),
+            errorMessage = transfer?.errorMessage
+        )
+    }
+
+    suspend fun ensureFileDownloadAt(
+        fileId: Int,
+        offset: Long,
+        priority: Int = 32
+    ): TdLibFileStreamStatus? {
+        val driver = activeDriver ?: return snapshotLatestFile(fileId)
+        val existing = latestFilesById[fileId]
+        if (existing?.local?.isDownloadingCompleted == true && existing.local.path.isNotBlank()) {
+            return snapshotLatestFile(fileId)
+        }
+        val res = runCatching {
+            driver.downloadFileWithOffset(
+                fileId = fileId,
+                priority = priority,
+                offset = offset.coerceAtLeast(0L),
+                limit = 0L,
+                synchronous = false
+            )
+        }.getOrNull()
+        if (res is TdlResult.Success) {
+            val file = res.result
+            latestFilesById[file.id] = file
+            val existingTransfer = _fileTransfers.value.firstOrNull { it.fileId == file.id }
+            if (existingTransfer == null) {
+                upsertTransfer(
+                    TdLibFileTransfer(
+                        fileId = file.id,
+                        chatId = null,
+                        fileName = file.local.path.substringAfterLast('/', "video_${file.id}.mp4"),
+                        mimeType = "video/mp4",
+                        direction = TdLibTransferDirection.DOWNLOAD,
+                        totalBytes = maxOf(file.expectedSize, file.size, 1L),
+                        transferredBytes = file.local.downloadedSize,
+                        speedBytesPerSec = 0.0,
+                        etaSeconds = 0L,
+                        isActive = file.local.isDownloadingActive,
+                        isCompleted = file.local.isDownloadingCompleted,
+                        localPath = TdLibDtoMappers.completedFilePath(file)
+                    )
+                )
+            }
+            handleFileUpdate(file)
+        }
+        return snapshotLatestFile(fileId)
+    }
+
+    suspend fun loadAuthorizedChannelVideos(
+        chatIdFilter: Long? = null,
+        query: String = "",
+        limitPerChannel: Int = 20
+    ): Result<List<TdLibChannelVideoItem>> {
+        val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.success(emptyList())
+        }
+        val targetChats = rawChats.values
+            .filter { chat ->
+                (chatIdFilter == null || chat.id == chatIdFilter) &&
+                    (chat.type is ChatTypeSupergroup || chat.type is ChatTypeBasicGroup || chat.type is ChatTypePrivate)
+            }
+            .sortedByDescending { it.lastMessage?.date ?: 0 }
+            .take(if (chatIdFilter != null) 1 else 12)
+
+        val collected = mutableListOf<TdLibChannelVideoItem>()
+        for (chat in targetChats) {
+            if (driver !== activeDriver) break
+            val res = runCatching {
+                driver.searchChatVideos(
+                    chatId = chat.id,
+                    query = query.trim(),
+                    fromMessageId = 0L,
+                    limit = limitPerChannel
+                )
+            }.getOrNull()
+            val msgs = (res as? TdlResult.Success)?.result?.messages?.toList().orEmpty()
+            for (msg in msgs) {
+                val vidContent = msg.content as? MessageVideo ?: continue
+                val v = vidContent.video
+                latestFilesById[v.video.id] = v.video
+                v.thumbnail?.file?.let { thumb ->
+                    latestFilesById[thumb.id] = thumb
+                    if (thumb.local.isDownloadingCompleted && thumb.local.path.isNotBlank()) {
+                        downloadedAvatarPathsByFileId[thumb.id] = thumb.local.path
+                    } else if (thumb.local.canBeDownloaded && autoDownloadAttemptedIds.add(thumb.id)) {
+                        scope.launch {
+                            if (driver !== activeDriver) return@launch
+                            val dl = runCatching { driver.downloadFile(thumb.id, priority = 10) }.getOrNull()
+                            if (dl is TdlResult.Success && driver === activeDriver) handleFileUpdate(dl.result)
+                        }
+                    }
+                }
+                val file = v.video
+                val isProtected = chat.hasProtectedContent || !msg.canBeSaved
+                val completedLocal = TdLibDtoMappers.completedFilePath(file)
+                    ?: downloadedAvatarPathsByFileId[file.id]
+                val thumbPath = TdLibDtoMappers.completedFilePath(v.thumbnail?.file)
+                    ?: v.thumbnail?.file?.id?.let { downloadedAvatarPathsByFileId[it] }
+                collected += TdLibChannelVideoItem(
+                    chatId = chat.id,
+                    channelTitle = chat.title.ifBlank { "Telegram #${chat.id}" },
+                    messageId = msg.id,
+                    fileId = file.id,
+                    fileName = v.fileName.ifBlank {
+                        vidContent.caption.text.lines().firstOrNull()?.take(48)?.takeIf { it.isNotBlank() }
+                            ?: "telegram_video_${file.id}.mp4"
+                    },
+                    mimeType = v.mimeType.ifBlank { "video/mp4" },
+                    durationSec = v.duration,
+                    width = v.width,
+                    height = v.height,
+                    sizeBytes = maxOf(file.expectedSize, file.size),
+                    caption = vidContent.caption.text,
+                    dateSec = msg.date,
+                    supportsStreaming = v.supportsStreaming,
+                    isProtectedContent = isProtected,
+                    localPath = completedLocal,
+                    thumbnailLocalPath = thumbPath,
+                    downloadedBytes = file.local.downloadedSize,
+                    isDownloading = file.local.isDownloadingActive,
+                    isDownloaded = file.local.isDownloadingCompleted && completedLocal != null
+                )
+            }
+        }
+        return Result.success(collected.sortedByDescending { it.dateSec })
     }
 
     suspend fun addContact(
@@ -3226,6 +3510,7 @@ class TelegramRepository private constructor(
             ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
         } ?: 0
         val wasConnected = current.phase == TelegramCallPhase.ACTIVE || current.phase == TelegramCallPhase.CONNECTING
+        callReconnectGraceJobs.remove(callId)?.cancel()
         voipEngine.stopCall(callId.toLong())
         startedNativeCallIds.remove(callId)
         pendingSignalingByCallId.remove(callId)
@@ -3470,6 +3755,7 @@ class TelegramRepository private constructor(
             }
 
             is CallStateDiscarded -> {
+                callReconnectGraceJobs.remove(call.id)?.cancel()
                 voipEngine.stopCall(call.id.toLong())
                 startedNativeCallIds.remove(call.id)
                 pendingSignalingByCallId.remove(call.id)
@@ -3479,6 +3765,7 @@ class TelegramRepository private constructor(
                     _activeCall.value = base.copy(
                         phase = TelegramCallPhase.ENDED,
                         discardNeedRating = true,
+                        isReconnecting = false,
                         statusSubtitle = "Call ended"
                     )
                 } else {
@@ -3487,6 +3774,7 @@ class TelegramRepository private constructor(
             }
 
             is CallStateError -> {
+                callReconnectGraceJobs.remove(call.id)?.cancel()
                 voipEngine.stopCall(call.id.toLong())
                 startedNativeCallIds.remove(call.id)
                 pendingSignalingByCallId.remove(call.id)
@@ -3494,6 +3782,7 @@ class TelegramRepository private constructor(
                 voiceOnlyCallIds.remove(call.id)
                 _activeCall.value = base.copy(
                     phase = TelegramCallPhase.ERROR,
+                    isReconnecting = false,
                     errorMessage = st.error.message,
                     statusSubtitle = st.error.message
                 )
@@ -3518,32 +3807,51 @@ class TelegramRepository private constructor(
                 if (current.phase != TelegramCallPhase.ACTIVE) {
                     _activeCall.value = current.copy(
                         phase = TelegramCallPhase.CONNECTING,
+                        isReconnecting = false,
                         statusSubtitle = "Connecting peer-to-peer..."
+                    )
+                } else {
+                    _activeCall.value = current.copy(
+                        isReconnecting = true,
+                        statusSubtitle = "Reconnecting encrypted media..."
                     )
                 }
             }
             VoipConnectionState.CONNECTED -> {
+                callReconnectGraceJobs.remove(callId)?.cancel()
+                val transport = voipEngine.queryCallTransportSummary(callId.toLong())
                 _activeCall.value = current.copy(
                     phase = TelegramCallPhase.ACTIVE,
+                    isReconnecting = false,
+                    nativeTransportInfo = transport ?: current.nativeTransportInfo,
                     connectedAtEpochMs = current.connectedAtEpochMs ?: System.currentTimeMillis(),
                     statusSubtitle = "End-to-End Encrypted"
                 )
             }
             VoipConnectionState.FAILED,
             VoipConnectionState.TIMEOUT -> {
-                voipEngine.stopCall(callId.toLong())
-                startedNativeCallIds.remove(callId)
-                pendingSignalingByCallId.remove(callId)
-                _activeCall.value = current.copy(
-                    phase = TelegramCallPhase.ERROR,
-                    errorMessage = if (state == VoipConnectionState.TIMEOUT) "Call connection timed out." else "Call connection failed.",
-                    statusSubtitle = if (state == VoipConnectionState.TIMEOUT) "Connection timed out" else "Connection failed"
-                )
-                scope.launch {
-                    activeDriver?.discardCall(callId = callId, isDisconnected = true, isVideo = current.isVideo)
+                if (current.phase == TelegramCallPhase.ACTIVE && !current.isReconnecting) {
+                    _activeCall.value = current.copy(
+                        isReconnecting = true,
+                        statusSubtitle = "Weak network — reconnecting peer-to-peer..."
+                    )
+                    callReconnectGraceJobs.remove(callId)?.cancel()
+                    callReconnectGraceJobs[callId] = scope.launch {
+                        delay(2_500L)
+                        val latest = _activeCall.value
+                        if (latest != null && latest.callId == callId && latest.isReconnecting &&
+                            latest.phase != TelegramCallPhase.ENDED && latest.phase != TelegramCallPhase.ERROR
+                        ) {
+                            finalizeCallFailure(callId, latest, state)
+                        }
+                    }
+                    return
                 }
+                callReconnectGraceJobs.remove(callId)?.cancel()
+                finalizeCallFailure(callId, current, state)
             }
             VoipConnectionState.CLOSED -> {
+                callReconnectGraceJobs.remove(callId)?.cancel()
                 voipEngine.stopCall(callId.toLong())
                 startedNativeCallIds.remove(callId)
                 pendingSignalingByCallId.remove(callId)
@@ -3551,6 +3859,25 @@ class TelegramRepository private constructor(
                     _activeCall.value = null
                 }
             }
+        }
+    }
+
+    private fun finalizeCallFailure(
+        callId: Int,
+        current: ActiveCallUi,
+        state: VoipConnectionState
+    ) {
+        voipEngine.stopCall(callId.toLong())
+        startedNativeCallIds.remove(callId)
+        pendingSignalingByCallId.remove(callId)
+        _activeCall.value = current.copy(
+            phase = TelegramCallPhase.ERROR,
+            isReconnecting = false,
+            errorMessage = if (state == VoipConnectionState.TIMEOUT) "Call connection timed out." else "Call connection failed.",
+            statusSubtitle = if (state == VoipConnectionState.TIMEOUT) "Connection timed out" else "Connection failed"
+        )
+        scope.launch {
+            activeDriver?.discardCall(callId = callId, isDisconnected = true, isVideo = current.isVideo)
         }
     }
 
@@ -4112,6 +4439,46 @@ class TelegramRepository private constructor(
             }
         }
 
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.chatActiveStoriesUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
+                handleChatActiveStoriesUpdate(driver, update.activeStories)
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.storyUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
+                val s = update.story
+                storiesByKey[s.posterChatId to s.id] = s
+                scheduleStoryMediaDownloads(driver, s)
+                republishActiveStories()
+            }
+        }
+
+        jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            driver.storyDeletedUpdates.collect { update ->
+                if (driver !== activeDriver) return@collect
+                storiesByKey.remove(update.storyPosterChatId to update.storyId)
+                chatActiveStoriesByChatId[update.storyPosterChatId]?.let { cur ->
+                    val remaining = cur.stories.filterNot { it.storyId == update.storyId }.toTypedArray()
+                    if (remaining.isEmpty()) {
+                        chatActiveStoriesByChatId.remove(update.storyPosterChatId)
+                    } else {
+                        chatActiveStoriesByChatId[update.storyPosterChatId] = ChatActiveStories(
+                            chatId = cur.chatId,
+                            list = cur.list,
+                            order = cur.order,
+                            canBeArchived = cur.canBeArchived,
+                            maxReadStoryId = cur.maxReadStoryId,
+                            stories = remaining
+                        )
+                    }
+                }
+                republishActiveStories()
+            }
+        }
+
         collectorJobs = jobs
     }
 
@@ -4254,6 +4621,7 @@ class TelegramRepository private constructor(
                             if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return@launch
                             refreshChats()
                             loadContacts()
+                            refreshActiveStories()
                         }
                     }
 
@@ -4434,6 +4802,7 @@ class TelegramRepository private constructor(
 
     private fun handleFileUpdate(file: File) {
         val fileId = file.id
+        latestFilesById[fileId] = file
         val existing = _fileTransfers.value.firstOrNull { it.fileId == fileId }
         val isUpload = existing?.direction == TdLibTransferDirection.UPLOAD ||
             file.remote.isUploadingActive ||
@@ -4561,20 +4930,53 @@ class TelegramRepository private constructor(
         }
         if (completedLocalPath != null) {
             val own = _ownProfilePosts.value
-            if (own.posted.any { it.mediaFileId == fileId } || own.archived.any { it.mediaFileId == fileId }) {
+            if (own.posted.any { it.mediaFileId == fileId || it.videoFileId == fileId } ||
+                own.archived.any { it.mediaFileId == fileId || it.videoFileId == fileId }
+            ) {
                 _ownProfilePosts.value = own.copy(
-                    posted = own.posted.map { if (it.mediaFileId == fileId) it.copy(previewLocalPath = completedLocalPath) else it },
-                    archived = own.archived.map { if (it.mediaFileId == fileId) it.copy(previewLocalPath = completedLocalPath) else it }
+                    posted = own.posted.map {
+                        it.copy(
+                            previewLocalPath = if (it.mediaFileId == fileId) completedLocalPath else it.previewLocalPath,
+                            videoLocalPath = if (it.videoFileId == fileId) completedLocalPath else it.videoLocalPath
+                        )
+                    },
+                    archived = own.archived.map {
+                        it.copy(
+                            previewLocalPath = if (it.mediaFileId == fileId) completedLocalPath else it.previewLocalPath,
+                            videoLocalPath = if (it.videoFileId == fileId) completedLocalPath else it.videoLocalPath
+                        )
+                    }
                 )
             }
             val peers = _peerPostsByUserId.value
-            if (peers.values.any { p -> p.posted.any { it.mediaFileId == fileId } || p.archived.any { it.mediaFileId == fileId } }) {
+            if (peers.values.any { p ->
+                    p.posted.any { it.mediaFileId == fileId || it.videoFileId == fileId } ||
+                        p.archived.any { it.mediaFileId == fileId || it.videoFileId == fileId }
+                }
+            ) {
                 _peerPostsByUserId.value = peers.mapValues { (_, p) ->
                     p.copy(
-                        posted = p.posted.map { if (it.mediaFileId == fileId) it.copy(previewLocalPath = completedLocalPath) else it },
-                        archived = p.archived.map { if (it.mediaFileId == fileId) it.copy(previewLocalPath = completedLocalPath) else it }
+                        posted = p.posted.map {
+                            it.copy(
+                                previewLocalPath = if (it.mediaFileId == fileId) completedLocalPath else it.previewLocalPath,
+                                videoLocalPath = if (it.videoFileId == fileId) completedLocalPath else it.videoLocalPath
+                            )
+                        },
+                        archived = p.archived.map {
+                            it.copy(
+                                previewLocalPath = if (it.mediaFileId == fileId) completedLocalPath else it.previewLocalPath,
+                                videoLocalPath = if (it.videoFileId == fileId) completedLocalPath else it.videoLocalPath
+                            )
+                        }
                     )
                 }
+            }
+            if (storiesByKey.values.any { s ->
+                    TdLibDtoMappers.extractStoryPreviewFile(s)?.id == fileId ||
+                        TdLibDtoMappers.extractStoryVideoFile(s)?.id == fileId
+                }
+            ) {
+                republishActiveStories()
             }
             if (cachedRawStickerSets.isNotEmpty() && _installedStickerSets.value.any { set ->
                     set.stickers.any { it.fileId == fileId || it.thumbnailFileId == fileId }
@@ -4838,6 +5240,12 @@ class TelegramRepository private constructor(
         _folderChatIds.value = emptyMap()
         _installedStickerSets.value = emptyList()
         _savedAnimations.value = emptyList()
+        chatActiveStoriesByChatId.clear()
+        storiesByKey.clear()
+        latestFilesById.clear()
+        _activeStoryCircles.value = emptyList()
+        callReconnectGraceJobs.values.forEach { it.cancel() }
+        callReconnectGraceJobs.clear()
         _activeCall.value?.let { voipEngine.stopCall(it.callId.toLong()) }
         startedNativeCallIds.clear()
         pendingSignalingByCallId.clear()

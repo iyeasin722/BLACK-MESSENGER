@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -76,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -90,6 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMastheadBar
+import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
@@ -98,8 +103,10 @@ import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChatFolderUi
+import com.example.tdlib.TdLibChatStoryCircleUi
 import com.example.tdlib.TdLibConnectionState
 import com.example.ui.chatdetail.TelegramWebAppDialog
+import com.example.ui.stories.TelegramStoryViewerDialog
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 
@@ -116,6 +123,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenProfile: () -> Unit = {},
     onOpenCalls: () -> Unit = {},
+    onOpenVideoPlayer: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
@@ -146,10 +154,14 @@ fun HomeScreen(
         onOpenSecretContacts = onOpenSecretContacts,
         onOpenSettings = onOpenSettings,
         onOpenCalls = onOpenCalls,
+        onOpenVideoPlayer = onOpenVideoPlayer,
         onOpenChat = onOpenChat,
         onOpenTelegramLink = { raw -> viewModel.openTelegramTarget(raw, onOpenChat) },
         onSendWebAppData = viewModel::sendWebAppData,
-        onCloseWebApp = viewModel::closeWebApp
+        onCloseWebApp = viewModel::closeWebApp,
+        onStoryOpened = viewModel::openStory,
+        onStoryClosed = viewModel::closeStory,
+        onOpenStoryChat = { cid -> viewModel.resolveChatForStory(cid, onOpenChat) }
     )
 }
 
@@ -180,10 +192,14 @@ fun HomeContent(
     onOpenSecretContacts: () -> Unit = onOpenContacts,
     onOpenSettings: () -> Unit,
     onOpenCalls: () -> Unit = {},
+    onOpenVideoPlayer: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenTelegramLink: (String) -> Unit = {},
     onSendWebAppData: (String) -> Unit = {},
-    onCloseWebApp: () -> Unit = {}
+    onCloseWebApp: () -> Unit = {},
+    onStoryOpened: (Long, Int) -> Unit = { _, _ -> },
+    onStoryClosed: (Long, Int) -> Unit = { _, _ -> },
+    onOpenStoryChat: (Long) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -195,6 +211,7 @@ fun HomeContent(
     var menuExpanded by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
     var leaveConfirmChat by remember { mutableStateOf<ChatSummary?>(null) }
+    var activeStoryCircleChatId by remember { mutableStateOf<Long?>(null) }
 
     BackHandler(enabled = isSearchActive) {
         isSearchActive = false
@@ -308,6 +325,14 @@ fun HomeContent(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("BLACK VIDEO PLAYER") },
+                                    leadingIcon = { Icon(Icons.Filled.Movie, contentDescription = null, tint = ext.cyanAccent) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenVideoPlayer()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Architecture & Security") },
                                     onClick = {
                                         menuExpanded = false
@@ -417,6 +442,16 @@ fun HomeContent(
                                 onDismiss = onDismissBanner
                             )
                         }
+                    }
+                }
+
+                if (tgReady && state.activeStoryCircles.isNotEmpty() && state.searchQuery.isBlank()) {
+                    item(key = "home_stories_rail") {
+                        TelegramStoriesRail(
+                            circles = state.activeStoryCircles,
+                            onSelectCircle = { circle -> activeStoryCircleChatId = circle.chatId }
+                        )
+                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
                     }
                 }
 
@@ -948,6 +983,89 @@ fun HomeContent(
             },
             onSendWebAppData = onSendWebAppData
         )
+    }
+
+    val openedStoryCircle = activeStoryCircleChatId?.let { cid ->
+        state.activeStoryCircles.firstOrNull { it.chatId == cid }
+    }
+    if (openedStoryCircle != null) {
+        TelegramStoryViewerDialog(
+            circle = openedStoryCircle,
+            onStoryOpened = onStoryOpened,
+            onStoryClosed = onStoryClosed,
+            onOpenChat = onOpenStoryChat,
+            onDismiss = { activeStoryCircleChatId = null }
+        )
+    }
+}
+
+@Composable
+private fun TelegramStoriesRail(
+    circles: List<TdLibChatStoryCircleUi>,
+    onSelectCircle: (TdLibChatStoryCircleUi) -> Unit
+) {
+    val ext = LocalBlackExtendedColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ext.topBarSurface.copy(alpha = 0.55f))
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.stories_section_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = ext.cyanAccent,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_stories_row"),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(circles, key = { it.chatId }) { circle ->
+                Column(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectCircle(circle) }
+                        .testTag("story_circle_${circle.chatId}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val ringBrush = if (circle.hasUnread) {
+                        Brush.linearGradient(listOf(ext.cyanAccent, Color(0xFF10B981)))
+                    } else {
+                        Brush.linearGradient(listOf(ext.subtleText.copy(alpha = 0.45f), ext.subtleText.copy(alpha = 0.45f)))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .border(width = 2.2.dp, brush = ringBrush, shape = CircleShape)
+                            .padding(3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BlackMonogramTile(
+                            name = circle.title,
+                            sizeDp = 50,
+                            photoPath = circle.avatarPath
+                        )
+                    }
+                    Text(
+                        text = circle.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (circle.hasUnread) MaterialTheme.colorScheme.onSurface else ext.subtleText,
+                        fontWeight = if (circle.hasUnread) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 

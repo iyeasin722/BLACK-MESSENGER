@@ -126,15 +126,29 @@ import dev.g000sha256.tdl.dto.ReplyMarkup
 import dev.g000sha256.tdl.dto.StickerSet
 import dev.g000sha256.tdl.dto.StickerSetInfo
 import dev.g000sha256.tdl.dto.StickerSets
+import dev.g000sha256.tdl.dto.ChatActiveStories
+import dev.g000sha256.tdl.dto.MessageVideo
+import dev.g000sha256.tdl.dto.StoryContent
+import dev.g000sha256.tdl.dto.StoryContentPhoto
+import dev.g000sha256.tdl.dto.StoryContentVideo
+import dev.g000sha256.tdl.dto.StoryInfo
+import dev.g000sha256.tdl.dto.StoryList
+import dev.g000sha256.tdl.dto.StoryListMain
+import dev.g000sha256.tdl.dto.StoryPrivacySettingsEveryone
+import dev.g000sha256.tdl.dto.StoryVideo
 import dev.g000sha256.tdl.dto.UpdateCall
 import dev.g000sha256.tdl.dto.UpdateChatAction
+import dev.g000sha256.tdl.dto.UpdateChatActiveStories
 import dev.g000sha256.tdl.dto.UpdateChatDraftMessage
 import dev.g000sha256.tdl.dto.UpdateChatFolders
 import dev.g000sha256.tdl.dto.UpdateChatMessageAutoDeleteTime
 import dev.g000sha256.tdl.dto.UpdateChatReplyMarkup
 import dev.g000sha256.tdl.dto.UpdateNewCallSignalingData
 import dev.g000sha256.tdl.dto.UpdatePoll
+import dev.g000sha256.tdl.dto.UpdateStory
+import dev.g000sha256.tdl.dto.UpdateStoryDeleted
 import dev.g000sha256.tdl.dto.UserTypeBot
+import dev.g000sha256.tdl.dto.Video
 import dev.g000sha256.tdl.dto.WebAppInfo
 import dev.g000sha256.tdl.dto.WebAppOpenModeFullSize
 import dev.g000sha256.tdl.dto.WebAppUrl
@@ -262,6 +276,9 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     private val _chatFoldersUpdates = MutableSharedFlow<UpdateChatFolders>(extraBufferCapacity = 64)
     private val _callUpdates = MutableSharedFlow<UpdateCall>(extraBufferCapacity = 64)
     private val _newCallSignalingDataUpdates = MutableSharedFlow<UpdateNewCallSignalingData>(extraBufferCapacity = 64)
+    private val _chatActiveStoriesUpdates = MutableSharedFlow<UpdateChatActiveStories>(extraBufferCapacity = 64)
+    private val _storyUpdates = MutableSharedFlow<UpdateStory>(extraBufferCapacity = 64)
+    private val _storyDeletedUpdates = MutableSharedFlow<UpdateStoryDeleted>(extraBufferCapacity = 64)
 
     override val authorizationStateUpdates: Flow<UpdateAuthorizationState> = _authUpdates
     override val connectionStateUpdates: Flow<UpdateConnectionState> = _connUpdates
@@ -291,6 +308,9 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override val chatFoldersUpdates: Flow<UpdateChatFolders> = _chatFoldersUpdates
     override val callUpdates: Flow<UpdateCall> = _callUpdates
     override val newCallSignalingDataUpdates: Flow<UpdateNewCallSignalingData> = _newCallSignalingDataUpdates
+    override val chatActiveStoriesUpdates: Flow<UpdateChatActiveStories> = _chatActiveStoriesUpdates
+    override val storyUpdates: Flow<UpdateStory> = _storyUpdates
+    override val storyDeletedUpdates: Flow<UpdateStoryDeleted> = _storyDeletedUpdates
 
     var logVerbosityLevel: Int? = null
     var capturedDatabaseDir: String? = null
@@ -351,7 +371,13 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var updatedBirthdate: Birthdate? = null
     val postedStoriesByChat = mutableMapOf<Long, MutableList<Story>>()
     val archivedStoriesByChat = mutableMapOf<Long, MutableList<Story>>()
+    val activeStoriesByChat = mutableMapOf<Long, ChatActiveStories>()
+    val storiesByKey = mutableMapOf<Pair<Long, Int>, Story>()
+    val openedStories = mutableListOf<Pair<Long, Int>>()
+    val closedStories = mutableListOf<Pair<Long, Int>>()
     val toggledStoryPosts = mutableListOf<Triple<Long, Int, Boolean>>()
+    val videoMessagesByChat = mutableMapOf<Long, List<Message>>()
+    val downloadOffsetsRequested = mutableListOf<Pair<Int, Long>>()
     val chatMemberStatusUpdates = mutableListOf<Triple<Long, Long, ChatMemberStatus>>()
     val sentChatActions = mutableListOf<Pair<Long, ChatAction>>()
     val savedDraftsByChat = mutableMapOf<Long, DraftMessage?>()
@@ -473,6 +499,21 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     fun emitCallSignalingData(callId: Int, data: ByteArray) {
         _newCallSignalingDataUpdates.tryEmit(UpdateNewCallSignalingData(callId, data))
+    }
+
+    fun emitChatActiveStoriesUpdate(active: ChatActiveStories) {
+        activeStoriesByChat[active.chatId] = active
+        _chatActiveStoriesUpdates.tryEmit(UpdateChatActiveStories(active))
+    }
+
+    fun emitStoryUpdate(story: Story) {
+        storiesByKey[story.posterChatId to story.id] = story
+        _storyUpdates.tryEmit(UpdateStory(story))
+    }
+
+    fun emitStoryDeletedUpdate(posterChatId: Long, storyId: Int) {
+        storiesByKey.remove(posterChatId to storyId)
+        _storyDeletedUpdates.tryEmit(UpdateStoryDeleted(posterChatId, storyId))
     }
 
     fun emitSendFailed(oldMessageId: Long, message: Message, code: Int, reason: String) {
@@ -664,6 +705,23 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(FoundChatMessages(matches.size, matches.toTypedArray(), 0L))
     }
 
+    override suspend fun searchChatVideos(
+        chatId: Long,
+        query: String,
+        fromMessageId: Long,
+        limit: Int
+    ): TdlResult<FoundChatMessages> {
+        val explicit = videoMessagesByChat[chatId].orEmpty()
+        val fromHistory = historyByChatAndFromId.entries
+            .filter { it.key.first == chatId }
+            .flatMap { it.value }
+            .filter { it.content is MessageVideo }
+        val combined = (explicit + fromHistory).distinctBy { it.id }
+            .filter { query.isBlank() || ((it.content as? MessageVideo)?.video?.fileName?.contains(query, true) == true) }
+            .take(limit)
+        return tdlSuccess(FoundChatMessages(combined.size, combined.toTypedArray(), 0L))
+    }
+
     override suspend fun searchPublicChats(query: String): TdlResult<Chats> {
         val matched = chatsById.values.filter { it.title.contains(query, ignoreCase = true) }.map { it.id }.toLongArray()
         return tdlSuccess(Chats(matched.size, matched))
@@ -767,6 +825,29 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
                 archived.add(0, moved)
             }
         }
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun loadActiveStories(list: StoryList): TdlResult<Ok> {
+        activeStoriesByChat.values.forEach { _chatActiveStoriesUpdates.tryEmit(UpdateChatActiveStories(it)) }
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun getChatActiveStories(chatId: Long): TdlResult<ChatActiveStories> =
+        activeStoriesByChat[chatId]?.let { tdlSuccess(it) } ?: tdlFailure(404, "No active stories")
+
+    override suspend fun getStory(storyPosterChatId: Long, storyId: Int, onlyLocal: Boolean): TdlResult<Story> =
+        storiesByKey[storyPosterChatId to storyId]?.let { tdlSuccess(it) }
+            ?: postedStoriesByChat[storyPosterChatId]?.firstOrNull { it.id == storyId }?.let { tdlSuccess(it) }
+            ?: tdlFailure(404, "Story not found")
+
+    override suspend fun openStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok> {
+        openedStories.add(storyPosterChatId to storyId)
+        return tdlSuccess(Ok())
+    }
+
+    override suspend fun closeStory(storyPosterChatId: Long, storyId: Int): TdlResult<Ok> {
+        closedStories.add(storyPosterChatId to storyId)
         return tdlSuccess(Ok())
     }
 
@@ -912,6 +993,17 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override suspend fun downloadFile(fileId: Int, priority: Int): TdlResult<File> {
         downloadedFileIds.add(fileId)
         return downloadFileProvider?.invoke(fileId) ?: nextDownloadFileResult
+    }
+
+    override suspend fun downloadFileWithOffset(
+        fileId: Int,
+        priority: Int,
+        offset: Long,
+        limit: Long,
+        synchronous: Boolean
+    ): TdlResult<File> {
+        downloadOffsetsRequested.add(fileId to offset)
+        return downloadFile(fileId, priority)
     }
 
     override suspend fun cancelDownloadFile(fileId: Int): TdlResult<Ok> {
@@ -1783,5 +1875,160 @@ internal object TdLibTestFactories {
             document = Document(fileName = fileName, mimeType = "application/pdf", minithumbnail = null, thumbnail = null, document = file),
             caption = FormattedText("Spec attached", emptyArray())
         )
+    )
+
+    fun makeVideoMessage(
+        id: Long,
+        chatId: Long,
+        senderUserId: Long = 200L,
+        file: File,
+        fileName: String = "channel_clip.mp4",
+        durationSec: Int = 95,
+        width: Int = 1920,
+        height: Int = 1080,
+        supportsStreaming: Boolean = true,
+        canBeSaved: Boolean = true,
+        caption: String = "Channel clip"
+    ): Message = makeMessage(
+        id = id,
+        chatId = chatId,
+        senderUserId = senderUserId,
+        isOutgoing = false,
+        content = MessageVideo(
+            video = Video(
+                duration = durationSec,
+                width = width,
+                height = height,
+                fileName = fileName,
+                mimeType = "video/mp4",
+                hasStickers = false,
+                supportsStreaming = supportsStreaming,
+                minithumbnail = null,
+                thumbnail = null,
+                video = file
+            ),
+            alternativeVideos = emptyArray(),
+            storyboards = emptyArray(),
+            cover = null,
+            startTimestamp = 0,
+            caption = FormattedText(caption, emptyArray()),
+            showCaptionAboveMedia = false,
+            hasSpoiler = false,
+            isSecret = false
+        )
+    ).let { m ->
+        Message(
+            id = m.id,
+            senderId = m.senderId,
+            receiverId = m.receiverId,
+            chatId = m.chatId,
+            sendingState = m.sendingState,
+            schedulingState = m.schedulingState,
+            isOutgoing = m.isOutgoing,
+            isPinned = m.isPinned,
+            isFromOffline = m.isFromOffline,
+            canBeSaved = canBeSaved,
+            hasTimestampedMedia = m.hasTimestampedMedia,
+            isChannelPost = true,
+            isPaidStarSuggestedPost = m.isPaidStarSuggestedPost,
+            isPaidGramSuggestedPost = m.isPaidGramSuggestedPost,
+            containsUnreadMention = m.containsUnreadMention,
+            containsUnreadPollVotes = m.containsUnreadPollVotes,
+            date = m.date,
+            editDate = m.editDate,
+            forwardInfo = m.forwardInfo,
+            importInfo = m.importInfo,
+            interactionInfo = m.interactionInfo,
+            unreadReactions = m.unreadReactions,
+            factCheck = m.factCheck,
+            suggestedPostInfo = m.suggestedPostInfo,
+            replyTo = m.replyTo,
+            topicId = m.topicId,
+            selfDestructType = m.selfDestructType,
+            selfDestructIn = m.selfDestructIn,
+            autoDeleteIn = m.autoDeleteIn,
+            viaBotUserId = m.viaBotUserId,
+            guestBotCallerId = m.guestBotCallerId,
+            senderBusinessBotUserId = m.senderBusinessBotUserId,
+            senderBoostCount = m.senderBoostCount,
+            senderTag = m.senderTag,
+            paidMessageStarCount = m.paidMessageStarCount,
+            authorSignature = m.authorSignature,
+            mediaAlbumId = m.mediaAlbumId,
+            effectId = m.effectId,
+            restrictionInfo = m.restrictionInfo,
+            summaryLanguageCode = m.summaryLanguageCode,
+            content = m.content,
+            ephemeralContent = m.ephemeralContent,
+            replyMarkup = m.replyMarkup,
+            ephemeralMessageId = m.ephemeralMessageId,
+            chatInstance = m.chatInstance
+        )
+    }
+
+    fun makeVideoStory(
+        id: Int,
+        posterChatId: Long,
+        videoFile: File,
+        durationSec: Double = 14.0,
+        caption: String = "Active video story"
+    ): Story = Story(
+        id = id,
+        posterChatId = posterChatId,
+        posterId = MessageSenderUser(posterChatId),
+        date = 1_735_000_000,
+        isBeingPosted = false,
+        isBeingEdited = false,
+        isEdited = false,
+        isPostedToChatPage = false,
+        isVisibleOnlyForSelf = false,
+        canBeAddedToAlbum = false,
+        canBeDeleted = false,
+        canBeEdited = false,
+        canBeForwarded = true,
+        canBeReplied = true,
+        canSetPrivacySettings = false,
+        canToggleIsPostedToChatPage = false,
+        canGetStatistics = false,
+        canGetInteractions = false,
+        hasExpiredViewers = false,
+        repostInfo = null,
+        interactionInfo = null,
+        chosenReactionType = null,
+        privacySettings = StoryPrivacySettingsEveryone(longArrayOf()),
+        content = StoryContentVideo(
+            video = StoryVideo(
+                duration = durationSec,
+                width = 1080,
+                height = 1920,
+                hasStickers = false,
+                isAnimation = false,
+                minithumbnail = null,
+                thumbnail = null,
+                preloadPrefixSize = 1024,
+                coverFrameTimestamp = 0.0,
+                video = videoFile
+            ),
+            alternativeVideo = null
+        ),
+        areas = emptyArray(),
+        caption = FormattedText(caption, emptyArray()),
+        music = null,
+        albumIds = intArrayOf()
+    )
+
+    fun makeChatActiveStories(
+        chatId: Long,
+        storyIds: List<Int>,
+        maxReadStoryId: Int = 0
+    ): ChatActiveStories = ChatActiveStories(
+        chatId = chatId,
+        list = StoryListMain(),
+        order = chatId,
+        canBeArchived = false,
+        maxReadStoryId = maxReadStoryId,
+        stories = storyIds.mapIndexed { idx, sid ->
+            StoryInfo(storyId = sid, date = 1_735_000_000 + idx, isForCloseFriends = false, isLive = false)
+        }.toTypedArray()
     )
 }

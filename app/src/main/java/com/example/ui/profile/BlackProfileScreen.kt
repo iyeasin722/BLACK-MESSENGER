@@ -1,5 +1,7 @@
 package com.example.ui.profile
 
+import android.net.Uri
+import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -108,8 +110,13 @@ import com.example.tdlib.TdLibProfileStoryUi
 import com.example.ui.settings.SettingsUiState
 import com.example.ui.settings.SettingsViewModel
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import java.io.File
@@ -1259,18 +1266,59 @@ internal fun ProfileStoryViewerDialog(
             )
         },
         text = {
+            val context = LocalContext.current
+            val videoFile = remember(story.storyId, story.videoLocalPath) {
+                story.videoLocalPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val localFile = story.previewLocalPath?.let { File(it) }?.takeIf { it.exists() }
-                if (localFile != null) {
-                    AsyncImage(
-                        model = localFile,
-                        contentDescription = story.caption,
-                        contentScale = ContentScale.Crop,
+                if (story.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+                    val exoPlayer = remember(videoFile.absolutePath) {
+                        ExoPlayer.Builder(context).build().apply {
+                            setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
+                            repeatMode = Player.REPEAT_MODE_ONE
+                            prepare()
+                            playWhenReady = true
+                        }
+                    }
+                    DisposableEffect(videoFile.absolutePath) {
+                        onDispose { exoPlayer.release() }
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = true
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(240.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .testTag("profile_story_video_player")
+                    )
+                } else if (localFile != null) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = localFile,
+                            contentDescription = story.caption,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (story.mediaKind == ProfileStoryMediaKind.VIDEO) {
+                            CircularProgressIndicator(color = ext.cyanAccent)
+                        }
+                    }
                 }
                 Text(dateLabel, style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
                 if (story.caption.isNotBlank()) {

@@ -151,6 +151,7 @@ fun ChatDetailScreen(
     onOpenUploadManager: () -> Unit,
     onOpenTelegramAuth: () -> Unit,
     onOpenChat: (ChatSummary) -> Unit = {},
+    onOpenInVideoPlayer: (ChatMessage, String) -> Unit = { _, _ -> },
     viewModel: ChatDetailViewModel = hiltViewModel()
 ) {
     LaunchedEffect(chatId, title) {
@@ -243,7 +244,13 @@ fun ChatDetailScreen(
         onDeleteMessage = { msg -> viewModel.deleteMessage(msg, true) },
         onTogglePinMessage = viewModel::togglePinMessage,
         onToggleReaction = viewModel::toggleReaction,
-        onRequestForward = viewModel::requestForward,
+        onRequestForward = { msg ->
+            if (msg.hasProtectedContent) {
+                micDeniedBanner = "Forwarding is blocked by Telegram protected content settings."
+            } else {
+                viewModel.requestForward(msg)
+            }
+        },
         onConfirmForward = viewModel::forwardMessageToChat,
         onDismissForward = { viewModel.requestForward(null) },
         onToggleSearch = viewModel::toggleInChatSearch,
@@ -314,7 +321,8 @@ fun ChatDetailScreen(
         onSendSticker = viewModel::sendSticker,
         onSendSavedAnimation = viewModel::sendSavedAnimation,
         onStartVoiceCall = { uid -> launchTelegramCall(uid, isVideo = false) },
-        onStartVideoCall = { uid -> launchTelegramCall(uid, isVideo = true) }
+        onStartVideoCall = { uid -> launchTelegramCall(uid, isVideo = true) },
+        onOpenInVideoPlayer = { msg -> onOpenInVideoPlayer(msg, state.title) }
     )
 }
 
@@ -389,7 +397,8 @@ fun ChatDetailContent(
     onSendSticker: (TdLibStickerItem) -> Unit = {},
     onSendSavedAnimation: (TdLibAnimationUi) -> Unit = {},
     onStartVoiceCall: (Long?) -> Unit = {},
-    onStartVideoCall: (Long?) -> Unit = {}
+    onStartVideoCall: (Long?) -> Unit = {},
+    onOpenInVideoPlayer: (ChatMessage) -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
@@ -1463,7 +1472,8 @@ fun ChatDetailContent(
         MediaViewerDialog(
             message = activeMediaMessage,
             onDismiss = { activeMediaMessageId = null },
-            onRequestDownload = onDownloadAttachment
+            onRequestDownload = onDownloadAttachment,
+            onOpenInVideoPlayer = onOpenInVideoPlayer
         )
     }
 

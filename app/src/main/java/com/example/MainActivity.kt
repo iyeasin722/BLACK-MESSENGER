@@ -1,16 +1,22 @@
 package com.example
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -21,7 +27,11 @@ import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.tdlib.TelegramRepository
 import com.example.ui.theme.BlackMessengerTheme
+import com.example.ui.videoplayer.LocalPipHostActions
+import com.example.ui.videoplayer.PipHostActions
 import com.example.update.worker.UpdateCheckWorker
+import com.example.videoplayer.BlackVideoEngineManager
+import com.example.videoplayer.VideoPlayerMath
 import com.example.voip.CallPermissionsHelper
 import com.example.voip.TelegramCallNotificationHelper
 import dagger.hilt.android.AndroidEntryPoint
@@ -37,7 +47,11 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var telegramRepository: TelegramRepository
 
+    @Inject
+    lateinit var videoEngineManager: BlackVideoEngineManager
+
     private var openUpdatesSignal by mutableIntStateOf(0)
+    private var isInPipModeState by mutableStateOf(false)
     private var pendingNotificationAnswer: Pair<Int, Boolean>? = null
 
     private val notificationCallPermissionLauncher = registerForActivityResult(
@@ -95,10 +109,17 @@ class MainActivity : ComponentActivity() {
                 .collectAsStateWithLifecycle(initialValue = ThemePreference.DARK)
 
             BlackMessengerTheme(themePreference = themePreference) {
-                BlackMessengerNavHost(
-                    openUpdatesOnLaunch = openUpdatesSignal > 0,
-                    openUpdatesSignal = openUpdatesSignal
-                )
+                CompositionLocalProvider(
+                    LocalPipHostActions provides PipHostActions(
+                        isInPipMode = isInPipModeState,
+                        enterPip = ::enterPipForVideo
+                    )
+                ) {
+                    BlackMessengerNavHost(
+                        openUpdatesOnLaunch = openUpdatesSignal > 0,
+                        openUpdatesSignal = openUpdatesSignal
+                    )
+                }
             }
         }
 
@@ -112,6 +133,36 @@ class MainActivity : ComponentActivity() {
             openUpdatesSignal++
         }
         handleCallNotificationIntent(intent)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val snap = videoEngineManager.snapshot.value
+        if (snap.activeVideo != null && snap.isPlaying && !snap.isBackgroundAudioMode) {
+            enterPipForVideo(snap.videoWidth, snap.videoHeight)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+    }
+
+    fun enterPipForVideo(aspectWidth: Int, aspectHeight: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val (w, h) = VideoPlayerMath.clampPipAspectRatio(aspectWidth, aspectHeight)
+        val paramsBuilder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(w, h))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            paramsBuilder.setAutoEnterEnabled(false)
+        }
+        return runCatching {
+            enterPictureInPictureMode(paramsBuilder.build())
+        }.getOrDefault(false)
     }
 
     private fun handleCallNotificationIntent(intent: Intent?) {

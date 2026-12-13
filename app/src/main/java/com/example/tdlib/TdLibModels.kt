@@ -280,7 +280,9 @@ data class ActiveCallUi(
     val statusSubtitle: String = "",
     val errorMessage: String? = null,
     val discardNeedRating: Boolean = false,
-    val isVoiceOnlyFallback: Boolean = false
+    val isVoiceOnlyFallback: Boolean = false,
+    val nativeTransportInfo: String = "NTgCalls 3.0.5 C++ WebRTC + Oboe",
+    val isReconnecting: Boolean = false
 )
 
 enum class TdLibTransferDirection {
@@ -305,7 +307,10 @@ data class TdLibMediaAttachment(
     val thumbnailFileId: Int? = null,
     val thumbnailLocalPath: String? = null,
     val isSticker: Boolean = false,
-    val isAnimation: Boolean = false
+    val isAnimation: Boolean = false,
+    val supportsStreaming: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
 )
 
 data class TdLibChat(
@@ -335,7 +340,8 @@ data class TdLibChat(
     val draftText: String? = null,
     val draftReplyToMessageId: Long? = null,
     val messageAutoDeleteTimeSec: Int = 0,
-    val folderIds: Set<Int> = emptySet()
+    val folderIds: Set<Int> = emptySet(),
+    val hasProtectedContent: Boolean = false
 ) {
     fun toChatSummary(): ChatSummary = ChatSummary(
         id = id.toString(),
@@ -433,7 +439,8 @@ data class TdLibMessage(
     val inlineKeyboardRows: List<List<MessageInlineButtonUi>> = emptyList(),
     val poll: MessagePollUi? = null,
     val viaBotUserId: Long = 0L,
-    val isScheduled: Boolean = false
+    val isScheduled: Boolean = false,
+    val hasProtectedContent: Boolean = false
 ) {
     fun toChatMessage(): ChatMessage {
         val status = when {
@@ -484,7 +491,8 @@ data class TdLibMessage(
             inlineKeyboardRows = inlineKeyboardRows,
             poll = poll,
             viaBotUserId = viaBotUserId,
-            isScheduled = isScheduled
+            isScheduled = isScheduled,
+            hasProtectedContent = hasProtectedContent
         )
     }
 }
@@ -551,10 +559,49 @@ data class TdLibProfileStoryUi(
     val mediaKind: ProfileStoryMediaKind,
     val previewLocalPath: String?,
     val mediaFileId: Int? = null,
+    val videoFileId: Int? = null,
+    val videoLocalPath: String? = null,
+    val durationSec: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
     val caption: String = "",
     val dateSec: Int = 0,
     val isPostedToProfile: Boolean = true,
     val canTogglePosted: Boolean = true
+)
+
+data class TdLibChatStoryCircleUi(
+    val chatId: Long,
+    val title: String,
+    val avatarPath: String? = null,
+    val hasUnread: Boolean = false,
+    val isLive: Boolean = false,
+    val maxReadStoryId: Int = 0,
+    val latestStoryId: Int = 0,
+    val latestDateSec: Int = 0,
+    val stories: List<TdLibProfileStoryUi> = emptyList()
+)
+
+data class TdLibChannelVideoItem(
+    val chatId: Long,
+    val channelTitle: String,
+    val messageId: Long,
+    val fileId: Int,
+    val fileName: String,
+    val mimeType: String,
+    val durationSec: Int,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val caption: String,
+    val dateSec: Int,
+    val supportsStreaming: Boolean,
+    val isProtectedContent: Boolean,
+    val localPath: String?,
+    val thumbnailLocalPath: String?,
+    val downloadedBytes: Long,
+    val isDownloading: Boolean,
+    val isDownloaded: Boolean
 )
 
 data class TdLibProfilePostsUi(

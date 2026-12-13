@@ -87,6 +87,7 @@ interface TelegramVoipEngine {
     fun setVideoEnabled(callId: Long, enabled: Boolean, useFrontCamera: Boolean)
     fun setSpeakerphoneEnabled(enabled: Boolean)
     fun stopCall(callId: Long)
+    fun queryCallTransportSummary(callId: Long): String? = null
 }
 
 object NoOpTelegramVoipEngine : TelegramVoipEngine {
@@ -340,15 +341,26 @@ class NtgCallsVoipEngine @Inject constructor(
         callAudioRouter.releaseCallAudioSession()
     }
 
+    override fun queryCallTransportSummary(callId: Long): String? {
+        val engine = nativeEngine ?: return null
+        val mode = runCatching { engine.getConnectionMode(callId).name }.getOrNull()
+        val cpu = runCatching { engine.cpuUsage() }.getOrNull()
+        return buildString {
+            append("NTgCalls C++")
+            if (!mode.isNullOrBlank()) append(" · ").append(mode)
+            if (cpu != null && cpu > 0.0) append(String.format(" · %.0f%% CPU", cpu))
+        }
+    }
+
     private fun applyStreamSources(
         engine: NTgCalls,
         callId: Long,
         videoEnabled: Boolean,
         useFrontCamera: Boolean
     ) {
-        val devices = cachedDevices ?: runCatching { NTgCalls.getMediaDevices() }.getOrNull()?.also {
+        val devices = runCatching { NTgCalls.getMediaDevices() }.getOrNull()?.also {
             cachedDevices = it
-        }
+        } ?: cachedDevices
         val micName = devices?.microphone?.firstOrNull()?.name ?: ""
         val speakerName = devices?.speaker?.firstOrNull()?.name ?: ""
         val cameraName = if (videoEnabled) selectCameraName(devices?.camera.orEmpty(), useFrontCamera) else null

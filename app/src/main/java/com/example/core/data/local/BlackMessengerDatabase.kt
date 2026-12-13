@@ -44,17 +44,91 @@ interface UploadDao {
         BmCustomMessageEntity::class,
         BmChatFolderEntity::class,
         BmFolderChatRefEntity::class,
-        UploadTaskEntity::class
+        UploadTaskEntity::class,
+        BmVideoLibraryEntity::class,
+        BmVideoPlaybackEntity::class,
+        BmVideoFolderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class BlackMessengerDatabase : RoomDatabase() {
     abstract fun uploadDao(): UploadDao
     abstract fun tgCacheDao(): TgCacheDao
     abstract fun bmCustomDao(): BmCustomDao
+    abstract fun bmVideoDao(): BmVideoDao
 
     companion object {
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bm_video_library` (
+                        `video_key` TEXT NOT NULL,
+                        `source_type` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `folder_name` TEXT NOT NULL,
+                        `uri_or_path` TEXT NOT NULL,
+                        `mime_type` TEXT NOT NULL,
+                        `duration_ms` INTEGER NOT NULL,
+                        `width` INTEGER NOT NULL,
+                        `height` INTEGER NOT NULL,
+                        `size_bytes` INTEGER NOT NULL,
+                        `thumbnail_path` TEXT,
+                        `telegram_chat_id` INTEGER,
+                        `telegram_message_id` INTEGER,
+                        `telegram_file_id` INTEGER,
+                        `telegram_channel_title` TEXT,
+                        `supports_streaming` INTEGER NOT NULL,
+                        `is_protected_content` INTEGER NOT NULL,
+                        `is_offline_saved` INTEGER NOT NULL,
+                        `added_epoch_ms` INTEGER NOT NULL,
+                        `modified_epoch_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`video_key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_video_library_source_type_modified_epoch_ms` ON `bm_video_library` (`source_type`, `modified_epoch_ms`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_video_library_folder_name` ON `bm_video_library` (`folder_name`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_video_library_is_offline_saved` ON `bm_video_library` (`is_offline_saved`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bm_video_playback` (
+                        `video_key` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `uri_or_path` TEXT NOT NULL,
+                        `last_position_ms` INTEGER NOT NULL,
+                        `duration_ms` INTEGER NOT NULL,
+                        `playback_speed` REAL NOT NULL,
+                        `subtitle_offset_ms` INTEGER NOT NULL,
+                        `external_subtitle_uri` TEXT,
+                        `external_subtitle_name` TEXT,
+                        `resize_mode_name` TEXT NOT NULL,
+                        `is_favorite` INTEGER NOT NULL,
+                        `play_count` INTEGER NOT NULL,
+                        `last_played_epoch_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`video_key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_video_playback_is_favorite` ON `bm_video_playback` (`is_favorite`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_video_playback_last_played_epoch_ms` ON `bm_video_playback` (`last_played_epoch_ms`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `bm_video_folders` (
+                        `tree_uri` TEXT NOT NULL,
+                        `display_name` TEXT NOT NULL,
+                        `added_epoch_ms` INTEGER NOT NULL,
+                        `last_scanned_epoch_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`tree_uri`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE upload_tasks RENAME TO bm_upload_tasks")

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
@@ -135,6 +136,7 @@ import com.example.ui.update.AppUpdateViewModel
 import com.example.ui.update.MandatoryUpdateGuardBanner
 import com.example.ui.update.UpdateAvailableDialog
 import com.example.ui.uploads.UploadManagerScreen
+import com.example.ui.videoplayer.VideoPlayerDestination
 import kotlinx.coroutines.launch
 import kotlin.reflect.KClass
 
@@ -411,6 +413,7 @@ fun BlackMessengerNavHost(
                                 onOpenSettings = { navController.navigate(SettingsRoute) },
                                 onOpenProfile = { navController.navigate(ProfileRoute) },
                                 onOpenCalls = { navController.navigate(CallsRoute) },
+                                onOpenVideoPlayer = { navController.navigate(VideoPlayerRoute()) { launchSingleTop = true } },
                                 onOpenChat = { chat -> openChatDetail(chat) }
                             )
                         }
@@ -513,7 +516,13 @@ fun BlackMessengerNavHost(
                                 onBack = { navController.popBackStack() },
                                 onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
                                 onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenChat = { chat -> openChatDetail(chat) }
+                                onOpenChat = { chat -> openChatDetail(chat) },
+                                onOpenInVideoPlayer = { msg, chatTitle ->
+                                    val key = drawerViewModel.openMessageVideoInPlayer(msg, chatTitle)
+                                    navController.navigate(VideoPlayerRoute(initialVideoKey = key)) {
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
                         composable<UploadManagerRoute> {
@@ -551,6 +560,13 @@ fun BlackMessengerNavHost(
                                         onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
                                     )
                                 }
+                            )
+                        }
+                        composable<VideoPlayerRoute> { entry ->
+                            val args = entry.toRoute<VideoPlayerRoute>()
+                            VideoPlayerDestination(
+                                initialVideoKey = args.initialVideoKey,
+                                onBack = { navController.popBackStack() }
                             )
                         }
                     }
@@ -1187,6 +1203,12 @@ private fun TelegramNavigationDrawerSheet(
                 label = "Calls",
                 onClick = { onNavigate(CallsRoute) },
                 testTag = "drawer_calls_btn"
+            )
+            DrawerMenuRow(
+                icon = Icons.Filled.Movie,
+                label = "BLACK VIDEO PLAYER",
+                onClick = { onNavigate(VideoPlayerRoute()) },
+                testTag = "drawer_video_player_btn"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.CloudUpload,

@@ -168,12 +168,12 @@ class RoomSchemaIsolationTest {
     }
 
     @Test
-    fun `exported Room v4 schema enforces tg_ and bm_ naming prefixes and zero cross-system foreign keys`() {
+    fun `exported Room v5 schema enforces tg_ and bm_ naming prefixes and zero cross-system foreign keys`() {
         val schemaFile = listOf(
-            File("schemas/com.example.core.data.local.BlackMessengerDatabase/4.json"),
-            File("app/schemas/com.example.core.data.local.BlackMessengerDatabase/4.json")
+            File("schemas/com.example.core.data.local.BlackMessengerDatabase/5.json"),
+            File("app/schemas/com.example.core.data.local.BlackMessengerDatabase/5.json")
         ).firstOrNull { it.exists() }
-        requireNotNull(schemaFile) { "Expected exported Room v4 schema JSON to exist." }
+        requireNotNull(schemaFile) { "Expected exported Room v5 schema JSON to exist." }
 
         val root = Json.parseToJsonElement(schemaFile.readText()).jsonObject
         val entities = root["database"]!!.jsonObject["entities"]!!.jsonArray
@@ -189,7 +189,10 @@ class RoomSchemaIsolationTest {
                 "bm_custom_messages",
                 "bm_chat_folders",
                 "bm_folder_chat_refs",
-                "bm_upload_tasks"
+                "bm_upload_tasks",
+                "bm_video_library",
+                "bm_video_playback",
+                "bm_video_folders"
             ),
             tableNames
         )
