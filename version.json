@@ -1,9 +1,9 @@
 {
-  "versionCode": 6,
+  "versionCode": 7,
   "versionName": "1.0.21",
   "apkUrl": "https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/v1.0.21/BLACK-MESSENGER-v1.0.21.apk",
-  "sha256": "40bf5a59b425eaf888de33fec9824ebfacb2c0763a26c3f66aba9f31b1934e1c",
-  "fileSizeBytes": 191148089,
+  "sha256": "0b6f767b3dec523ac1527bf6162d903b1a34e0658c9aff4f20fc6c7cb187a5f3",
+  "fileSizeBytes": 191180897,
   "mandatory": true,
   "minSupportedVersion": 1,
   "releaseTag": "v1.0.21",
