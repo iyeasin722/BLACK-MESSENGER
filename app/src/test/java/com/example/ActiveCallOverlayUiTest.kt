@@ -22,6 +22,7 @@ import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.ui.calls.ActiveCallOverlay
 import com.example.ui.theme.BlackMessengerTheme
+import com.example.voip.CallAudioOutputRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -325,5 +326,38 @@ class ActiveCallOverlayUiTest {
         composeRule.onNodeWithTag("call_accept_btn").performClick()
         composeRule.waitForIdle()
         assertEquals(0, acceptCount)
+    }
+
+    @Test
+    fun activeCallDisplaysBluetoothAudioRouteLabel() {
+        composeRule.setContent {
+            BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                ActiveCallOverlay(
+                    call = ActiveCallUi(
+                        callId = 614,
+                        peerUserId = 9001L,
+                        peerName = "Amina Rahman",
+                        isOutgoing = true,
+                        isVideo = false,
+                        phase = TelegramCallPhase.ACTIVE,
+                        isSpeakerOn = false,
+                        audioRoute = CallAudioOutputRoute.BLUETOOTH,
+                        connectedAtEpochMs = System.currentTimeMillis() - 5_000L
+                    ),
+                    onAccept = {},
+                    onEndOrDecline = {},
+                    onToggleMute = {},
+                    onToggleSpeaker = {},
+                    onToggleCamera = {},
+                    onSwitchCamera = {},
+                    onAttachVideoSinks = { _, _ -> },
+                    onSubmitRating = { _, _, _ -> },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_speaker_btn").assertIsDisplayed()
+        composeRule.onNodeWithText("Bluetooth").assertIsDisplayed()
     }
 }

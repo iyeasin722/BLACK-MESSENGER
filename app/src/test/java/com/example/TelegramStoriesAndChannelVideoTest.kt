@@ -1,11 +1,14 @@
 package com.example
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.example.core.model.ThemePreference
 import com.example.core.security.InMemoryMultiAccountStore
 import com.example.tdlib.ActiveCallUi
@@ -19,6 +22,7 @@ import com.example.tdlib.TelegramRepository
 import com.example.ui.calls.ActiveCallOverlay
 import com.example.ui.home.HomeContent
 import com.example.ui.home.HomeUiState
+import com.example.ui.stories.TelegramStoryViewerDialog
 import com.example.ui.theme.BlackMessengerTheme
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
@@ -26,6 +30,9 @@ import dev.g000sha256.tdl.dto.Call
 import dev.g000sha256.tdl.dto.CallStateError
 import dev.g000sha256.tdl.dto.CallStateReady
 import dev.g000sha256.tdl.dto.Error as TdlError
+import dev.g000sha256.tdl.dto.Ok
+import dev.g000sha256.tdl.dto.StoryListArchive
+import dev.g000sha256.tdl.dto.StoryListMain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -264,5 +271,198 @@ class TelegramStoriesAndChannelVideoTest {
 
         composeRule.onNodeWithTag("call_native_transport_badge").assertTextContains("NTgCalls 3.0.5", substring = true)
         composeRule.onNodeWithTag("call_status_timer").assertTextContains("Reconnecting C++ media...")
+    }
+
+    @Test
+    fun `activeStories paginates until 404 filters archive stories prunes 404 items and escalates stalled video download`() = runTest {
+        val page1Chat = TdLibTestFactories.makeChat(id = 8101L, title = "Nadia Page1", privateUserId = 811L)
+        val page2Chat = TdLibTestFactories.makeChat(id = 8102L, title = "Tariq Page2", privateUserId = 812L)
+        val archiveChat = TdLibTestFactories.makeChat(id = 8103L, title = "Archived Story", privateUserId = 813L)
+
+        val pendingVideoFile = TdLibTestFactories.makeFile(
+            id = 4501,
+            size = 128_000L,
+            localPath = "",
+            isDownloadingActive = false,
+            isDownloadingCompleted = false,
+            downloadedSize = 0L
+        )
+        val page2UnsupportedStory = TdLibTestFactories.makeUnsupportedStory(id = 22, posterChatId = 8102L)
+        val page1VideoStory = TdLibTestFactories.makeVideoStory(
+            id = 21,
+            posterChatId = 8101L,
+            videoFile = pendingVideoFile,
+            durationSec = 12.0,
+            caption = "Needs download"
+        )
+        val archiveVideoStory = TdLibTestFactories.makeVideoStory(
+            id = 23,
+            posterChatId = 8103L,
+            videoFile = TdLibTestFactories.makeFile(id = 4503, size = 10_000L, localPath = "/tmp/arch.mp4", isDownloadingCompleted = true, downloadedSize = 10_000L)
+        )
+
+        var loadPage = 0
+        val driver = FakeTdLibSessionDriver().apply {
+            chatsById[page1Chat.id] = page1Chat
+            chatsById[page2Chat.id] = page2Chat
+            chatsById[archiveChat.id] = archiveChat
+            usersById[811L] = TdLibTestFactories.makeUser(811L, "Nadia", "Karim")
+            usersById[812L] = TdLibTestFactories.makeUser(812L, "Tariq", "Hasan")
+            usersById[813L] = TdLibTestFactories.makeUser(813L, "Archived", "User")
+            storiesByKey[8101L to 21] = page1VideoStory
+            storiesByKey[8102L to 22] = page2UnsupportedStory
+            storiesByKey[8103L to 23] = archiveVideoStory
+
+            loadActiveStoriesHandler = { list ->
+                assertTrue(list is StoryListMain)
+                loadPage++
+                when (loadPage) {
+                    1 -> {
+                        // Story 999 missing/404 -> should be pruned cleanly; Archive -> ignored on Home
+                        emitChatActiveStoriesUpdate(
+                            TdLibTestFactories.makeChatActiveStories(
+                                chatId = 8101L,
+                                storyIds = listOf(21, 999),
+                                list = StoryListMain()
+                            )
+                        )
+                        emitChatActiveStoriesUpdate(
+                            TdLibTestFactories.makeChatActiveStories(
+                                chatId = 8103L,
+                                storyIds = listOf(23),
+                                list = StoryListArchive()
+                            )
+                        )
+                        tdlSuccess(Ok())
+                    }
+                    2 -> {
+                        emitChatActiveStoriesUpdate(
+                            TdLibTestFactories.makeChatActiveStories(
+                                chatId = 8102L,
+                                storyIds = listOf(22),
+                                list = StoryListMain()
+                            )
+                        )
+                        tdlSuccess(Ok())
+                    }
+                    else -> tdlFailure(404, "No more stories")
+                }
+            }
+        }
+
+        val env = FakeTdLibEnvironmentProvider()
+        val keyProvider = FakeTdLibEncryptionKeyProvider()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = env,
+            driverFactory = FakeTdLibSessionDriverFactory { driver },
+            encryptionKeyProvider = keyProvider,
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope,
+            accountStore = InMemoryMultiAccountStore(keyProvider)
+        )
+
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+
+        assertTrue("Expected multi-page pagination calls >= 3, was ${driver.loadActiveStoriesCalls}", driver.loadActiveStoriesCalls >= 3)
+        val circles = repo.activeStoryCircles.value
+        assertEquals(2, circles.size)
+        assertFalse(circles.any { it.chatId == 8103L })
+
+        val page1Circle = circles.first { it.chatId == 8101L }
+        assertEquals(1, page1Circle.stories.size)
+        assertEquals(21, page1Circle.stories.single().storyId)
+
+        val page2Circle = circles.first { it.chatId == 8102L }
+        assertEquals(ProfileStoryMediaKind.UNSUPPORTED, page2Circle.stories.single().mediaKind)
+        assertTrue(page2Circle.stories.single().isUnsupported)
+
+        // Initial background prefetch used priority 16; stalled UpdateFile clears in-flight lock; opening bumps to 30
+        assertTrue(driver.downloadPrioritiesRequested.any { it.first == 4501 && it.second == 16 })
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 4501,
+                size = 128_000L,
+                localPath = "",
+                isDownloadingActive = false,
+                isDownloadingCompleted = false,
+                downloadedSize = 0L
+            )
+        )
+        repo.openStoryViewer(8101L, 21)
+        assertTrue(driver.downloadPrioritiesRequested.any { it.first == 4501 && it.second == 30 })
+
+        // Completed file update updates story local path reactively
+        driver.emitFile(
+            TdLibTestFactories.makeFile(
+                id = 4501,
+                size = 128_000L,
+                localPath = "/tmp/story_21_ready.mp4",
+                isDownloadingActive = false,
+                isDownloadingCompleted = true,
+                downloadedSize = 128_000L
+            )
+        )
+        val refreshedStory = repo.activeStoryCircles.value.first { it.chatId == 8101L }.stories.single()
+        assertEquals("/tmp/story_21_ready.mp4", refreshedStory.videoLocalPath)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `TelegramStoryViewerDialog waits while video media syncs and renders unsupported story card`() {
+        var dismissedCount = 0
+        val syncingVideoCircle = TdLibChatStoryCircleUi(
+            chatId = 9001L,
+            title = "Video Waiter",
+            hasUnread = true,
+            latestStoryId = 1,
+            stories = listOf(
+                TdLibProfileStoryUi(
+                    storyId = 1,
+                    chatId = 9001L,
+                    mediaKind = ProfileStoryMediaKind.VIDEO,
+                    previewLocalPath = null,
+                    videoLocalPath = null,
+                    durationSec = 10,
+                    caption = "Waiting for download"
+                ),
+                TdLibProfileStoryUi(
+                    storyId = 2,
+                    chatId = 9001L,
+                    mediaKind = ProfileStoryMediaKind.UNSUPPORTED,
+                    previewLocalPath = null,
+                    isUnsupported = true,
+                    caption = "Interactive widget story"
+                )
+            )
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                TelegramStoryViewerDialog(
+                    circle = syncingVideoCircle,
+                    onStoryOpened = { _, _ -> },
+                    onStoryClosed = { _, _ -> },
+                    onOpenChat = {},
+                    onDismiss = { dismissedCount++ }
+                )
+            }
+        }
+
+        // Advance well past the 5-second photo auto-advance timer; syncing VIDEO must NOT auto-skip or dismiss
+        composeRule.mainClock.advanceTimeBy(7_000L)
+        composeRule.onNodeWithText("Downloading story video from Telegram...").assertIsDisplayed()
+        assertEquals(0, dismissedCount)
+
+        // Tap right side to advance to next story -> shows UNSUPPORTED story notice clearly
+        composeRule.onNodeWithTag("telegram_story_viewer_dialog").performTouchInput {
+            click(Offset(right * 0.85f, centerY))
+        }
+        composeRule.mainClock.advanceTimeBy(200L)
+        composeRule.onNodeWithText("Unsupported story format or restricted access").assertIsDisplayed()
     }
 }

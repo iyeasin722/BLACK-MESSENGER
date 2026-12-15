@@ -32,7 +32,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.VolumeDown
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -75,6 +77,7 @@ import com.example.core.designsystem.BlackMonogramTile
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.ui.theme.LocalBlackExtendedColors
+import com.example.voip.CallAudioOutputRoute
 import io.github.pytgcalls.devices.JavaVideoCapturerModule
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
@@ -490,11 +493,45 @@ fun ActiveCallOverlay(
                                             sizeDp = actionButtonSize,
                                             onClick = onToggleMute
                                         )
+                                        val (routeIcon, routeLabel, routeContainer, routeTint) = when {
+                                            call.isSpeakerOn || call.audioRoute == CallAudioOutputRoute.SPEAKER -> {
+                                                listOf(
+                                                    Icons.AutoMirrored.Filled.VolumeUp,
+                                                    "Speaker",
+                                                    Color.White,
+                                                    Color(0xFF0A0D12)
+                                                )
+                                            }
+                                            call.audioRoute == CallAudioOutputRoute.BLUETOOTH -> {
+                                                listOf(
+                                                    Icons.Filled.BluetoothAudio,
+                                                    "Bluetooth",
+                                                    ext.cyanAccent.copy(alpha = 0.24f),
+                                                    ext.cyanAccent
+                                                )
+                                            }
+                                            call.audioRoute == CallAudioOutputRoute.WIRED_HEADSET -> {
+                                                listOf(
+                                                    Icons.Filled.Headset,
+                                                    "Headset",
+                                                    Color.White.copy(alpha = 0.22f),
+                                                    Color.White
+                                                )
+                                            }
+                                            else -> {
+                                                listOf(
+                                                    Icons.AutoMirrored.Outlined.VolumeDown,
+                                                    "Earpiece",
+                                                    Color.White.copy(alpha = 0.14f),
+                                                    Color.White
+                                                )
+                                            }
+                                        }
                                         CallRoundAction(
-                                            icon = if (call.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Outlined.VolumeDown,
-                                            label = if (call.isSpeakerOn) "Speaker" else "Earpiece",
-                                            containerColor = if (call.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.14f),
-                                            iconTint = if (call.isSpeakerOn) Color(0xFF0A0D12) else Color.White,
+                                            icon = routeIcon as androidx.compose.ui.graphics.vector.ImageVector,
+                                            label = routeLabel as String,
+                                            containerColor = routeContainer as Color,
+                                            iconTint = routeTint as Color,
                                             testTag = "call_speaker_btn",
                                             sizeDp = actionButtonSize,
                                             onClick = onToggleSpeaker

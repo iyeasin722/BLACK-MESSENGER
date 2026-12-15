@@ -1,18 +1,22 @@
 package com.example.voip
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.scale
 import com.example.MainActivity
 import com.example.R
 import com.example.tdlib.ActiveCallUi
@@ -129,7 +133,14 @@ class TelegramCallNotificationHelper @Inject constructor(
             callId = call.callId
         )
 
-        val contentText = when {
+        val routeTag = when {
+            call.isSpeakerOn || call.audioRoute == CallAudioOutputRoute.SPEAKER -> "Speaker"
+            call.audioRoute == CallAudioOutputRoute.BLUETOOTH -> "Bluetooth"
+            call.audioRoute == CallAudioOutputRoute.WIRED_HEADSET -> "Headset"
+            else -> null
+        }
+        val baseText = when {
+            call.isReconnecting -> "Reconnecting encrypted media..."
             call.isVoiceOnlyFallback -> "Voice-only Telegram call (camera unavailable)"
             call.statusSubtitle.isNotBlank() -> call.statusSubtitle
             call.phase == TelegramCallPhase.DIALING -> "Calling via Telegram..."
@@ -137,6 +148,11 @@ class TelegramCallNotificationHelper @Inject constructor(
             call.phase == TelegramCallPhase.CONNECTING -> "Connecting encrypted media..."
             call.isVideo || call.isCameraEnabled -> "Ongoing Telegram Video Call"
             else -> "Ongoing Telegram Voice Call"
+        }
+        val contentText = if (routeTag != null && call.phase == TelegramCallPhase.ACTIVE && !call.isReconnecting) {
+            "$baseText · $routeTag"
+        } else {
+            baseText
         }
 
         val muteLabel = context.getString(
@@ -200,9 +216,16 @@ class TelegramCallNotificationHelper @Inject constructor(
     }
 
     fun postNotificationIfPermitted(notification: Notification) {
-        if (!CallPermissionsHelper.hasNotificationPermission(context)) return
-        runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
             NotificationManagerCompat.from(context).notify(CALL_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -220,12 +243,41 @@ class TelegramCallNotificationHelper @Inject constructor(
         val photoFile = call.peerPhotoPath?.let(::File)?.takeIf { it.exists() }
         if (photoFile != null) {
             runCatching {
-                android.graphics.BitmapFactory.decodeFile(photoFile.absolutePath)?.let { bmp ->
+                decodeScaledNotificationAvatar(photoFile.absolutePath)?.let { bmp ->
                     builder.setIcon(IconCompat.createWithBitmap(bmp))
                 }
             }
         }
         return builder.build()
+    }
+
+    private fun decodeScaledNotificationAvatar(path: String, maxPx: Int = 128): android.graphics.Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(path, bounds)
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        var sample = 1
+        while (srcW / (sample * 2) >= maxPx && srcH / (sample * 2) >= maxPx) {
+            sample *= 2
+        }
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+        }
+        val decoded = android.graphics.BitmapFactory.decodeFile(path, opts) ?: return null
+        if (decoded.width <= maxPx && decoded.height <= maxPx) {
+            return decoded
+        }
+        val scale = maxPx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+        val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+        val scaled = decoded.scale(dstW, dstH)
+        if (scaled !== decoded) {
+            decoded.recycle()
+        }
+        return scaled
     }
 
     private fun buildOpenCallActivityPendingIntent(callId: Int, isVideo: Boolean): PendingIntent {

@@ -29,7 +29,9 @@ class TelegramCallCoordinator @Inject constructor(
     private val notificationHelper: TelegramCallNotificationHelper,
     private val voiceAudioHelper: VoiceAudioHelper
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
     private var collectorJob: Job? = null
 
     private var serviceStartedForCallId: Int? = null
@@ -42,15 +44,18 @@ class TelegramCallCoordinator @Inject constructor(
         val isSpeakerOn: Boolean,
         val isCameraEnabled: Boolean,
         val connectedAtEpochMs: Long?,
-        val isVoiceOnlyFallback: Boolean
+        val isVoiceOnlyFallback: Boolean,
+        val statusSubtitle: String,
+        val isReconnecting: Boolean,
+        val audioRoute: CallAudioOutputRoute
     )
 
     fun start() {
         if (collectorJob?.isActive == true) return
-        notificationHelper.ensureCallChannels()
+        runCatching { notificationHelper.ensureCallChannels() }
         collectorJob = scope.launch {
             telegramRepository.activeCall.collectLatest { call ->
-                syncCallState(call)
+                runCatching { syncCallState(call) }
             }
         }
     }
@@ -72,7 +77,7 @@ class TelegramCallCoordinator @Inject constructor(
         }
 
         // Keep voice-note recording/playback from colliding with Telegram VoIP mic/audio focus.
-        voiceAudioHelper.stopAllForVoipCall()
+        runCatching { voiceAudioHelper.stopAllForVoipCall() }
 
         if (call.phase == TelegramCallPhase.RINGING_INCOMING) {
             if (serviceStartedForCallId != null) {
@@ -81,8 +86,10 @@ class TelegramCallCoordinator @Inject constructor(
             }
             val key = keyFor(call)
             if (lastNotificationState != key) {
-                val incomingNotification = notificationHelper.buildIncomingCallNotification(call)
-                notificationHelper.postNotificationIfPermitted(incomingNotification)
+                runCatching {
+                    val incomingNotification = notificationHelper.buildIncomingCallNotification(call)
+                    notificationHelper.postNotificationIfPermitted(incomingNotification)
+                }
                 lastNotificationState = key
             }
             return
@@ -97,14 +104,14 @@ class TelegramCallCoordinator @Inject constructor(
             notificationHelper.cancelCallNotification()
             lastNotificationState = null
             scope.launch {
-                telegramRepository.handleMicrophonePermissionRevoked()
+                runCatching { telegramRepository.handleMicrophonePermissionRevoked() }
             }
             return
         }
 
         var effectiveCall = call
         if (effectiveCall.isCameraEnabled && !CallPermissionsHelper.hasCameraPermission(context)) {
-            telegramRepository.fallbackToVoiceOnlyIfCameraDenied()
+            runCatching { telegramRepository.fallbackToVoiceOnlyIfCameraDenied() }
             effectiveCall = effectiveCall.copy(isCameraEnabled = false, isVoiceOnlyFallback = true)
         }
 
@@ -119,8 +126,10 @@ class TelegramCallCoordinator @Inject constructor(
             lastNotificationState = key
         } else {
             // Android 12+ Background FGS restriction fallback: keep CallStyle notification visible cleanly.
-            val fallbackNotif = notificationHelper.buildOngoingCallNotification(effectiveCall)
-            notificationHelper.postNotificationIfPermitted(fallbackNotif)
+            runCatching {
+                val fallbackNotif = notificationHelper.buildOngoingCallNotification(effectiveCall)
+                notificationHelper.postNotificationIfPermitted(fallbackNotif)
+            }
             lastNotificationState = key
         }
     }
@@ -132,6 +141,9 @@ class TelegramCallCoordinator @Inject constructor(
         isSpeakerOn = call.isSpeakerOn,
         isCameraEnabled = call.isCameraEnabled,
         connectedAtEpochMs = call.connectedAtEpochMs,
-        isVoiceOnlyFallback = call.isVoiceOnlyFallback
+        isVoiceOnlyFallback = call.isVoiceOnlyFallback,
+        statusSubtitle = call.statusSubtitle,
+        isReconnecting = call.isReconnecting,
+        audioRoute = call.audioRoute
     )
 }

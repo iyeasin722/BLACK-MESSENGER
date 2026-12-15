@@ -100,6 +100,9 @@ fun TelegramStoryViewerDialog(
     var isPaused by remember { mutableStateOf(false) }
     var progress by remember(currentStory.storyId) { mutableFloatStateOf(0f) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var playerError by remember(currentStory.storyId) { mutableStateOf<String?>(null) }
+    var videoEndedSignal by remember(currentStory.storyId) { mutableIntStateOf(0) }
+    var videoRetryToken by remember(currentStory.storyId) { mutableIntStateOf(0) }
 
     val videoFile = remember(currentStory.storyId, currentStory.videoLocalPath) {
         currentStory.videoLocalPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
@@ -113,7 +116,20 @@ fun TelegramStoryViewerDialog(
     }
 
     DisposableEffect(circle.chatId) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    videoEndedSignal++
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playerError = error.localizedMessage ?: "Unable to play story video on this device."
+            }
+        }
+        storyExoPlayer.addListener(listener)
         onDispose {
+            storyExoPlayer.removeListener(listener)
             storyExoPlayer.release()
         }
     }
@@ -125,8 +141,10 @@ fun TelegramStoryViewerDialog(
         }
     }
 
-    LaunchedEffect(currentStory.storyId, videoFile?.absolutePath) {
+    LaunchedEffect(currentStory.storyId, currentStory.mediaKind, videoFile?.absolutePath, videoRetryToken) {
+        playerError = null
         if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+            progress = 0f
             storyExoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
             storyExoPlayer.prepare()
             storyExoPlayer.playWhenReady = !isPaused
@@ -136,29 +154,52 @@ fun TelegramStoryViewerDialog(
         }
     }
 
-    LaunchedEffect(isPaused) {
+    LaunchedEffect(isPaused, currentStory.mediaKind, videoFile?.absolutePath) {
         if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
             storyExoPlayer.playWhenReady = !isPaused
         }
     }
 
-    LaunchedEffect(currentStory.storyId, currentStory.mediaKind, videoFile?.absolutePath, isPaused) {
-        if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+    LaunchedEffect(videoEndedSignal) {
+        if (videoEndedSignal > 0 && currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+            if (currentIndex < stories.lastIndex) {
+                currentIndex++
+                progress = 0f
+            } else {
+                onDismiss()
+            }
+        }
+    }
+
+    LaunchedEffect(
+        currentStory.storyId,
+        currentStory.mediaKind,
+        currentStory.isUnsupported,
+        videoFile?.absolutePath,
+        previewFile?.absolutePath,
+        playerError,
+        isPaused
+    ) {
+        if (currentStory.isUnsupported || currentStory.mediaKind == ProfileStoryMediaKind.UNSUPPORTED) {
+            return@LaunchedEffect
+        }
+        if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO) {
+            // Do NOT start the 5-second photo countdown while a video story is still downloading or errored.
+            if (videoFile == null || playerError != null) {
+                return@LaunchedEffect
+            }
             while (true) {
-                val dur = storyExoPlayer.duration.takeIf { it > 0L } ?: (currentStory.durationSec.coerceAtLeast(5) * 1000L)
+                val dur = storyExoPlayer.duration.takeIf { it > 0L }
+                    ?: (currentStory.durationSec.coerceAtLeast(5) * 1000L)
                 val pos = storyExoPlayer.currentPosition.coerceAtLeast(0L)
                 progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                if (storyExoPlayer.playbackState == Player.STATE_ENDED) {
-                    if (currentIndex < stories.lastIndex) {
-                        currentIndex++
-                    } else {
-                        onDismiss()
-                    }
-                    break
-                }
-                delay(100L)
+                delay(80L)
             }
         } else {
+            // Wait for photo story media to finish syncing before auto-advancing the 5-second viewer timer.
+            if (previewFile == null) {
+                return@LaunchedEffect
+            }
             val totalDurationMs = (currentStory.durationSec.takeIf { it > 0 } ?: 5) * 1000L
             var elapsedMs = (progress * totalDurationMs).toLong()
             while (elapsedMs < totalDurationMs) {
@@ -172,6 +213,7 @@ fun TelegramStoryViewerDialog(
             }
             if (currentIndex < stories.lastIndex) {
                 currentIndex++
+                progress = 0f
             } else {
                 onDismiss()
             }
@@ -206,6 +248,9 @@ fun TelegramStoryViewerDialog(
                                     progress = 0f
                                 } else {
                                     progress = 0f
+                                    if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+                                        storyExoPlayer.seekTo(0L)
+                                    }
                                 }
                             } else {
                                 if (currentIndex < stories.lastIndex) {
@@ -220,7 +265,28 @@ fun TelegramStoryViewerDialog(
                 }
                 .testTag("telegram_story_viewer_dialog")
         ) {
-            if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+            if (currentStory.isUnsupported || currentStory.mediaKind == ProfileStoryMediaKind.UNSUPPORTED) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(48.dp))
+                    Text(
+                        text = if (currentStory.isLive) "Live stories are not supported in-app yet" else "Unsupported story format or restricted access",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Tap the right side to continue or open the chat directly.",
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            } else if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null && playerError == null) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -233,33 +299,74 @@ fun TelegramStoryViewerDialog(
                             )
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("story_viewer_video_surface")
                 )
             } else if (previewFile != null) {
                 AsyncImage(
                     model = previewFile,
                     contentDescription = currentStory.caption.ifBlank { circle.title },
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("story_viewer_photo_image")
                 )
                 if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO) {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.35f))
                     ) {
-                        CircularProgressIndicator(color = ext.cyanAccent)
-                        Text("Loading story video...", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (playerError != null) {
+                                Text(
+                                    text = playerError ?: "Playback error",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                                Button(
+                                    onClick = { videoRetryToken++ },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ext.cyanAccent,
+                                        contentColor = Color(0xFF050505)
+                                    ),
+                                    modifier = Modifier.testTag("story_video_retry_btn")
+                                ) {
+                                    Text("Retry Video", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                CircularProgressIndicator(color = ext.cyanAccent)
+                                Text("Loading story video...", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            }
+                        }
                     }
                 }
             } else {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("story_viewer_syncing_state"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = ext.cyanAccent, modifier = Modifier.size(48.dp))
-                    Text("Syncing story media from Telegram...", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    CircularProgressIndicator(color = ext.cyanAccent)
+                    Text(
+                        text = if (currentStory.mediaKind == ProfileStoryMediaKind.VIDEO) {
+                            "Downloading story video from Telegram..."
+                        } else {
+                            "Syncing story media from Telegram..."
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
 

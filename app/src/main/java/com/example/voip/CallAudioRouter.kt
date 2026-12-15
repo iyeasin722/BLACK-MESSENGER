@@ -7,6 +7,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,9 +25,9 @@ enum class CallAudioOutputRoute {
 }
 
 /**
- * Manages Android communication audio focus, MODE_IN_COMMUNICATION, and API 31+ modern
+ * Manages Android communication audio focus, MODE_IN_COMMUNICATION, and multi-API
  * AudioManager communication device routing (Speaker, Earpiece, Wired, Bluetooth HFP/BLE Audio)
- * with safe restoration when a call ends.
+ * with safe thread affinity and restoration when a call ends.
  */
 @Singleton
 class CallAudioRouter @Inject constructor(
@@ -34,12 +36,25 @@ class CallAudioRouter @Inject constructor(
     private val audioManager: AudioManager?
         get() = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+
+    @Volatile
     private var savedAudioMode: Int? = null
+    @Volatile
     private var savedSpeakerState: Boolean? = null
+    @Volatile
+    private var savedBluetoothScoOn: Boolean? = null
+    @Volatile
+    private var startedBluetoothSco: Boolean = false
+    @Volatile
     private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile
     private var isSessionActive: Boolean = false
+    @Volatile
     private var preferredSpeakerOn: Boolean = false
+    @Volatile
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    @Volatile
     private var focusListenerCallback: ((Int) -> Unit)? = null
 
     private val _currentRoute = MutableStateFlow(CallAudioOutputRoute.EARPIECE)
@@ -70,6 +85,8 @@ class CallAudioRouter @Inject constructor(
                 savedAudioMode = am.mode
                 @Suppress("DEPRECATION")
                 savedSpeakerState = am.isSpeakerphoneOn
+                @Suppress("DEPRECATION")
+                savedBluetoothScoOn = am.isBluetoothScoOn
                 isSessionActive = true
                 registerDeviceCallback(am)
             }
@@ -97,6 +114,8 @@ class CallAudioRouter @Inject constructor(
                 unregisterDeviceCallback(am)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     am.clearCommunicationDevice()
+                } else {
+                    stopLegacyBluetoothSco(am)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
@@ -108,12 +127,18 @@ class CallAudioRouter @Inject constructor(
                     @Suppress("DEPRECATION")
                     am.isSpeakerphoneOn = it
                 }
+                savedBluetoothScoOn?.let { prevSco ->
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = prevSco
+                }
                 savedAudioMode?.let { am.mode = it }
             }
         }
         audioFocusRequest = null
         savedSpeakerState = null
+        savedBluetoothScoOn = null
         savedAudioMode = null
+        startedBluetoothSco = false
         isSessionActive = false
         preferredSpeakerOn = false
         _hasAudioFocus.value = false
@@ -130,7 +155,7 @@ class CallAudioRouter @Inject constructor(
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
                     .build()
                 audioFocusRequest = req
                 val grant = am.requestAudioFocus(req)
@@ -152,9 +177,56 @@ class CallAudioRouter @Inject constructor(
             applyModernCommunicationDevice(am, speakerOn)
             return
         }
-        @Suppress("DEPRECATION")
-        am.isSpeakerphoneOn = speakerOn
-        _currentRoute.value = if (speakerOn) CallAudioOutputRoute.SPEAKER else CallAudioOutputRoute.EARPIECE
+        applyLegacyCommunicationDevice(am, speakerOn)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLegacyCommunicationDevice(am: AudioManager, speakerOn: Boolean) {
+        if (speakerOn) {
+            stopLegacyBluetoothSco(am)
+            am.isSpeakerphoneOn = true
+            _currentRoute.value = CallAudioOutputRoute.SPEAKER
+            return
+        }
+
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }
+            .getOrDefault(emptyList())
+        val hasBluetooth = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        }
+        if (hasBluetooth && am.isBluetoothScoAvailableOffCall &&
+            CallPermissionsHelper.hasBluetoothConnectPermission(context)
+        ) {
+            am.isSpeakerphoneOn = false
+            runCatching {
+                am.startBluetoothSco()
+                am.isBluetoothScoOn = true
+                startedBluetoothSco = true
+            }
+            _currentRoute.value = CallAudioOutputRoute.BLUETOOTH
+            return
+        }
+
+        stopLegacyBluetoothSco(am)
+        val hasWired = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.type == AudioDeviceInfo.TYPE_USB_HEADSET)
+        }
+        am.isSpeakerphoneOn = false
+        _currentRoute.value = if (hasWired) CallAudioOutputRoute.WIRED_HEADSET else CallAudioOutputRoute.EARPIECE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopLegacyBluetoothSco(am: AudioManager) {
+        if (startedBluetoothSco || am.isBluetoothScoOn) {
+            runCatching {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+            }
+            startedBluetoothSco = false
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
@@ -172,10 +244,12 @@ class CallAudioRouter @Inject constructor(
             return
         }
 
-        val bluetooth = selectPreferredBluetoothDevice(available)
-        if (bluetooth != null && am.setCommunicationDevice(bluetooth)) {
-            _currentRoute.value = CallAudioOutputRoute.BLUETOOTH
-            return
+        if (CallPermissionsHelper.hasBluetoothConnectPermission(context)) {
+            val bluetooth = selectPreferredBluetoothDevice(available)
+            if (bluetooth != null && am.setCommunicationDevice(bluetooth)) {
+                _currentRoute.value = CallAudioOutputRoute.BLUETOOTH
+                return
+            }
         }
 
         val wired = available.firstOrNull {
@@ -230,7 +304,7 @@ class CallAudioRouter @Inject constructor(
             }
         }
         audioDeviceCallback = cb
-        am.registerAudioDeviceCallback(cb, null)
+        am.registerAudioDeviceCallback(cb, mainHandler)
     }
 
     private fun unregisterDeviceCallback(am: AudioManager) {

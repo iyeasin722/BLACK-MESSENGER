@@ -19,10 +19,12 @@ import com.example.voip.CallAudioOutputRoute
 import com.example.voip.CallAudioRouter
 import com.example.voip.CallPermissionsHelper
 import com.example.voip.NoOpTelegramVoipEngine
+import com.example.voip.NtgCallsVoipEngine
 import com.example.voip.TelegramCallActionReceiver
 import com.example.voip.TelegramCallCoordinator
 import com.example.voip.TelegramCallForegroundService
 import com.example.voip.TelegramCallNotificationHelper
+import io.github.pytgcalls.media.DeviceInfo
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.Call
 import dev.g000sha256.tdl.dto.CallDiscardReasonHungUp
@@ -32,11 +34,13 @@ import dev.g000sha256.tdl.dto.CallStatePending
 import dev.g000sha256.tdl.dto.CallStateReady
 import dev.g000sha256.tdl.dto.ConnectionStateReady
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -432,5 +436,164 @@ class BackgroundCallingOptionATest {
         }
         val activity = Robolectric.buildActivity(MainActivity::class.java, launchIntent).create().get()
         assertNull(activity.telegramRepository.activeCall.value)
+    }
+
+    @Test
+    fun callAudioRouterExecutesSafelyFromDispatchersIoWithoutLooperException() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val am = app.getSystemService(AudioManager::class.java)
+        am.mode = AudioManager.MODE_NORMAL
+
+        val router = CallAudioRouter(app)
+        withContext(Dispatchers.IO) {
+            router.acquireCallAudioSession(speakerOn = false)
+        }
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, am.mode)
+
+        withContext(Dispatchers.IO) {
+            router.releaseCallAudioSession()
+        }
+        assertEquals(AudioManager.MODE_NORMAL, am.mode)
+    }
+
+    @Test
+    fun notificationHelperAndForegroundServiceReflectAudioRouteReconnectingAndEndCallSafety() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+        val helper = TelegramCallNotificationHelper(app)
+
+        val btCall = ActiveCallUi(
+            callId = 920,
+            peerUserId = 404L,
+            peerName = "Amina Rahman",
+            isOutgoing = true,
+            isVideo = false,
+            phase = TelegramCallPhase.ACTIVE,
+            isSpeakerOn = false,
+            audioRoute = CallAudioOutputRoute.BLUETOOTH,
+            statusSubtitle = "End-to-End Encrypted",
+            connectedAtEpochMs = System.currentTimeMillis()
+        )
+        val btNotif = helper.buildOngoingCallNotification(btCall)
+        val btText = btNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        assertTrue("Expected Bluetooth route in ongoing notification, got: $btText", btText.contains("Bluetooth"))
+
+        val reconNotif = helper.buildOngoingCallNotification(btCall.copy(isReconnecting = true))
+        val reconText = reconNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        assertTrue(reconText.contains("Reconnecting encrypted media..."))
+
+        val driver = FakeTdLibSessionDriver()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = createReadyRepo(driver, scope)
+        val controller = Robolectric.buildService(
+            TelegramCallForegroundService::class.java,
+            Intent(app, TelegramCallForegroundService::class.java).apply {
+                action = TelegramCallNotificationHelper.ACTION_END_CALL
+            }
+        )
+        val svc = controller.create().get()
+        svc.repositoryOverrideForTest = repo
+        controller.startCommand(0, 0)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(Shadows.shadowOf(svc).isStoppedBySelf)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun ntgCallsDeviceSelectionUsesJsonMetadataWithSafeFallback() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        val micMeta = """{"is_microphone":true}"""
+        val speakerMeta = """{"is_microphone":false}"""
+        assertEquals(micMeta, engine.resolveAudioDeviceInput(DeviceInfo("default", micMeta), isMicrophone = true))
+        assertEquals(speakerMeta, engine.resolveAudioDeviceInput(DeviceInfo("default", speakerMeta), isMicrophone = false))
+
+        // Invalid or blank metadata falls back to valid JSON instead of raw device name
+        val fallbackMic = org.json.JSONObject(engine.resolveAudioDeviceInput(DeviceInfo("default", ""), isMicrophone = true))
+        assertTrue(fallbackMic.getBoolean("is_microphone"))
+        val fallbackSpeaker = org.json.JSONObject(engine.resolveAudioDeviceInput(null, isMicrophone = false))
+        assertFalse(fallbackSpeaker.getBoolean("is_microphone"))
+
+        val cameras = listOf(
+            DeviceInfo("0", """{"id":"0","is_front":false}"""),
+            DeviceInfo("1", """{"id":"1","is_front":true}""")
+        )
+        assertEquals("""{"id":"1","is_front":true}""", engine.selectCameraMetadata(cameras, wantFront = true))
+        assertEquals("""{"id":"0","is_front":false}""", engine.selectCameraMetadata(cameras, wantFront = false))
+
+        val noMetaCam = listOf(DeviceInfo("2", ""))
+        val builtCam = org.json.JSONObject(engine.selectCameraMetadata(noMetaCam, wantFront = true)!!)
+        assertEquals("2", builtCam.getString("id"))
+        assertTrue(builtCam.getBoolean("is_front"))
+    }
+
+    @Test
+    fun foregroundServiceStopsCleanlyWhenMicPermissionMissingDuringEligibleCall() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+
+        val driver = FakeTdLibSessionDriver()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = createReadyRepo(driver, scope)
+        driver.emitCall(
+            Call(
+                id = 925,
+                uniqueId = 9925L,
+                userId = 404L,
+                isOutgoing = false,
+                isVideo = false,
+                state = CallStatePending(isCreated = true, isReceived = true)
+            )
+        )
+        repo.acceptIncomingCall(925)
+
+        val controller = Robolectric.buildService(
+            TelegramCallForegroundService::class.java,
+            Intent(app, TelegramCallForegroundService::class.java).apply {
+                action = TelegramCallForegroundService.ACTION_SYNC_CALL
+            }
+        )
+        val svc = controller.create().get()
+        svc.repositoryOverrideForTest = repo
+        controller.startCommand(0, 0)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(Shadows.shadowOf(svc).isStoppedBySelf)
+        scope.cancel()
+    }
+
+    @Test
+    fun notificationHelperScalesLargePeerAvatarSafely() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val helper = TelegramCallNotificationHelper(app)
+        val largeFile = java.io.File(app.cacheDir, "large_peer_avatar_test.png")
+        try {
+            val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(largeFile).use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+
+            val notif = helper.buildOngoingCallNotification(
+                ActiveCallUi(
+                    callId = 930,
+                    peerUserId = 404L,
+                    peerName = "Amina Rahman",
+                    peerPhotoPath = largeFile.absolutePath,
+                    isOutgoing = false,
+                    isVideo = true,
+                    phase = TelegramCallPhase.EXCHANGING_KEYS
+                )
+            )
+            assertNotNull(notif)
+        } finally {
+            largeFile.delete()
+        }
     }
 }

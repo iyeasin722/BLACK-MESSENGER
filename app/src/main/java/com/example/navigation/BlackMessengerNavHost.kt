@@ -110,9 +110,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.BuildConfig
 import com.example.R
+import androidx.compose.material3.CircularProgressIndicator
+import com.example.core.designsystem.BlackMonolithMark
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.model.ChatSummary
 import com.example.firebase.FirebaseCloudSyncRouteScreen
+import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.TelegramAuthScreen
@@ -147,6 +150,40 @@ private val TOP_LEVEL_DRAWER_ROUTES: List<KClass<*>> = listOf(
     SettingsRoute::class,
     ProfileRoute::class
 )
+
+private val PUBLIC_AUTH_ROUTES: List<KClass<*>> = listOf(
+    SplashRoute::class,
+    OnboardingRoute::class,
+    LoginRoute::class
+)
+
+enum class AuthGateDecision {
+    ALLOW,
+    SHOW_LOADING,
+    REDIRECT_TO_LOGIN
+}
+
+object AuthNavigationPolicy {
+    fun isPublicAuthRoute(routeClass: KClass<*>?): Boolean =
+        routeClass != null && PUBLIC_AUTH_ROUTES.contains(routeClass)
+
+    fun isAuthTransitionInProgress(authState: TdLibAuthState): Boolean =
+        authState is TdLibAuthState.Uninitialized ||
+            authState is TdLibAuthState.WaitTdlibParameters ||
+            authState is TdLibAuthState.LoggingOut ||
+            authState is TdLibAuthState.Closing
+
+    fun evaluateProtectedRoute(authState: TdLibAuthState): AuthGateDecision = when {
+        authState is TdLibAuthState.Ready -> AuthGateDecision.ALLOW
+        isAuthTransitionInProgress(authState) -> AuthGateDecision.SHOW_LOADING
+        else -> AuthGateDecision.REDIRECT_TO_LOGIN
+    }
+
+    fun shouldRedirectProtectedRouteToLogin(
+        isOnPublicAuthRoute: Boolean,
+        authState: TdLibAuthState
+    ): Boolean = !isOnPublicAuthRoute && authState !is TdLibAuthState.Ready
+}
 
 private data class RailItem(
     val route: Any,
@@ -214,12 +251,31 @@ fun BlackMessengerNavHost(
     fun isSelected(routeClass: KClass<*>): Boolean =
         currentDestination?.hierarchy?.any { it.hasRoute(routeClass) } == true
 
+    val isAuthenticated = drawerTelemetry.authState is TdLibAuthState.Ready
+    val isOnPublicAuthRoute = PUBLIC_AUTH_ROUTES.any { isSelected(it) }
     val isOnSettingsScreen = isSelected(SettingsRoute::class)
-    val isPastIntroScreens = !isSelected(SplashRoute::class) && !isSelected(OnboardingRoute::class)
-    val allowDrawerGestures = TOP_LEVEL_DRAWER_ROUTES.any { isSelected(it) }
+    val isPastIntroScreens = isAuthenticated && !isOnPublicAuthRoute
+    val allowDrawerGestures = isAuthenticated && TOP_LEVEL_DRAWER_ROUTES.any { isSelected(it) }
 
-    LaunchedEffect(isPastIntroScreens, openUpdatesSignal) {
-        if (isPastIntroScreens) {
+    LaunchedEffect(drawerTelemetry.authState, currentDestination, isOnPublicAuthRoute) {
+        if (currentDestination != null &&
+            AuthNavigationPolicy.shouldRedirectProtectedRouteToLogin(
+                isOnPublicAuthRoute = isOnPublicAuthRoute,
+                authState = drawerTelemetry.authState
+            )
+        ) {
+            if (drawerState.isOpen) {
+                drawerState.close()
+            }
+            navController.navigate(LoginRoute) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(isAuthenticated, isPastIntroScreens, openUpdatesSignal) {
+        if (isAuthenticated && isPastIntroScreens) {
             appUpdateViewModel.checkOnStartup()
             if (openUpdatesSignal > lastHandledOpenUpdatesSignal) {
                 lastHandledOpenUpdatesSignal = openUpdatesSignal
@@ -229,6 +285,13 @@ fun BlackMessengerNavHost(
     }
 
     fun navigateTopLevel(route: Any) {
+        if (!isAuthenticated) {
+            navController.navigate(LoginRoute) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+            return
+        }
         navController.navigate(route) {
             popUpTo<HomeRoute> {
                 saveState = true
@@ -240,6 +303,13 @@ fun BlackMessengerNavHost(
 
     fun navigateFromDrawer(route: Any) {
         drawerScope.launch { drawerState.close() }
+        if (!isAuthenticated && route !is LoginRoute && route !is OnboardingRoute) {
+            navController.navigate(LoginRoute) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+            return
+        }
         if (route is HomeRoute) {
             navigateTopLevel(route)
         } else {
@@ -248,6 +318,13 @@ fun BlackMessengerNavHost(
     }
 
     fun openChatDetail(chat: ChatSummary) {
+        if (!isAuthenticated) {
+            navController.navigate(LoginRoute) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+            return
+        }
         if (updateUiState.isMandatoryFeatureGuardActive) {
             Toast.makeText(
                 context,
@@ -381,8 +458,18 @@ fun BlackMessengerNavHost(
                                         popUpTo<SplashRoute> { inclusive = true }
                                     }
                                 },
+                                onNavigateToLogin = {
+                                    navController.navigate(LoginRoute) {
+                                        popUpTo<SplashRoute> { inclusive = true }
+                                    }
+                                },
                                 onNavigateToHome = {
-                                    navController.navigate(HomeRoute) {
+                                    val target = if (drawerTelemetry.authState is TdLibAuthState.Ready) {
+                                        HomeRoute
+                                    } else {
+                                        LoginRoute
+                                    }
+                                    navController.navigate(target) {
                                         popUpTo<SplashRoute> { inclusive = true }
                                     }
                                 }
@@ -391,7 +478,12 @@ fun BlackMessengerNavHost(
                         composable<OnboardingRoute> {
                             OnboardingScreen(
                                 onFinished = {
-                                    navController.navigate(HomeRoute) {
+                                    val target = if (drawerTelemetry.authState is TdLibAuthState.Ready) {
+                                        HomeRoute
+                                    } else {
+                                        LoginRoute
+                                    }
+                                    navController.navigate(target) {
                                         popUpTo<OnboardingRoute> { inclusive = true }
                                     }
                                 },
@@ -401,173 +493,212 @@ fun BlackMessengerNavHost(
                             )
                         }
                         composable<HomeRoute> {
-                            HomeScreen(
-                                hasFloatingBottomBar = !isWideScreen,
-                                onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                onOpenChats = { navigateTopLevel(ChatsRoute) },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                onOpenContacts = { navController.navigate(ContactsRoute()) },
-                                onOpenSecretContacts = { navController.navigate(ContactsRoute(secretChatMode = true)) },
-                                onOpenSettings = { navController.navigate(SettingsRoute) },
-                                onOpenProfile = { navController.navigate(ProfileRoute) },
-                                onOpenCalls = { navController.navigate(CallsRoute) },
-                                onOpenVideoPlayer = { navController.navigate(VideoPlayerRoute()) { launchSingleTop = true } },
-                                onOpenChat = { chat -> openChatDetail(chat) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                HomeScreen(
+                                    hasFloatingBottomBar = !isWideScreen,
+                                    onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                    onOpenChats = { navigateTopLevel(ChatsRoute) },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                    onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                    onOpenContacts = { navController.navigate(ContactsRoute()) },
+                                    onOpenSecretContacts = { navController.navigate(ContactsRoute(secretChatMode = true)) },
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                    onOpenProfile = { navController.navigate(ProfileRoute) },
+                                    onOpenCalls = { navController.navigate(CallsRoute) },
+                                    onOpenVideoPlayer = { navController.navigate(VideoPlayerRoute()) { launchSingleTop = true } },
+                                    onOpenChat = { chat -> openChatDetail(chat) }
+                                )
+                            }
                         }
                         composable<ChatsRoute> {
-                            ChatListScreen(
-                                showBackButton = true,
-                                onBack = { navController.popBackStack() },
-                                onOpenChat = { chat -> openChatDetail(chat) },
-                                onOpenAuth = { navController.navigate(LoginRoute) },
-                                onOpenUploads = { navController.navigate(UploadManagerRoute) },
-                                onOpenContacts = { navController.navigate(ContactsRoute()) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                ChatListScreen(
+                                    showBackButton = true,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenChat = { chat -> openChatDetail(chat) },
+                                    onOpenAuth = { navController.navigate(LoginRoute) },
+                                    onOpenUploads = { navController.navigate(UploadManagerRoute) },
+                                    onOpenContacts = { navController.navigate(ContactsRoute()) }
+                                )
+                            }
                         }
                         composable<ContactsRoute> { entry ->
                             val args = entry.toRoute<ContactsRoute>()
-                            ContactsScreen(
-                                secretChatMode = args.secretChatMode,
-                                onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onStartChat = { chat -> openChatDetail(chat) },
-                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                ContactsScreen(
+                                    secretChatMode = args.secretChatMode,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onStartChat = { chat -> openChatDetail(chat) },
+                                    onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) }
+                                )
+                            }
                         }
                         composable<CallsRoute> {
-                            CallsScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                onOpenChat = { chat -> openChatDetail(chat) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                CallsScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                    onOpenChat = { chat -> openChatDetail(chat) }
+                                )
+                            }
                         }
                         composable<ProfileRoute> {
-                            BlackProfileScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenSettings = { navController.navigate(SettingsRoute) },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
-                                onOpenStorage = { navController.navigate(StorageRoute) },
-                                onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
-                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenCalls = { navController.navigate(CallsRoute) },
-                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                onReplayOnboarding = {
-                                    navController.navigate(OnboardingRoute) {
-                                        popUpTo<HomeRoute> { inclusive = true }
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                BlackProfileScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
+                                    onOpenStorage = { navController.navigate(StorageRoute) },
+                                    onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
+                                    onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                    onOpenCalls = { navController.navigate(CallsRoute) },
+                                    onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                    onReplayOnboarding = {
+                                        navController.navigate(OnboardingRoute) {
+                                            popUpTo<HomeRoute> { inclusive = true }
+                                        }
+                                    },
+                                    onOpenLink = { rawUrl ->
+                                        drawerViewModel.openMiniAppOrLink(
+                                            rawInput = rawUrl,
+                                            onOpenChat = { chat -> openChatDetail(chat) },
+                                            onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                                            onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                                        )
                                     }
-                                },
-                                onOpenLink = { rawUrl ->
-                                    drawerViewModel.openMiniAppOrLink(
-                                        rawInput = rawUrl,
-                                        onOpenChat = { chat -> openChatDetail(chat) },
-                                        onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-                                        onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
-                                    )
-                                }
-                            )
+                                )
+                            }
                         }
                         composable<SettingsRoute> {
-                            SettingsScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
-                                onOpenStorage = { navController.navigate(StorageRoute) },
-                                onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
-                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                onReplayOnboarding = {
-                                    navController.navigate(OnboardingRoute) {
-                                        popUpTo<HomeRoute> { inclusive = true }
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                SettingsScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
+                                    onOpenStorage = { navController.navigate(StorageRoute) },
+                                    onOpenNotifications = { navController.navigate(NotificationSettingsRoute) },
+                                    onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                    onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
+                                    onReplayOnboarding = {
+                                        navController.navigate(OnboardingRoute) {
+                                            popUpTo<HomeRoute> { inclusive = true }
+                                        }
+                                    },
+                                    onOpenCalls = { navController.navigate(CallsRoute) },
+                                    onOpenCloudSync = {
+                                        navController.navigate(CloudSyncRoute) { launchSingleTop = true }
                                     }
-                                },
-                                onOpenCalls = { navController.navigate(CallsRoute) },
-                                onOpenCloudSync = {
-                                    navController.navigate(CloudSyncRoute) { launchSingleTop = true }
-                                }
-                            )
+                                )
+                            }
                         }
                         composable<PrivacySecurityRoute> {
-                            PrivacySecurityScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                PrivacySecurityScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) }
+                                )
+                            }
                         }
                         composable<StorageRoute> {
-                            StorageScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                StorageScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenUploadManager = { navController.navigate(UploadManagerRoute) }
+                                )
+                            }
                         }
                         composable<NotificationSettingsRoute> {
-                            NotificationSettingsScreen(
-                                onBack = { navController.popBackStack() }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                NotificationSettingsScreen(
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
                         }
                         composable<ChatDetailRoute> { entry ->
                             val args = entry.toRoute<ChatDetailRoute>()
-                            ChatDetailScreen(
-                                chatId = args.chatId,
-                                title = args.title,
-                                onBack = { navController.popBackStack() },
-                                onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                onOpenChat = { chat -> openChatDetail(chat) },
-                                onOpenInVideoPlayer = { msg, chatTitle ->
-                                    val key = drawerViewModel.openMessageVideoInPlayer(msg, chatTitle)
-                                    navController.navigate(VideoPlayerRoute(initialVideoKey = key)) {
-                                        launchSingleTop = true
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                ChatDetailScreen(
+                                    chatId = args.chatId,
+                                    title = args.title,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
+                                    onOpenTelegramAuth = { navController.navigate(LoginRoute) },
+                                    onOpenChat = { chat -> openChatDetail(chat) },
+                                    onOpenInVideoPlayer = { msg, chatTitle ->
+                                        val key = drawerViewModel.openMessageVideoInPlayer(msg, chatTitle)
+                                        navController.navigate(VideoPlayerRoute(initialVideoKey = key)) {
+                                            launchSingleTop = true
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                         composable<UploadManagerRoute> {
-                            UploadManagerScreen(
-                                showBackButton = true,
-                                onBack = { navController.popBackStack() }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                UploadManagerScreen(
+                                    showBackButton = true,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
                         }
                         composable<LoginRoute> {
+                            val hasPreviousOnboarding = navController.previousBackStackEntry?.destination?.hasRoute(OnboardingRoute::class) == true
+                            val canReturnToSession = drawerTelemetry.isTelegramReady || drawerTelemetry.accounts.isNotEmpty() || hasPreviousOnboarding
                             LoginScreen(
-                                onBack = { navController.popBackStack() },
+                                canNavigateBack = canReturnToSession,
+                                onBack = {
+                                    if (canReturnToSession) {
+                                        navController.popBackStack()
+                                    }
+                                },
                                 onLoginSuccess = {
-                                    drawerViewModel.markOnboardingCompleted()
-                                    navController.navigate(HomeRoute) {
-                                        popUpTo(navController.graph.id) { inclusive = true }
-                                        launchSingleTop = true
+                                    if (drawerTelemetry.authState is TdLibAuthState.Ready) {
+                                        drawerViewModel.markOnboardingCompleted()
+                                        navController.navigate(HomeRoute) {
+                                            popUpTo(navController.graph.id) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
                                     }
                                 }
                             )
                         }
                         composable<TelegramAuthRoute> {
-                            TelegramAuthScreen(onBack = { navController.popBackStack() })
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                TelegramAuthScreen(onBack = { navController.popBackStack() })
+                            }
                         }
                         composable<ArchitectureRoute> {
-                            ArchitectureScreen(onBack = { navController.popBackStack() })
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                ArchitectureScreen(onBack = { navController.popBackStack() })
+                            }
                         }
                         composable<CloudSyncRoute> {
-                            FirebaseCloudSyncRouteScreen(
-                                onBack = { navController.popBackStack() },
-                                onOpenMiniAppUrl = { url ->
-                                    drawerViewModel.openMiniAppOrLink(
-                                        rawInput = url,
-                                        onOpenChat = { chat -> openChatDetail(chat) },
-                                        onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-                                        onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
-                                    )
-                                }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                FirebaseCloudSyncRouteScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenMiniAppUrl = { url ->
+                                        drawerViewModel.openMiniAppOrLink(
+                                            rawInput = url,
+                                            onOpenChat = { chat -> openChatDetail(chat) },
+                                            onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                                            onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                                        )
+                                    }
+                                )
+                            }
                         }
                         composable<VideoPlayerRoute> { entry ->
                             val args = entry.toRoute<VideoPlayerRoute>()
-                            VideoPlayerDestination(
-                                initialVideoKey = args.initialVideoKey,
-                                onBack = { navController.popBackStack() }
-                            )
+                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
+                                VideoPlayerDestination(
+                                    initialVideoKey = args.initialVideoKey,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
                         }
                     }
                 }
@@ -575,7 +706,8 @@ fun BlackMessengerNavHost(
 
             val isSecretContactsScreen = isSelected(ContactsRoute::class) &&
                 runCatching { backStackEntry?.toRoute<ContactsRoute>()?.secretChatMode == true }.getOrDefault(false)
-            val showFloatingBottomBar = !isWideScreen &&
+            val showFloatingBottomBar = isAuthenticated &&
+                !isWideScreen &&
                 !isSecretContactsScreen &&
                 (isSelected(HomeRoute::class) ||
                     isSelected(ContactsRoute::class) ||
@@ -608,7 +740,7 @@ fun BlackMessengerNavHost(
             }
 
             val activeUpdate = updateUiState.activeUpdate
-            if (isPastIntroScreens && !isOnSettingsScreen && activeUpdate != null) {
+            if (isAuthenticated && isPastIntroScreens && !isOnSettingsScreen && activeUpdate != null) {
                 if (updateUiState.shouldShowStartupPrompt && !sessionSnoozedUpdateDialog) {
                     UpdateAvailableDialog(
                         state = updateUiState,
@@ -649,37 +781,82 @@ fun BlackMessengerNavHost(
                 }
             }
 
-            drawerTelemetry.activeWebApp?.let { webLaunch ->
-                TelegramWebAppDialog(
-                    launch = webLaunch,
-                    onClose = drawerViewModel::closeWebApp,
-                    onOpenExternal = { externalUrl -> openExternalUrlWithToast(context, externalUrl) },
-                    onOpenTelegramLink = { tgUrl ->
-                        drawerViewModel.closeWebApp()
-                        drawerViewModel.openMiniAppOrLink(
-                            rawInput = tgUrl,
-                            onOpenChat = { chat -> openChatDetail(chat) },
-                            onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-                            onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
-                        )
-                    },
-                    onSendWebAppData = drawerViewModel::sendWebAppData
-                )
-            }
+            if (isAuthenticated) {
+                drawerTelemetry.activeWebApp?.let { webLaunch ->
+                    TelegramWebAppDialog(
+                        launch = webLaunch,
+                        onClose = drawerViewModel::closeWebApp,
+                        onOpenExternal = { externalUrl -> openExternalUrlWithToast(context, externalUrl) },
+                        onOpenTelegramLink = { tgUrl ->
+                            drawerViewModel.closeWebApp()
+                            drawerViewModel.openMiniAppOrLink(
+                                rawInput = tgUrl,
+                                onOpenChat = { chat -> openChatDetail(chat) },
+                                onNotice = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                                onFallbackExternal = { external -> openExternalUrlWithToast(context, external) }
+                            )
+                        },
+                        onSendWebAppData = drawerViewModel::sendWebAppData
+                    )
+                }
 
-            drawerTelemetry.activeCall?.let { currentCall ->
-                ActiveCallOverlay(
-                    call = currentCall,
-                    onAccept = drawerViewModel::acceptCall,
-                    onAcceptVoiceOnly = drawerViewModel::acceptCallVoiceOnly,
-                    onEndOrDecline = drawerViewModel::endOrDeclineCall,
-                    onToggleMute = drawerViewModel::toggleCallMute,
-                    onToggleSpeaker = drawerViewModel::toggleCallSpeaker,
-                    onToggleCamera = drawerViewModel::toggleCallCamera,
-                    onSwitchCamera = drawerViewModel::switchCallCamera,
-                    onAttachVideoSinks = drawerViewModel::attachCallVideoSinks,
-                    onSubmitRating = drawerViewModel::submitCallRating,
-                    onDismiss = drawerViewModel::dismissCallOverlay
+                drawerTelemetry.activeCall?.let { currentCall ->
+                    ActiveCallOverlay(
+                        call = currentCall,
+                        onAccept = drawerViewModel::acceptCall,
+                        onAcceptVoiceOnly = drawerViewModel::acceptCallVoiceOnly,
+                        onEndOrDecline = drawerViewModel::endOrDeclineCall,
+                        onToggleMute = drawerViewModel::toggleCallMute,
+                        onToggleSpeaker = drawerViewModel::toggleCallSpeaker,
+                        onToggleCamera = drawerViewModel::toggleCallCamera,
+                        onSwitchCamera = drawerViewModel::switchCallCamera,
+                        onAttachVideoSinks = drawerViewModel::attachCallVideoSinks,
+                        onSubmitRating = drawerViewModel::submitCallRating,
+                        onDismiss = drawerViewModel::dismissCallOverlay
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RequireTelegramAuth(
+    authState: TdLibAuthState,
+    content: @Composable () -> Unit
+) {
+    if (AuthNavigationPolicy.evaluateProtectedRoute(authState) == AuthGateDecision.ALLOW) {
+        content()
+    } else {
+        val statusText = when (authState) {
+            TdLibAuthState.LoggingOut -> "Signing out of Telegram..."
+            TdLibAuthState.Closing -> "Closing session..."
+            TdLibAuthState.Uninitialized,
+            TdLibAuthState.WaitTdlibParameters -> "Checking Telegram authorization..."
+            else -> "Redirecting to Telegram Sign In..."
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF050505))
+                .testTag("auth_gate_loading"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                BlackMonolithMark(size = 64.dp, accent = Color(0xFF06B6D4))
+                CircularProgressIndicator(
+                    color = Color(0xFF06B6D4),
+                    modifier = Modifier.size(32.dp)
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

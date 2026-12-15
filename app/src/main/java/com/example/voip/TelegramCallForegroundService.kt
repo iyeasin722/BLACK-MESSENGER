@@ -4,6 +4,7 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
@@ -39,7 +40,9 @@ class TelegramCallForegroundService : Service() {
     private val activeRepository: TelegramRepository
         get() = repositoryOverrideForTest ?: telegramRepository
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
     private var observationJob: Job? = null
     private var lastSyncedSignature: SyncSignature? = null
     private var isPromotedForeground: Boolean = false
@@ -52,7 +55,10 @@ class TelegramCallForegroundService : Service() {
         val isCameraEnabled: Boolean,
         val connectedAtEpochMs: Long?,
         val fgsTypes: Int,
-        val voiceOnlyFallback: Boolean
+        val voiceOnlyFallback: Boolean,
+        val statusSubtitle: String,
+        val isReconnecting: Boolean,
+        val audioRoute: CallAudioOutputRoute
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -61,46 +67,36 @@ class TelegramCallForegroundService : Service() {
         val repo = activeRepository
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
+                ensureTransientForegroundIfNeeded()
                 stopServiceCleanly()
                 return START_NOT_STICKY
             }
             TelegramCallNotificationHelper.ACTION_END_CALL,
             TelegramCallNotificationHelper.ACTION_DECLINE_CALL -> {
+                ensureTransientForegroundIfNeeded()
                 serviceScope.launch {
-                    repo.endOrDeclineCall()
+                    runCatching { repo.endOrDeclineCall() }
                     stopServiceCleanly()
                 }
                 return START_NOT_STICKY
             }
             TelegramCallNotificationHelper.ACTION_TOGGLE_MUTE -> {
-                repo.toggleCallMute()
+                runCatching { repo.toggleCallMute() }
             }
             TelegramCallNotificationHelper.ACTION_TOGGLE_SPEAKER -> {
-                repo.toggleCallSpeaker()
+                runCatching { repo.toggleCallSpeaker() }
             }
         }
 
         val current = repo.activeCall.value
         if (!isEligibleForegroundCall(current)) {
-            if (!isPromotedForeground && CallPermissionsHelper.hasMicrophonePermission(this)) {
-                val transientFgsTypes = CallPermissionsHelper.computeForegroundServiceTypes(
-                    context = this,
-                    isCameraEnabled = false
-                )
-                runCatching {
-                    ServiceCompat.startForeground(
-                        this,
-                        TelegramCallNotificationHelper.CALL_NOTIFICATION_ID,
-                        notificationHelper.buildTransientStoppingNotification(),
-                        transientFgsTypes
-                    )
-                }
-            }
+            ensureTransientForegroundIfNeeded()
             stopServiceCleanly()
             return START_NOT_STICKY
         }
 
         if (!promoteOrUpdateForeground(current!!, repo)) {
+            ensureTransientForegroundIfNeeded()
             stopServiceCleanly(
                 cancelNotification = !CallPermissionsHelper.hasMicrophonePermission(this)
             )
@@ -161,13 +157,21 @@ class TelegramCallForegroundService : Service() {
             isCameraEnabled = effectiveCall.isCameraEnabled,
             connectedAtEpochMs = effectiveCall.connectedAtEpochMs,
             fgsTypes = fgsTypes,
-            voiceOnlyFallback = effectiveCall.isVoiceOnlyFallback
+            voiceOnlyFallback = effectiveCall.isVoiceOnlyFallback,
+            statusSubtitle = effectiveCall.statusSubtitle,
+            isReconnecting = effectiveCall.isReconnecting,
+            audioRoute = effectiveCall.audioRoute
         )
         if (isPromotedForeground && lastSyncedSignature == signature) {
             return true
         }
 
-        val notification = notificationHelper.buildOngoingCallNotification(effectiveCall)
+        val notification = runCatching {
+            notificationHelper.buildOngoingCallNotification(effectiveCall)
+        }.getOrElse {
+            return false
+        }
+
         return try {
             ServiceCompat.startForeground(
                 this,
@@ -178,7 +182,40 @@ class TelegramCallForegroundService : Service() {
             isPromotedForeground = true
             lastSyncedSignature = signature
             true
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
+            // Android 14+ may deny FOREGROUND_SERVICE_TYPE_CAMERA when promoted from background.
+            // Retry with microphone-only FGS and notify the repository of voice-only fallback.
+            if ((fgsTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0) {
+                repo.fallbackToVoiceOnlyIfCameraDenied()
+                val voiceOnlyCall = effectiveCall.copy(isCameraEnabled = false, isVoiceOnlyFallback = true)
+                val micOnlyTypes = CallPermissionsHelper.computeForegroundServiceTypes(
+                    context = this,
+                    isCameraEnabled = false
+                )
+                val voiceOnlyNotification = runCatching {
+                    notificationHelper.buildOngoingCallNotification(voiceOnlyCall)
+                }.getOrElse {
+                    return false
+                }
+                try {
+                    ServiceCompat.startForeground(
+                        this,
+                        TelegramCallNotificationHelper.CALL_NOTIFICATION_ID,
+                        voiceOnlyNotification,
+                        micOnlyTypes
+                    )
+                    isPromotedForeground = true
+                    lastSyncedSignature = signature.copy(
+                        isCameraEnabled = false,
+                        fgsTypes = micOnlyTypes,
+                        voiceOnlyFallback = true
+                    )
+                    return true
+                } catch (_: Throwable) {
+                    notificationHelper.postNotificationIfPermitted(voiceOnlyNotification)
+                    return false
+                }
+            }
             notificationHelper.postNotificationIfPermitted(notification)
             false
         } catch (e: Throwable) {
@@ -189,6 +226,24 @@ class TelegramCallForegroundService : Service() {
                 false
             } else {
                 false
+            }
+        }
+    }
+
+    private fun ensureTransientForegroundIfNeeded() {
+        if (!isPromotedForeground && CallPermissionsHelper.hasMicrophonePermission(this)) {
+            val transientFgsTypes = CallPermissionsHelper.computeForegroundServiceTypes(
+                context = this,
+                isCameraEnabled = false
+            )
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    TelegramCallNotificationHelper.CALL_NOTIFICATION_ID,
+                    notificationHelper.buildTransientStoppingNotification(),
+                    transientFgsTypes
+                )
+                isPromotedForeground = true
             }
         }
     }

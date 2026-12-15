@@ -159,9 +159,16 @@ class TelegramAuthViewModel @Inject constructor(
                 } else {
                     countdownJob?.cancel()
                     resendCountdown.value = 0
+                    if (otpInput.value.isNotEmpty()) {
+                        otpInput.value = ""
+                    }
                 }
                 if (st !is TdLibAuthState.WaitPassword) {
                     isRecoveryMode.value = false
+                    if (passwordInput.value.isNotEmpty()) passwordInput.value = ""
+                    if (recoveryCodeInput.value.isNotEmpty()) recoveryCodeInput.value = ""
+                    if (newRecoveryPasswordInput.value.isNotEmpty()) newRecoveryPasswordInput.value = ""
+                    if (newRecoveryHintInput.value.isNotEmpty()) newRecoveryHintInput.value = ""
                 }
                 if (st is TdLibAuthState.Ready) {
                     val queuedUri = pendingRegistrationPhotoUri.value
@@ -347,7 +354,10 @@ class TelegramAuthViewModel @Inject constructor(
             val res = telegramRepository.submitAuthenticationCode(otpInput.value)
             isSubmitting.value = false
             res.onSuccess { otpInput.value = "" }
-                .onFailure { applyError(it) }
+                .onFailure { err ->
+                    otpInput.value = ""
+                    applyError(err)
+                }
         }
     }
 
@@ -446,7 +456,10 @@ class TelegramAuthViewModel @Inject constructor(
             val res = telegramRepository.submitTwoFactorPassword(passwordInput.value)
             isSubmitting.value = false
             res.onSuccess { passwordInput.value = "" }
-                .onFailure { applyError(it) }
+                .onFailure { err ->
+                    passwordInput.value = ""
+                    applyError(err)
+                }
         }
     }
 

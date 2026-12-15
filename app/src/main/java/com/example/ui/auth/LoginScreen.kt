@@ -102,6 +102,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.BlackMonogramTile
+import com.example.core.designsystem.BlackMonolithMark
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.OtpCountdownBadge
@@ -121,6 +122,7 @@ import com.example.ui.theme.LocalBlackExtendedColors
  */
 @Composable
 fun LoginScreen(
+    canNavigateBack: Boolean = false,
     onBack: () -> Unit = {},
     onLoginSuccess: () -> Unit = {},
     viewModel: LoginViewModel = hiltViewModel()
@@ -146,17 +148,21 @@ fun LoginScreen(
         }
     }
 
+    val allowBack = canNavigateBack || state.accounts.isNotEmpty() || state.authState is TdLibAuthState.Ready
     val handleBack: () -> Unit = {
-        if (state.authState !is TdLibAuthState.Ready) {
-            viewModel.cancelPendingAddAccount()
+        if (allowBack) {
+            if (state.authState !is TdLibAuthState.Ready) {
+                viewModel.cancelPendingAddAccount()
+            }
+            onBack()
         }
-        onBack()
     }
 
-    BackHandler(onBack = handleBack)
+    BackHandler(enabled = allowBack, onBack = handleBack)
 
     LoginContent(
         state = state,
+        canNavigateBack = allowBack,
         onBack = handleBack,
         onOpenCountryPicker = { showCountryPicker = true },
         onSelectCountry = viewModel::selectCountry,
@@ -238,6 +244,7 @@ fun LoginScreen(
 @Composable
 fun LoginContent(
     state: TelegramAuthUiState,
+    canNavigateBack: Boolean = false,
     onBack: () -> Unit = {},
     onOpenCountryPicker: () -> Unit = {},
     onSelectCountry: (CountryDialEntry) -> Unit = {},
@@ -272,19 +279,22 @@ fun LoginContent(
     onCancelAddAccount: () -> Unit = {}
 ) {
     val ext = LocalBlackExtendedColors.current
-    val accent = ext.cyanAccent
-    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+    val loginBg = if (ext.isDark) Color(0xFF050505) else ext.voidBackground
+    val loginCardSurface = if (ext.isDark) Color(0xFF121212) else ext.cardSurface
+    val accent = if (ext.isDark) Color(0xFF06B6D4) else ext.cyanAccent
+    val loginTextColor = if (ext.isDark) Color.White else MaterialTheme.colorScheme.onBackground
+    val onAccent = if (ext.isDark) Color(0xFF050505) else Color.White
 
     Scaffold(
-        containerColor = ext.voidBackground,
-        contentColor = MaterialTheme.colorScheme.onBackground,
+        containerColor = loginBg,
+        contentColor = loginTextColor,
         contentWindowInsets = WindowInsets.safeDrawing
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(ext.voidBackground)
+                .background(loginBg)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -302,17 +312,28 @@ fun LoginContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("login_back_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                    if (canNavigateBack) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("login_back_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = loginTextColor
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("login_brand_emblem"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BlackMonolithMark(size = 28.dp, accent = accent)
+                        }
                     }
 
                     HonestStatusChip(
@@ -334,6 +355,38 @@ fun LoginContent(
                     }
                 }
 
+                // BLACK MESSENGER Header Banner
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = loginCardSurface,
+                    border = BorderStroke(1.dp, ext.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BlackMonolithMark(size = 30.dp, accent = accent)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.app_name).uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = loginTextColor,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp
+                            )
+                            Text(
+                                text = "Official Telegram TDLib Authentication",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent
+                            )
+                        }
+                    }
+                }
+
                 if (state.feedbackMessage != null) {
                     IntegrationBanner(
                         title = "Telegram Authentication",
@@ -352,31 +405,32 @@ fun LoginContent(
                     )
                 }
 
-                val stepKey = when (state.authState) {
-                    is TdLibAuthState.EnvironmentIncomplete -> "env"
-                    TdLibAuthState.LoggingOut,
-                    TdLibAuthState.Closing -> "loading"
-                    TdLibAuthState.Uninitialized,
-                    TdLibAuthState.WaitTdlibParameters,
-                    TdLibAuthState.WaitPhoneNumber -> "phone"
-                    is TdLibAuthState.WaitCode -> "code"
-                    is TdLibAuthState.WaitEmailAddress -> "email"
-                    is TdLibAuthState.WaitEmailCode -> "email_code"
-                    is TdLibAuthState.WaitRegistration -> "register"
-                    is TdLibAuthState.WaitPassword -> "password"
-                    is TdLibAuthState.Ready -> "ready"
-                    TdLibAuthState.Closed,
-                    is TdLibAuthState.Error -> "error"
-                }
-
                 AnimatedContent(
-                    targetState = stepKey,
+                    targetState = state.authState,
+                    contentKey = { auth ->
+                        when (auth) {
+                            is TdLibAuthState.EnvironmentIncomplete -> "env"
+                            TdLibAuthState.LoggingOut,
+                            TdLibAuthState.Closing -> "loading"
+                            TdLibAuthState.Uninitialized,
+                            TdLibAuthState.WaitTdlibParameters,
+                            TdLibAuthState.WaitPhoneNumber -> "phone"
+                            is TdLibAuthState.WaitCode -> "code"
+                            is TdLibAuthState.WaitEmailAddress -> "email"
+                            is TdLibAuthState.WaitEmailCode -> "email_code"
+                            is TdLibAuthState.WaitRegistration -> "register"
+                            is TdLibAuthState.WaitPassword -> "password"
+                            is TdLibAuthState.Ready -> "ready"
+                            TdLibAuthState.Closed,
+                            is TdLibAuthState.Error -> "error"
+                        }
+                    },
                     transitionSpec = {
                         fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
                     },
                     label = "tdlib_login_step"
-                ) { _ ->
-                    when (val auth = state.authState) {
+                ) { auth ->
+                    when (auth) {
                         is TdLibAuthState.EnvironmentIncomplete -> {
                             EnvironmentMissingStep(
                                 detail = auth.detail,

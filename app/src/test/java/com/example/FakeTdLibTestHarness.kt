@@ -130,9 +130,11 @@ import dev.g000sha256.tdl.dto.ChatActiveStories
 import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.StoryContent
 import dev.g000sha256.tdl.dto.StoryContentPhoto
+import dev.g000sha256.tdl.dto.StoryContentUnsupported
 import dev.g000sha256.tdl.dto.StoryContentVideo
 import dev.g000sha256.tdl.dto.StoryInfo
 import dev.g000sha256.tdl.dto.StoryList
+import dev.g000sha256.tdl.dto.StoryListArchive
 import dev.g000sha256.tdl.dto.StoryListMain
 import dev.g000sha256.tdl.dto.StoryPrivacySettingsEveryone
 import dev.g000sha256.tdl.dto.StoryVideo
@@ -238,7 +240,7 @@ internal class FakeTelegramMediaStaging : TelegramMediaStaging {
 }
 
 internal class FakeTdLibSessionDriverFactory(
-    private val driverProvider: () -> FakeTdLibSessionDriver
+    private val driverProvider: () -> TdLibSessionDriver
 ) : TdLibSessionDriverFactory {
     var createCount = 0
     override fun create(): TdLibSessionDriver {
@@ -326,6 +328,9 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var registeredFirstName: String? = null
     var registeredLastName: String? = null
     var submittedPassword: String? = null
+    var checkAuthCodeResultProvider: ((String) -> TdlResult<Ok>)? = null
+    var checkPasswordResultProvider: ((String) -> TdlResult<Ok>)? = null
+    var logOutResultProvider: (() -> TdlResult<Ok>)? = null
     val uploadedProfilePhotoPaths = mutableListOf<String>()
     val addedContactCalls = mutableListOf<Triple<Long, String, String>>()
     val importedContactCalls = mutableListOf<Triple<String, String, String>>()
@@ -373,11 +378,15 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val archivedStoriesByChat = mutableMapOf<Long, MutableList<Story>>()
     val activeStoriesByChat = mutableMapOf<Long, ChatActiveStories>()
     val storiesByKey = mutableMapOf<Pair<Long, Int>, Story>()
+    var loadActiveStoriesCalls: Int = 0
+    var loadActiveStoriesHandler: ((StoryList) -> TdlResult<Ok>)? = null
+    var storyResultProvider: ((Long, Int) -> TdlResult<Story>)? = null
     val openedStories = mutableListOf<Pair<Long, Int>>()
     val closedStories = mutableListOf<Pair<Long, Int>>()
     val toggledStoryPosts = mutableListOf<Triple<Long, Int, Boolean>>()
     val videoMessagesByChat = mutableMapOf<Long, List<Message>>()
     val downloadOffsetsRequested = mutableListOf<Pair<Int, Long>>()
+    val downloadPrioritiesRequested = mutableListOf<Pair<Int, Int>>()
     val chatMemberStatusUpdates = mutableListOf<Triple<Long, Long, ChatMemberStatus>>()
     val sentChatActions = mutableListOf<Pair<Long, ChatAction>>()
     val savedDraftsByChat = mutableMapOf<Long, DraftMessage?>()
@@ -395,6 +404,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     val requestedWebAppLinks = mutableListOf<Triple<Long, String, String>>()
     val createdCalls = mutableListOf<Triple<Long, CallProtocol, Boolean>>()
     val acceptedCalls = mutableListOf<Pair<Int, CallProtocol>>()
+    var acceptCallResult: TdlResult<Ok>? = null
     val discardedCalls = mutableListOf<Triple<Int, Boolean, Int>>()
     val sentCallSignalingPackets = mutableListOf<Pair<Int, ByteArray>>()
     val sentCallRatings = mutableListOf<Triple<InputCall, Int, String>>()
@@ -608,7 +618,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun checkAuthenticationCode(code: String): TdlResult<Ok> {
         submittedCode = code
-        return tdlSuccess(Ok())
+        return checkAuthCodeResultProvider?.invoke(code) ?: tdlSuccess(Ok())
     }
 
     override suspend fun resendAuthenticationCode(): TdlResult<Ok> {
@@ -628,7 +638,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun checkAuthenticationPassword(password: String): TdlResult<Ok> {
         submittedPassword = password
-        return tdlSuccess(Ok())
+        return checkPasswordResultProvider?.invoke(password) ?: tdlSuccess(Ok())
     }
 
     override suspend fun requestAuthenticationPasswordRecovery(): TdlResult<Ok> =
@@ -670,7 +680,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun logOut(): TdlResult<Ok> {
         logOutCount++
-        return tdlSuccess(Ok())
+        return logOutResultProvider?.invoke() ?: tdlSuccess(Ok())
     }
 
     override suspend fun close(): TdlResult<Ok> {
@@ -829,15 +839,18 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     }
 
     override suspend fun loadActiveStories(list: StoryList): TdlResult<Ok> {
+        loadActiveStoriesCalls++
+        loadActiveStoriesHandler?.let { return it(list) }
         activeStoriesByChat.values.forEach { _chatActiveStoriesUpdates.tryEmit(UpdateChatActiveStories(it)) }
-        return tdlSuccess(Ok())
+        return tdlFailure(404, "No more active stories")
     }
 
     override suspend fun getChatActiveStories(chatId: Long): TdlResult<ChatActiveStories> =
         activeStoriesByChat[chatId]?.let { tdlSuccess(it) } ?: tdlFailure(404, "No active stories")
 
     override suspend fun getStory(storyPosterChatId: Long, storyId: Int, onlyLocal: Boolean): TdlResult<Story> =
-        storiesByKey[storyPosterChatId to storyId]?.let { tdlSuccess(it) }
+        storyResultProvider?.invoke(storyPosterChatId, storyId)
+            ?: storiesByKey[storyPosterChatId to storyId]?.let { tdlSuccess(it) }
             ?: postedStoriesByChat[storyPosterChatId]?.firstOrNull { it.id == storyId }?.let { tdlSuccess(it) }
             ?: tdlFailure(404, "Story not found")
 
@@ -992,6 +1005,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun downloadFile(fileId: Int, priority: Int): TdlResult<File> {
         downloadedFileIds.add(fileId)
+        downloadPrioritiesRequested.add(fileId to priority)
         return downloadFileProvider?.invoke(fileId) ?: nextDownloadFileResult
     }
 
@@ -1472,7 +1486,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun acceptCall(callId: Int, protocol: CallProtocol): TdlResult<Ok> {
         acceptedCalls.add(callId to protocol)
-        return tdlSuccess(Ok())
+        return acceptCallResult ?: tdlSuccess(Ok())
     }
 
     override suspend fun discardCall(
@@ -2017,13 +2031,49 @@ internal object TdLibTestFactories {
         albumIds = intArrayOf()
     )
 
+    fun makeUnsupportedStory(
+        id: Int,
+        posterChatId: Long,
+        caption: String = "Unsupported story"
+    ): Story = Story(
+        id = id,
+        posterChatId = posterChatId,
+        posterId = MessageSenderUser(posterChatId),
+        date = 1_735_000_000,
+        isBeingPosted = false,
+        isBeingEdited = false,
+        isEdited = false,
+        isPostedToChatPage = false,
+        isVisibleOnlyForSelf = false,
+        canBeAddedToAlbum = false,
+        canBeDeleted = false,
+        canBeEdited = false,
+        canBeForwarded = false,
+        canBeReplied = false,
+        canSetPrivacySettings = false,
+        canToggleIsPostedToChatPage = false,
+        canGetStatistics = false,
+        canGetInteractions = false,
+        hasExpiredViewers = false,
+        repostInfo = null,
+        interactionInfo = null,
+        chosenReactionType = null,
+        privacySettings = StoryPrivacySettingsEveryone(longArrayOf()),
+        content = StoryContentUnsupported(),
+        areas = emptyArray(),
+        caption = FormattedText(caption, emptyArray()),
+        music = null,
+        albumIds = intArrayOf()
+    )
+
     fun makeChatActiveStories(
         chatId: Long,
         storyIds: List<Int>,
-        maxReadStoryId: Int = 0
+        maxReadStoryId: Int = 0,
+        list: StoryList = StoryListMain()
     ): ChatActiveStories = ChatActiveStories(
         chatId = chatId,
-        list = StoryListMain(),
+        list = list,
         order = chatId,
         canBeArchived = false,
         maxReadStoryId = maxReadStoryId,

@@ -264,7 +264,7 @@ fun BlackVideoPlayerScreen(
                     if (kotlin.math.abs(zoom - 1f) > 0.01f) {
                         val nextScale = VideoPlayerMath.clampZoomScale(videoZoomScale * zoom)
                         videoZoomScale = nextScale
-                        gestureHudText = String.format("Zoom %.1fx", nextScale)
+                        gestureHudText = String.format(java.util.Locale.US, "Zoom %.1fx", nextScale)
                     }
                 }
             }

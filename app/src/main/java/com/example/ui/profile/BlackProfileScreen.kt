@@ -1270,11 +1270,23 @@ internal fun ProfileStoryViewerDialog(
             val videoFile = remember(story.storyId, story.videoLocalPath) {
                 story.videoLocalPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
             }
+            var videoError by remember(story.storyId) { mutableStateOf<String?>(null) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val localFile = story.previewLocalPath?.let { File(it) }?.takeIf { it.exists() }
-                if (story.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null) {
+                if (story.isUnsupported || story.mediaKind == ProfileStoryMediaKind.UNSUPPORTED) {
+                    Text(
+                        text = if (story.isLive) "Live story stream cannot be played here." else "Unsupported or restricted Telegram story.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.subtleText
+                    )
+                } else if (story.mediaKind == ProfileStoryMediaKind.VIDEO && videoFile != null && videoError == null) {
                     val exoPlayer = remember(videoFile.absolutePath) {
                         ExoPlayer.Builder(context).build().apply {
+                            addListener(object : Player.Listener {
+                                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                                    videoError = error.localizedMessage ?: "Unable to play profile video."
+                                }
+                            })
                             setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
                             repeatMode = Player.REPEAT_MODE_ONE
                             prepare()
@@ -1316,9 +1328,15 @@ internal fun ProfileStoryViewerDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                         if (story.mediaKind == ProfileStoryMediaKind.VIDEO) {
-                            CircularProgressIndicator(color = ext.cyanAccent)
+                            if (videoError != null) {
+                                Text(videoError ?: "Video error", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            } else {
+                                CircularProgressIndicator(color = ext.cyanAccent)
+                            }
                         }
                     }
+                } else if (videoError != null) {
+                    Text(videoError ?: "Unable to play video", style = MaterialTheme.typography.bodySmall, color = ext.danger)
                 }
                 Text(dateLabel, style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
                 if (story.caption.isNotBlank()) {

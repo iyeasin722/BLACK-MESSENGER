@@ -16,6 +16,7 @@ import com.example.core.model.GhostEventKind
 import com.example.core.model.InlineButtonKind
 import com.example.core.model.MessageInlineButtonUi
 import com.example.videoplayer.TdLibFileStreamStatus
+import com.example.voip.CallAudioOutputRoute
 import com.example.voip.NoOpTelegramVoipEngine
 import com.example.voip.TelegramVoipEngine
 import com.example.voip.VoipConnectionState
@@ -138,6 +139,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -187,7 +189,9 @@ class TelegramRepository private constructor(
         mediaStaging = mediaStaging,
         localCacheStore = localCacheStore,
         voipEngine = voipEngine,
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+        )
     )
 
     companion object {
@@ -209,19 +213,6 @@ class TelegramRepository private constructor(
             localCacheStore = localCacheStore,
             voipEngine = voipEngine,
             scope = scope
-        )
-    }
-
-    init {
-        voipEngine.setListeners(
-            onSignalingData = { callIdLong, data ->
-                scope.launch {
-                    activeDriver?.sendCallSignalingData(callIdLong.toInt(), data)
-                }
-            },
-            onConnectionChanged = { callIdLong, state ->
-                handleVoipEngineConnectionChanged(callIdLong.toInt(), state)
-            }
         )
     }
 
@@ -266,8 +257,11 @@ class TelegramRepository private constructor(
     private val voiceOnlyCallIds = ConcurrentHashMap.newKeySet<Int>()
     private val chatActiveStoriesByChatId = ConcurrentHashMap<Long, ChatActiveStories>()
     private val storiesByKey = ConcurrentHashMap<Pair<Long, Int>, Story>()
+    private val unavailableStoryKeys = ConcurrentHashMap.newKeySet<Pair<Long, Int>>()
+    private val storyDownloadPriorityByFileId = ConcurrentHashMap<Int, Int>()
     private val latestFilesById = ConcurrentHashMap<Int, File>()
     private val callReconnectGraceJobs = ConcurrentHashMap<Int, Job>()
+    private var callDiagnosticsJob: Job? = null
 
     private val _activeAccountId = MutableStateFlow(TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
@@ -340,6 +334,41 @@ class TelegramRepository private constructor(
 
     private val _activeStoryCircles = MutableStateFlow<List<TdLibChatStoryCircleUi>>(emptyList())
     val activeStoryCircles: StateFlow<List<TdLibChatStoryCircleUi>> = _activeStoryCircles.asStateFlow()
+
+    init {
+        voipEngine.setListeners(
+            onSignalingData = { callIdLong, data ->
+                scope.launch {
+                    runCatching {
+                        activeDriver?.sendCallSignalingData(callIdLong.toInt(), data)
+                    }
+                }
+            },
+            onConnectionChanged = { callIdLong, state ->
+                runCatching {
+                    handleVoipEngineConnectionChanged(callIdLong.toInt(), state)
+                }
+            }
+        )
+        scope.launch {
+            voipEngine.currentAudioRoute.collect { route ->
+                _activeCall.update { cur ->
+                    if (cur == null || cur.phase == TelegramCallPhase.ENDED || cur.phase == TelegramCallPhase.ERROR) {
+                        cur
+                    } else {
+                        val updatedInfo = voipEngine.queryCallTransportSummary(cur.callId.toLong())
+                            ?: cur.nativeTransportInfo
+                        cur.copy(
+                            audioRoute = route,
+                            isSpeakerOn = route == CallAudioOutputRoute.SPEAKER ||
+                                (route == CallAudioOutputRoute.EARPIECE && cur.isSpeakerOn && cur.phase == TelegramCallPhase.DIALING),
+                            nativeTransportInfo = updatedInfo
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val accounts: StateFlow<List<TelegramAccountSummary>> = combine(
         accountStore.accountsFlow,
@@ -627,7 +656,18 @@ class TelegramRepository private constructor(
         sessionAccountId: String
     ) {
         if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
-        val me = (driver.getMe() as? TdlResult.Success)?.result ?: return
+        val meRes = driver.getMe()
+        if (meRes is TdlResult.Failure) {
+            val msg = meRes.message.uppercase(java.util.Locale.US)
+            if (msg.contains("AUTH_KEY_UNREGISTERED") || msg.contains("SESSION_REVOKED") || meRes.code == 401) {
+                val authRes = runCatching { driver.getAuthorizationState() }.getOrNull()
+                if (authRes is TdlResult.Success && authRes.result !is AuthorizationStateReady) {
+                    handleAuthorizationState(driver, authRes.result)
+                }
+            }
+            return
+        }
+        val me = (meRes as? TdlResult.Success)?.result ?: return
         if (driver !== activeDriver || sessionAccountId != currentSessionAccountId) return
         meUserId = me.id
         rawUsers[me.id] = me
@@ -832,20 +872,39 @@ class TelegramRepository private constructor(
     }
 
     suspend fun logOut(): Result<Unit> {
-        pendingRemoveAccountId = currentSessionAccountId
+        val targetId = currentSessionAccountId
+        pendingRemoveAccountId = targetId
         val driver = activeDriver ?: run {
-            val removedId = pendingRemoveAccountId
             pendingRemoveAccountId = null
             clearInMemoryCaches()
-            if (removedId != null) {
-                finalizeRemovedAccount(removedId)
-            } else {
-                _authState.value = TdLibAuthState.Uninitialized
-            }
+            finalizeRemovedAccount(targetId)
             return Result.success(Unit)
         }
         restartAfterClose = true
-        return driver.logOut().toUnitResult()
+        val res = driver.logOut().toUnitResult()
+        if (res.isFailure) {
+            val msg = res.exceptionOrNull()?.message.orEmpty().uppercase(java.util.Locale.US)
+            val alreadyInvalid = msg.contains("AUTH_KEY_UNREGISTERED") ||
+                msg.contains("SESSION_REVOKED") ||
+                msg.contains("401") ||
+                msg.contains("CLOSED") ||
+                msg.contains("NOT AUTHORIZED")
+            if (alreadyInvalid) {
+                initMutex.withLock {
+                    restartAfterClose = false
+                    pendingRemoveAccountId = null
+                    activeDriver = null
+                    activeDriverParametersSent = false
+                    tearDownCollectorsLocked()
+                    runCatching { withTimeoutOrNull(2_000L) { driver.close() } }
+                    clearInMemoryCaches()
+                    finalizeRemovedAccount(targetId)
+                    initializeClientLocked(forceRestart = true)
+                }
+                return Result.success(Unit)
+            }
+        }
+        return res
     }
 
     suspend fun resetSession() {
@@ -1644,7 +1703,7 @@ class TelegramRepository private constructor(
             current.sorted().toIntArray()
         } else {
             val alreadyChosen = poll?.options?.getOrNull(optionIndex)?.isChosen == true
-            if (alreadyChosen && poll?.allowsRevoting == true) intArrayOf() else intArrayOf(optionIndex)
+            if (poll != null && alreadyChosen && poll.allowsRevoting) intArrayOf() else intArrayOf(optionIndex)
         }
         return driver.setPollAnswer(chatId, messageId, nextIds).toUnitResult()
     }
@@ -2598,13 +2657,15 @@ class TelegramRepository private constructor(
 
         val mappedPosted = postedStories.map { story ->
             storiesByKey[story.posterChatId to story.id] = story
+            unavailableStoryKeys.remove(story.posterChatId to story.id)
             scheduleStoryMediaDownloads(driver, story)
-            TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId)
+            TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId, latestFilesById)
         }
         val mappedArchived = archivedStories.map { story ->
             storiesByKey[story.posterChatId to story.id] = story
+            unavailableStoryKeys.remove(story.posterChatId to story.id)
             scheduleStoryMediaDownloads(driver, story)
-            TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId)
+            TdLibDtoMappers.mapStory(story, downloadedAvatarPathsByFileId, latestFilesById)
         }
         val errMsg = (postedRes as? TdlResult.Failure)?.let { "Stories: ${it.message}" }
         return TdLibProfilePostsUi(
@@ -2620,7 +2681,33 @@ class TelegramRepository private constructor(
         if (_authState.value !is TdLibAuthState.Ready) {
             return Result.success(Unit)
         }
-        val res = driver.loadActiveStories(StoryListMain())
+        var paginationResult: Result<Unit> = Result.success(Unit)
+        for (page in 0 until 6) {
+            if (driver !== activeDriver) break
+            val res = runCatching { driver.loadActiveStories(StoryListMain()) }
+                .getOrElse { err ->
+                    if (page == 0) {
+                        paginationResult = Result.failure(err)
+                    }
+                    break
+                }
+            if (res is TdlResult.Success) {
+                paginationResult = Result.success(Unit)
+            } else if (res is TdlResult.Failure) {
+                val isEndOfStories = res.code == 404 ||
+                    res.message.contains("not found", ignoreCase = true)
+                if (isEndOfStories) {
+                    if (page == 0) {
+                        paginationResult = Result.success(Unit)
+                    }
+                    break
+                }
+                if (page == 0) {
+                    paginationResult = Result.failure(IllegalStateException("Stories (${res.code}): ${res.message}"))
+                }
+                break
+            }
+        }
         if (chatActiveStoriesByChatId.isNotEmpty()) {
             val chatIds = chatActiveStoriesByChatId.keys.toList()
             for (cid in chatIds) {
@@ -2632,22 +2719,28 @@ class TelegramRepository private constructor(
             }
         }
         republishActiveStories()
-        return res.toUnitResult()
+        return paginationResult
     }
 
     suspend fun openStoryViewer(chatId: Long, storyId: Int) {
         val driver = activeDriver ?: return
+        unavailableStoryKeys.remove(chatId to storyId)
         runCatching { driver.openStory(chatId, storyId) }
-        val existing = storiesByKey[chatId to storyId]
-        if (existing == null) {
-            val fetched = (driver.getStory(chatId, storyId, onlyLocal = false) as? TdlResult.Success)?.result
-            if (fetched != null) {
-                storiesByKey[chatId to storyId] = fetched
-                scheduleStoryMediaDownloads(driver, fetched, priority = 20)
-                republishActiveStories()
+        if (!chatActiveStoriesByChatId.containsKey(chatId)) {
+            (driver.getChatActiveStories(chatId) as? TdlResult.Success)?.result?.let {
+                handleChatActiveStoriesUpdate(driver, it)
             }
-        } else {
-            scheduleStoryMediaDownloads(driver, existing, priority = 20)
+        }
+        val existing = storiesByKey[chatId to storyId]
+        val fetched = (driver.getStory(chatId, storyId, onlyLocal = false) as? TdlResult.Success)?.result
+        val target = fetched ?: existing
+        if (target != null) {
+            storiesByKey[chatId to storyId] = target
+            scheduleStoryMediaDownloads(driver, target, priority = 30, forceBumpPriority = true)
+            republishActiveStories()
+        } else if (existing == null) {
+            unavailableStoryKeys.add(chatId to storyId)
+            republishActiveStories()
         }
     }
 
@@ -2657,7 +2750,7 @@ class TelegramRepository private constructor(
     }
 
     private suspend fun handleChatActiveStoriesUpdate(driver: TdLibSessionDriver, active: ChatActiveStories) {
-        if (active.stories.isEmpty()) {
+        if (active.list !is StoryListMain || active.stories.isEmpty()) {
             chatActiveStoriesByChatId.remove(active.chatId)
             republishActiveStories()
             return
@@ -2668,19 +2761,37 @@ class TelegramRepository private constructor(
                 rawChats[c.id] = c
                 hydrateChatPeerMetadata(driver, c)
             }
+        } else {
+            rawChats[active.chatId]?.let { c ->
+                scheduleAvatarDownloadIfNeeded(driver, c.photo?.small ?: c.photo?.big)
+            }
         }
         for (info in active.stories) {
             if (driver !== activeDriver) return
             val key = active.chatId to info.storyId
-            if (!storiesByKey.containsKey(key)) {
+            val existing = storiesByKey[key]
+            if (existing == null) {
                 val res = runCatching { driver.getStory(active.chatId, info.storyId, onlyLocal = false) }.getOrNull()
-                val fetched = (res as? TdlResult.Success)?.result
-                if (fetched != null) {
-                    storiesByKey[key] = fetched
-                    scheduleStoryMediaDownloads(driver, fetched)
+                when (res) {
+                    is TdlResult.Success -> {
+                        unavailableStoryKeys.remove(key)
+                        storiesByKey[key] = res.result
+                        scheduleStoryMediaDownloads(driver, res.result, priority = 16)
+                    }
+                    is TdlResult.Failure -> {
+                        val isPermanentMissing = res.code == 404 || res.code == 403 ||
+                            res.message.contains("not found", ignoreCase = true) ||
+                            res.message.contains("expired", ignoreCase = true) ||
+                            res.message.contains("private", ignoreCase = true)
+                        if (isPermanentMissing) {
+                            unavailableStoryKeys.add(key)
+                        }
+                    }
+                    null -> Unit
                 }
             } else {
-                storiesByKey[key]?.let { scheduleStoryMediaDownloads(driver, it) }
+                unavailableStoryKeys.remove(key)
+                scheduleStoryMediaDownloads(driver, existing, priority = 16)
             }
         }
         republishActiveStories()
@@ -2689,24 +2800,45 @@ class TelegramRepository private constructor(
     private fun scheduleStoryMediaDownloads(
         driver: TdLibSessionDriver,
         story: Story,
-        priority: Int = 10
+        priority: Int = 16,
+        forceBumpPriority: Boolean = false
     ) {
         val previewFile = TdLibDtoMappers.extractStoryPreviewFile(story)
         val videoFile = TdLibDtoMappers.extractStoryVideoFile(story)
-        listOfNotNull(previewFile, videoFile).distinctBy { it.id }.forEach { f ->
-            latestFilesById[f.id] = f
-            avatarFileIds.add(f.id)
-            val completed = TdLibDtoMappers.completedFilePath(f)
+        listOfNotNull(previewFile, videoFile).distinctBy { it.id }.forEach { rawFile ->
+            val currentFile = latestFilesById[rawFile.id] ?: rawFile
+            latestFilesById[currentFile.id] = currentFile
+            avatarFileIds.add(currentFile.id)
+            val completed = TdLibDtoMappers.completedFilePath(currentFile)
+                ?: downloadedAvatarPathsByFileId[currentFile.id]
             if (completed != null) {
-                downloadedAvatarPathsByFileId[f.id] = completed
-            } else if (f.local.canBeDownloaded && !f.local.isDownloadingCompleted && autoDownloadAttemptedIds.add(f.id)) {
+                downloadedAvatarPathsByFileId[currentFile.id] = completed
+                storyDownloadPriorityByFileId.remove(currentFile.id)
+                return@forEach
+            }
+            val effectivePriority = if (videoFile != null && rawFile.id == videoFile.id) {
+                priority
+            } else {
+                priority.coerceAtLeast(16)
+            }
+            val prevPriority = storyDownloadPriorityByFileId[currentFile.id] ?: 0
+            val shouldStart = currentFile.local.canBeDownloaded &&
+                !currentFile.local.isDownloadingCompleted &&
+                (
+                    forceBumpPriority && prevPriority < effectivePriority ||
+                        (!currentFile.local.isDownloadingActive && autoDownloadAttemptedIds.add(currentFile.id)) ||
+                        prevPriority < effectivePriority
+                    )
+            if (shouldStart) {
+                storyDownloadPriorityByFileId[currentFile.id] = effectivePriority
                 scope.launch {
                     if (driver !== activeDriver) return@launch
-                    val dl = runCatching { driver.downloadFile(f.id, priority = priority) }.getOrNull()
+                    val dl = runCatching { driver.downloadFile(currentFile.id, priority = effectivePriority) }.getOrNull()
                     if (dl is TdlResult.Success && driver === activeDriver) {
                         handleFileUpdate(dl.result)
                     } else {
-                        autoDownloadAttemptedIds.remove(f.id)
+                        autoDownloadAttemptedIds.remove(currentFile.id)
+                        storyDownloadPriorityByFileId.remove(currentFile.id)
                     }
                 }
             }
@@ -2715,8 +2847,8 @@ class TelegramRepository private constructor(
 
     private fun republishActiveStories() {
         val circles = chatActiveStoriesByChatId.values
-            .filter { it.stories.isNotEmpty() }
-            .map { active ->
+            .filter { it.list is StoryListMain && it.stories.isNotEmpty() }
+            .mapNotNull { active ->
                 val chat = rawChats[active.chatId]
                 val mappedChat = chat?.let { mapChatWithAvatars(it) }
                 val privateUser = mappedChat?.privateUserId?.let { rawUsers[it] }
@@ -2726,22 +2858,36 @@ class TelegramRepository private constructor(
                 val avatarPath = mappedChat?.photoPath
                     ?: TdLibDtoMappers.completedFilePath(privateUser?.profilePhoto?.small)
                     ?: privateUser?.profilePhoto?.small?.id?.let { downloadedAvatarPathsByFileId[it] }
-                val mappedStories = active.stories.map { info ->
-                    val raw = storiesByKey[active.chatId to info.storyId]
+                val mappedStories = active.stories.mapNotNull { info ->
+                    val key = active.chatId to info.storyId
+                    if (unavailableStoryKeys.contains(key)) {
+                        return@mapNotNull null
+                    }
+                    val raw = storiesByKey[key]
                     if (raw != null) {
-                        TdLibDtoMappers.mapStory(raw, downloadedAvatarPathsByFileId)
+                        TdLibDtoMappers.mapStory(
+                            story = raw,
+                            downloadedPaths = downloadedAvatarPathsByFileId,
+                            latestFilesById = latestFilesById,
+                            isLive = info.isLive
+                        )
                     } else {
                         TdLibProfileStoryUi(
                             storyId = info.storyId,
                             chatId = active.chatId,
-                            mediaKind = ProfileStoryMediaKind.PHOTO,
-                            previewLocalPath = avatarPath,
+                            mediaKind = if (info.isLive) ProfileStoryMediaKind.UNSUPPORTED else ProfileStoryMediaKind.PHOTO,
+                            previewLocalPath = null,
                             dateSec = info.date,
                             isPostedToProfile = true,
-                            canTogglePosted = false
+                            canTogglePosted = false,
+                            isUnsupported = info.isLive,
+                            isLive = info.isLive
                         )
                     }
                 }.sortedBy { it.dateSec }
+                if (mappedStories.isEmpty()) {
+                    return@mapNotNull null
+                }
                 val latestInfo = active.stories.maxByOrNull { it.storyId }
                 val latestId = latestInfo?.storyId ?: 0
                 TdLibChatStoryCircleUi(
@@ -2749,7 +2895,7 @@ class TelegramRepository private constructor(
                     title = title,
                     avatarPath = avatarPath,
                     hasUnread = latestId > active.maxReadStoryId,
-                    isLive = false,
+                    isLive = active.stories.any { it.isLive },
                     maxReadStoryId = active.maxReadStoryId,
                     latestStoryId = latestId,
                     latestDateSec = latestInfo?.date ?: 0,
@@ -3397,7 +3543,8 @@ class TelegramRepository private constructor(
                     isSpeakerOn = isVideo,
                     isCameraEnabled = isVideo,
                     isUsingFrontCamera = true,
-                    statusSubtitle = "Calling via Telegram..."
+                    statusSubtitle = "Calling via Telegram...",
+                    audioRoute = if (isVideo) CallAudioOutputRoute.SPEAKER else voipEngine.currentAudioRoute.value
                 )
                 refreshCallPeerAsync(driver, callId, userId)
                 Result.success(Unit)
@@ -3437,41 +3584,81 @@ class TelegramRepository private constructor(
 
     suspend fun acceptIncomingCall(callId: Int): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
-        val current = _activeCall.value
         val proto = buildTdCallProtocol(voipEngine.getProtocol())
-        if (current != null && current.callId == callId) {
-            _activeCall.value = current.copy(
-                phase = TelegramCallPhase.EXCHANGING_KEYS,
-                statusSubtitle = "Accepting call..."
-            )
+        _activeCall.update { cur ->
+            if (cur != null && cur.callId == callId) {
+                cur.copy(
+                    phase = TelegramCallPhase.EXCHANGING_KEYS,
+                    statusSubtitle = "Accepting call..."
+                )
+            } else cur
         }
-        return driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+        val res = runCatching {
+            driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+        }.getOrElse { err ->
+            Result.failure(err)
+        }
+        res.onFailure { err ->
+            _activeCall.update { cur ->
+                if (cur != null && cur.callId == callId && cur.phase == TelegramCallPhase.EXCHANGING_KEYS) {
+                    cur.copy(
+                        phase = TelegramCallPhase.ERROR,
+                        errorMessage = err.message ?: "Unable to accept Telegram call.",
+                        statusSubtitle = "Accept failed"
+                    )
+                } else cur
+            }
+        }
+        return res
     }
 
     suspend fun acceptIncomingCallVoiceOnly(callId: Int): Result<Unit> {
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         voiceOnlyCallIds.add(callId)
-        val current = _activeCall.value
         val proto = buildTdCallProtocol(voipEngine.getProtocol())
-        if (current != null && current.callId == callId) {
-            _activeCall.value = current.copy(
-                phase = TelegramCallPhase.EXCHANGING_KEYS,
-                isCameraEnabled = false,
-                isVoiceOnlyFallback = true,
-                statusSubtitle = "Accepting voice-only call..."
-            )
+        _activeCall.update { cur ->
+            if (cur != null && cur.callId == callId) {
+                cur.copy(
+                    phase = TelegramCallPhase.EXCHANGING_KEYS,
+                    isCameraEnabled = false,
+                    isVoiceOnlyFallback = true,
+                    statusSubtitle = "Accepting voice-only call..."
+                )
+            } else cur
         }
-        return driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+        val res = runCatching {
+            driver.acceptCall(callId = callId, protocol = proto).toUnitResult()
+        }.getOrElse { err ->
+            Result.failure(err)
+        }
+        res.onFailure { err ->
+            _activeCall.update { cur ->
+                if (cur != null && cur.callId == callId && cur.phase == TelegramCallPhase.EXCHANGING_KEYS) {
+                    cur.copy(
+                        phase = TelegramCallPhase.ERROR,
+                        errorMessage = err.message ?: "Unable to accept Telegram call.",
+                        statusSubtitle = "Accept failed"
+                    )
+                } else cur
+            }
+        }
+        return res
     }
 
     fun fallbackToVoiceOnlyIfCameraDenied() {
-        val current = _activeCall.value ?: return
-        if (!current.isCameraEnabled && current.isVoiceOnlyFallback) return
-        voiceOnlyCallIds.add(current.callId)
-        _activeCall.value = current.copy(
-            isCameraEnabled = false,
-            isVoiceOnlyFallback = true
-        )
+        var changedCall: ActiveCallUi? = null
+        _activeCall.update { cur ->
+            if (cur == null || (!cur.isCameraEnabled && cur.isVoiceOnlyFallback)) {
+                cur
+            } else {
+                voiceOnlyCallIds.add(cur.callId)
+                cur.copy(
+                    isCameraEnabled = false,
+                    isVoiceOnlyFallback = true
+                ).also { changedCall = it }
+            }
+        }
+        val current = changedCall ?: return
         if (startedNativeCallIds.contains(current.callId)) {
             voipEngine.setVideoEnabled(current.callId.toLong(), false, current.isUsingFrontCamera)
         }
@@ -3485,16 +3672,23 @@ class TelegramRepository private constructor(
             ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
         } ?: 0
         val wasConnected = current.phase == TelegramCallPhase.ACTIVE || current.phase == TelegramCallPhase.CONNECTING
+        callDiagnosticsJob?.cancel()
+        callDiagnosticsJob = null
+        callReconnectGraceJobs.remove(callId)?.cancel()
         voipEngine.stopCall(callId.toLong())
         startedNativeCallIds.remove(callId)
         pendingSignalingByCallId.remove(callId)
         voiceOnlyCallIds.remove(callId)
         callWasVideoMap.remove(callId)
-        _activeCall.value = current.copy(
-            phase = TelegramCallPhase.ERROR,
-            errorMessage = "Microphone permission is required for Telegram calls.",
-            statusSubtitle = "Microphone permission revoked"
-        )
+        _activeCall.update { cur ->
+            if (cur != null && cur.callId == callId) {
+                cur.copy(
+                    phase = TelegramCallPhase.ERROR,
+                    errorMessage = "Microphone permission is required for Telegram calls.",
+                    statusSubtitle = "Microphone permission revoked"
+                )
+            } else cur
+        }
         activeDriver?.discardCall(
             callId = callId,
             isDisconnected = !wasConnected,
@@ -3510,6 +3704,8 @@ class TelegramRepository private constructor(
             ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
         } ?: 0
         val wasConnected = current.phase == TelegramCallPhase.ACTIVE || current.phase == TelegramCallPhase.CONNECTING
+        callDiagnosticsJob?.cancel()
+        callDiagnosticsJob = null
         callReconnectGraceJobs.remove(callId)?.cancel()
         voipEngine.stopCall(callId.toLong())
         startedNativeCallIds.remove(callId)
@@ -3518,7 +3714,9 @@ class TelegramRepository private constructor(
 
         val driver = activeDriver
         if (driver != null && current.phase != TelegramCallPhase.ENDED && current.phase != TelegramCallPhase.ERROR) {
-            _activeCall.value = current.copy(statusSubtitle = "Ending call...")
+            _activeCall.update { cur ->
+                if (cur != null && cur.callId == callId) cur.copy(statusSubtitle = "Ending call...") else cur
+            }
             driver.discardCall(
                 callId = callId,
                 isDisconnected = !wasConnected,
@@ -3532,44 +3730,69 @@ class TelegramRepository private constructor(
     }
 
     fun toggleCallMute() {
-        val current = _activeCall.value ?: return
-        val nextMuted = !current.isMicMuted
-        _activeCall.value = current.copy(isMicMuted = nextMuted)
-        voipEngine.setMicMuted(current.callId.toLong(), nextMuted)
+        var updated: ActiveCallUi? = null
+        _activeCall.update { cur ->
+            cur?.copy(isMicMuted = !cur.isMicMuted)?.also { updated = it }
+        }
+        val current = updated ?: return
+        voipEngine.setMicMuted(current.callId.toLong(), current.isMicMuted)
     }
 
     fun toggleCallSpeaker() {
-        val current = _activeCall.value ?: return
-        val nextSpeaker = !current.isSpeakerOn
-        _activeCall.value = current.copy(isSpeakerOn = nextSpeaker)
-        voipEngine.setSpeakerphoneEnabled(nextSpeaker)
+        var updated: ActiveCallUi? = null
+        _activeCall.update { cur ->
+            if (cur == null) null else {
+                val nextSpeaker = !cur.isSpeakerOn
+                cur.copy(isSpeakerOn = nextSpeaker).also { updated = it }
+            }
+        }
+        val current = updated ?: return
+        voipEngine.setSpeakerphoneEnabled(current.isSpeakerOn)
+        val newRoute = voipEngine.currentAudioRoute.value
+        _activeCall.update { cur ->
+            if (cur != null && cur.callId == current.callId) {
+                cur.copy(
+                    audioRoute = newRoute,
+                    nativeTransportInfo = voipEngine.queryCallTransportSummary(cur.callId.toLong()) ?: cur.nativeTransportInfo
+                )
+            } else cur
+        }
     }
 
     fun toggleCallCamera() {
-        val current = _activeCall.value ?: return
-        val nextCamera = !current.isCameraEnabled
-        if (nextCamera) {
-            voiceOnlyCallIds.remove(current.callId)
+        var prevSpeaker = false
+        var updated: ActiveCallUi? = null
+        _activeCall.update { cur ->
+            if (cur == null) null else {
+                prevSpeaker = cur.isSpeakerOn
+                val nextCamera = !cur.isCameraEnabled
+                if (nextCamera) {
+                    voiceOnlyCallIds.remove(cur.callId)
+                }
+                val nextSpeaker = if (nextCamera && !cur.isSpeakerOn) true else cur.isSpeakerOn
+                cur.copy(
+                    isVideo = cur.isVideo || nextCamera,
+                    isCameraEnabled = nextCamera,
+                    isVoiceOnlyFallback = if (nextCamera) false else cur.isVoiceOnlyFallback,
+                    isSpeakerOn = nextSpeaker
+                ).also { updated = it }
+            }
         }
-        val nextSpeaker = if (nextCamera && !current.isSpeakerOn) true else current.isSpeakerOn
-        _activeCall.value = current.copy(
-            isVideo = current.isVideo || nextCamera,
-            isCameraEnabled = nextCamera,
-            isVoiceOnlyFallback = if (nextCamera) false else current.isVoiceOnlyFallback,
-            isSpeakerOn = nextSpeaker
-        )
-        voipEngine.setVideoEnabled(current.callId.toLong(), nextCamera, current.isUsingFrontCamera)
-        if (nextSpeaker != current.isSpeakerOn) {
-            voipEngine.setSpeakerphoneEnabled(nextSpeaker)
+        val current = updated ?: return
+        voipEngine.setVideoEnabled(current.callId.toLong(), current.isCameraEnabled, current.isUsingFrontCamera)
+        if (current.isSpeakerOn != prevSpeaker) {
+            voipEngine.setSpeakerphoneEnabled(current.isSpeakerOn)
         }
     }
 
     fun switchCallCamera() {
-        val current = _activeCall.value ?: return
-        val nextFront = !current.isUsingFrontCamera
-        _activeCall.value = current.copy(isUsingFrontCamera = nextFront)
+        var updated: ActiveCallUi? = null
+        _activeCall.update { cur ->
+            cur?.copy(isUsingFrontCamera = !cur.isUsingFrontCamera)?.also { updated = it }
+        }
+        val current = updated ?: return
         if (current.isCameraEnabled) {
-            voipEngine.setVideoEnabled(current.callId.toLong(), true, nextFront)
+            voipEngine.setVideoEnabled(current.callId.toLong(), true, current.isUsingFrontCamera)
         }
     }
 
@@ -3624,12 +3847,13 @@ class TelegramRepository private constructor(
                 rawUsers[userId] = u
                 val photoPath = scheduleAvatarDownloadIfNeeded(driver, u.profilePhoto?.small ?: u.profilePhoto?.big)
                 val resolvedName = TdLibDtoMappers.resolveUserName(u) ?: return@launch
-                val cur = _activeCall.value
-                if (cur != null && cur.callId == callId) {
-                    _activeCall.value = cur.copy(
-                        peerName = resolvedName,
-                        peerPhotoPath = photoPath ?: cur.peerPhotoPath
-                    )
+                _activeCall.update { cur ->
+                    if (cur != null && cur.callId == callId) {
+                        cur.copy(
+                            peerName = resolvedName,
+                            peerPhotoPath = photoPath ?: cur.peerPhotoPath
+                        )
+                    } else cur
                 }
             }
         }
@@ -3672,22 +3896,31 @@ class TelegramRepository private constructor(
                     st.isReceived -> "Ringing..."
                     else -> "Calling..."
                 }
-                _activeCall.value = base.copy(phase = phase, statusSubtitle = sub)
+                _activeCall.update { cur ->
+                    val target = if (cur != null && cur.callId == call.id) cur else base
+                    target.copy(phase = phase, statusSubtitle = sub)
+                }
             }
 
             is CallStateExchangingKeys -> {
-                _activeCall.value = base.copy(
-                    phase = TelegramCallPhase.EXCHANGING_KEYS,
-                    statusSubtitle = "Exchanging encryption keys..."
-                )
+                _activeCall.update { cur ->
+                    val target = if (cur != null && cur.callId == call.id) cur else base
+                    target.copy(
+                        phase = TelegramCallPhase.EXCHANGING_KEYS,
+                        statusSubtitle = "Exchanging encryption keys..."
+                    )
+                }
             }
 
             is CallStateReady -> {
-                _activeCall.value = base.copy(
-                    phase = TelegramCallPhase.CONNECTING,
-                    emojis = st.emojis.toList(),
-                    statusSubtitle = "Connecting encrypted P2P media..."
-                )
+                _activeCall.update { cur ->
+                    val target = if (cur != null && cur.callId == call.id) cur else base
+                    target.copy(
+                        phase = TelegramCallPhase.CONNECTING,
+                        emojis = st.emojis.toList(),
+                        statusSubtitle = "Connecting encrypted P2P media..."
+                    )
+                }
                 if (startedNativeCallIds.add(call.id)) {
                     val servers = st.servers.map { srv ->
                         when (val type = srv.type) {
@@ -3718,18 +3951,29 @@ class TelegramRepository private constructor(
                         }
                     }
                     val forceVoiceOnly = voiceOnlyCallIds.contains(call.id)
+                    val latestUi = _activeCall.value?.takeIf { it.callId == call.id } ?: base
                     val connectRes = voipEngine.createAndConnectP2pCall(
                         callId = call.id.toLong(),
                         isOutgoing = call.isOutgoing,
-                        isVideo = !forceVoiceOnly && (base.isCameraEnabled || call.isVideo),
+                        isVideo = !forceVoiceOnly && (latestUi.isCameraEnabled || call.isVideo),
                         encryptionKey = st.encryptionKey,
                         servers = servers,
                         libraryVersions = st.protocol.libraryVersions.toList(),
                         allowP2p = st.allowP2p,
                         customParameters = st.customParameters,
-                        useFrontCamera = base.isUsingFrontCamera
+                        useFrontCamera = latestUi.isUsingFrontCamera
                     )
                     if (connectRes.isSuccess) {
+                        val routeNow = voipEngine.currentAudioRoute.value
+                        val diag = voipEngine.queryCallTransportSummary(call.id.toLong())
+                        _activeCall.update { cur ->
+                            if (cur != null && cur.callId == call.id) {
+                                cur.copy(
+                                    audioRoute = routeNow,
+                                    nativeTransportInfo = diag ?: cur.nativeTransportInfo
+                                )
+                            } else cur
+                        }
                         val queued = pendingSignalingByCallId.remove(call.id)
                         queued?.forEach { pkt ->
                             voipEngine.sendSignalingData(call.id.toLong(), pkt)
@@ -3739,22 +3983,30 @@ class TelegramRepository private constructor(
                         pendingSignalingByCallId.remove(call.id)
                         voiceOnlyCallIds.remove(call.id)
                         val msg = connectRes.exceptionOrNull()?.message ?: "Failed to start native NTgCalls stream."
-                        _activeCall.value = base.copy(
-                            phase = TelegramCallPhase.ERROR,
-                            emojis = st.emojis.toList(),
-                            errorMessage = msg,
-                            statusSubtitle = msg
-                        )
+                        _activeCall.update { cur ->
+                            val target = if (cur != null && cur.callId == call.id) cur else base
+                            target.copy(
+                                phase = TelegramCallPhase.ERROR,
+                                emojis = st.emojis.toList(),
+                                errorMessage = msg,
+                                statusSubtitle = msg
+                            )
+                        }
                         driver.discardCall(callId = call.id, isDisconnected = true, isVideo = call.isVideo)
                     }
                 }
             }
 
             is CallStateHangingUp -> {
-                _activeCall.value = base.copy(statusSubtitle = "Ending call...")
+                _activeCall.update { cur ->
+                    val target = if (cur != null && cur.callId == call.id) cur else base
+                    target.copy(statusSubtitle = "Ending call...")
+                }
             }
 
             is CallStateDiscarded -> {
+                callDiagnosticsJob?.cancel()
+                callDiagnosticsJob = null
                 callReconnectGraceJobs.remove(call.id)?.cancel()
                 voipEngine.stopCall(call.id.toLong())
                 startedNativeCallIds.remove(call.id)
@@ -3762,30 +4014,38 @@ class TelegramRepository private constructor(
                 callWasVideoMap.remove(call.id)
                 voiceOnlyCallIds.remove(call.id)
                 if (st.needRating) {
-                    _activeCall.value = base.copy(
-                        phase = TelegramCallPhase.ENDED,
-                        discardNeedRating = true,
-                        isReconnecting = false,
-                        statusSubtitle = "Call ended"
-                    )
+                    _activeCall.update { cur ->
+                        val target = if (cur != null && cur.callId == call.id) cur else base
+                        target.copy(
+                            phase = TelegramCallPhase.ENDED,
+                            discardNeedRating = true,
+                            isReconnecting = false,
+                            statusSubtitle = "Call ended"
+                        )
+                    }
                 } else {
-                    _activeCall.value = null
+                    _activeCall.update { cur -> if (cur?.callId == call.id) null else cur }
                 }
             }
 
             is CallStateError -> {
+                callDiagnosticsJob?.cancel()
+                callDiagnosticsJob = null
                 callReconnectGraceJobs.remove(call.id)?.cancel()
                 voipEngine.stopCall(call.id.toLong())
                 startedNativeCallIds.remove(call.id)
                 pendingSignalingByCallId.remove(call.id)
                 callWasVideoMap.remove(call.id)
                 voiceOnlyCallIds.remove(call.id)
-                _activeCall.value = base.copy(
-                    phase = TelegramCallPhase.ERROR,
-                    isReconnecting = false,
-                    errorMessage = st.error.message,
-                    statusSubtitle = st.error.message
-                )
+                _activeCall.update { cur ->
+                    val target = if (cur != null && cur.callId == call.id) cur else base
+                    target.copy(
+                        phase = TelegramCallPhase.ERROR,
+                        isReconnecting = false,
+                        errorMessage = st.error.message,
+                        statusSubtitle = st.error.message
+                    )
+                }
             }
         }
     }
@@ -3800,41 +4060,53 @@ class TelegramRepository private constructor(
     }
 
     private fun handleVoipEngineConnectionChanged(callId: Int, state: VoipConnectionState) {
-        val current = _activeCall.value ?: return
-        if (current.callId != callId) return
+        val snapshot = _activeCall.value ?: return
+        if (snapshot.callId != callId) return
         when (state) {
             VoipConnectionState.CONNECTING -> {
-                if (current.phase != TelegramCallPhase.ACTIVE) {
-                    _activeCall.value = current.copy(
-                        phase = TelegramCallPhase.CONNECTING,
-                        isReconnecting = false,
-                        statusSubtitle = "Connecting peer-to-peer..."
-                    )
-                } else {
-                    _activeCall.value = current.copy(
-                        isReconnecting = true,
-                        statusSubtitle = "Reconnecting encrypted media..."
-                    )
+                _activeCall.update { cur ->
+                    if (cur == null || cur.callId != callId) cur else if (cur.phase != TelegramCallPhase.ACTIVE) {
+                        cur.copy(
+                            phase = TelegramCallPhase.CONNECTING,
+                            isReconnecting = false,
+                            statusSubtitle = "Connecting peer-to-peer..."
+                        )
+                    } else {
+                        cur.copy(
+                            isReconnecting = true,
+                            statusSubtitle = "Reconnecting encrypted media..."
+                        )
+                    }
                 }
             }
             VoipConnectionState.CONNECTED -> {
                 callReconnectGraceJobs.remove(callId)?.cancel()
                 val transport = voipEngine.queryCallTransportSummary(callId.toLong())
-                _activeCall.value = current.copy(
-                    phase = TelegramCallPhase.ACTIVE,
-                    isReconnecting = false,
-                    nativeTransportInfo = transport ?: current.nativeTransportInfo,
-                    connectedAtEpochMs = current.connectedAtEpochMs ?: System.currentTimeMillis(),
-                    statusSubtitle = "End-to-End Encrypted"
-                )
+                val routeNow = voipEngine.currentAudioRoute.value
+                _activeCall.update { cur ->
+                    if (cur == null || cur.callId != callId) cur else cur.copy(
+                        phase = TelegramCallPhase.ACTIVE,
+                        isReconnecting = false,
+                        audioRoute = routeNow,
+                        nativeTransportInfo = transport ?: cur.nativeTransportInfo,
+                        connectedAtEpochMs = cur.connectedAtEpochMs ?: System.currentTimeMillis(),
+                        statusSubtitle = "End-to-End Encrypted"
+                    )
+                }
+                startCallDiagnosticsLoop(callId)
             }
             VoipConnectionState.FAILED,
             VoipConnectionState.TIMEOUT -> {
-                if (current.phase == TelegramCallPhase.ACTIVE && !current.isReconnecting) {
-                    _activeCall.value = current.copy(
-                        isReconnecting = true,
-                        statusSubtitle = "Weak network — reconnecting peer-to-peer..."
-                    )
+                val cur = _activeCall.value
+                if (cur != null && cur.callId == callId && cur.phase == TelegramCallPhase.ACTIVE && !cur.isReconnecting) {
+                    _activeCall.update { latest ->
+                        if (latest != null && latest.callId == callId) {
+                            latest.copy(
+                                isReconnecting = true,
+                                statusSubtitle = "Weak network — reconnecting peer-to-peer..."
+                            )
+                        } else latest
+                    }
                     callReconnectGraceJobs.remove(callId)?.cancel()
                     callReconnectGraceJobs[callId] = scope.launch {
                         delay(2_500L)
@@ -3842,21 +4114,54 @@ class TelegramRepository private constructor(
                         if (latest != null && latest.callId == callId && latest.isReconnecting &&
                             latest.phase != TelegramCallPhase.ENDED && latest.phase != TelegramCallPhase.ERROR
                         ) {
-                            finalizeCallFailure(callId, latest, state)
+                            finalizeCallFailure(callId, state)
                         }
                     }
                     return
                 }
                 callReconnectGraceJobs.remove(callId)?.cancel()
-                finalizeCallFailure(callId, current, state)
+                finalizeCallFailure(callId, state)
             }
             VoipConnectionState.CLOSED -> {
+                callDiagnosticsJob?.cancel()
+                callDiagnosticsJob = null
                 callReconnectGraceJobs.remove(callId)?.cancel()
                 voipEngine.stopCall(callId.toLong())
                 startedNativeCallIds.remove(callId)
                 pendingSignalingByCallId.remove(callId)
-                if (current.phase != TelegramCallPhase.ENDED && current.phase != TelegramCallPhase.ERROR) {
-                    _activeCall.value = null
+                _activeCall.update { cur ->
+                    if (cur != null && cur.callId == callId &&
+                        cur.phase != TelegramCallPhase.ENDED && cur.phase != TelegramCallPhase.ERROR
+                    ) {
+                        null
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startCallDiagnosticsLoop(callId: Int) {
+        callDiagnosticsJob?.cancel()
+        callDiagnosticsJob = scope.launch {
+            while (true) {
+                delay(3_500L)
+                val cur = _activeCall.value
+                if (cur == null || cur.callId != callId || cur.phase != TelegramCallPhase.ACTIVE) {
+                    break
+                }
+                val summary = voipEngine.queryCallTransportSummary(callId.toLong())
+                val route = voipEngine.currentAudioRoute.value
+                if (summary != null || cur.audioRoute != route) {
+                    _activeCall.update { latest ->
+                        if (latest != null && latest.callId == callId && latest.phase == TelegramCallPhase.ACTIVE) {
+                            latest.copy(
+                                audioRoute = route,
+                                nativeTransportInfo = summary ?: latest.nativeTransportInfo
+                            )
+                        } else latest
+                    }
                 }
             }
         }
@@ -3864,20 +4169,27 @@ class TelegramRepository private constructor(
 
     private fun finalizeCallFailure(
         callId: Int,
-        current: ActiveCallUi,
         state: VoipConnectionState
     ) {
+        callDiagnosticsJob?.cancel()
+        callDiagnosticsJob = null
         voipEngine.stopCall(callId.toLong())
         startedNativeCallIds.remove(callId)
         pendingSignalingByCallId.remove(callId)
-        _activeCall.value = current.copy(
-            phase = TelegramCallPhase.ERROR,
-            isReconnecting = false,
-            errorMessage = if (state == VoipConnectionState.TIMEOUT) "Call connection timed out." else "Call connection failed.",
-            statusSubtitle = if (state == VoipConnectionState.TIMEOUT) "Connection timed out" else "Connection failed"
-        )
+        var isVideoCall = false
+        _activeCall.update { cur ->
+            if (cur != null && cur.callId == callId) {
+                isVideoCall = cur.isVideo
+                cur.copy(
+                    phase = TelegramCallPhase.ERROR,
+                    isReconnecting = false,
+                    errorMessage = if (state == VoipConnectionState.TIMEOUT) "Call connection timed out." else "Call connection failed.",
+                    statusSubtitle = if (state == VoipConnectionState.TIMEOUT) "Connection timed out" else "Connection failed"
+                )
+            } else cur
+        }
         scope.launch {
-            activeDriver?.discardCall(callId = callId, isDisconnected = true, isVideo = current.isVideo)
+            activeDriver?.discardCall(callId = callId, isDisconnected = true, isVideo = isVideoCall)
         }
     }
 
@@ -4428,14 +4740,32 @@ class TelegramRepository private constructor(
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.callUpdates.collect { update ->
                 if (driver !== activeDriver) return@collect
-                handleCallUpdate(driver, update.call)
+                runCatching {
+                    handleCallUpdate(driver, update.call)
+                }.onFailure { err ->
+                    val cur = _activeCall.value
+                    if (cur != null && cur.callId == update.call.id &&
+                        cur.phase != TelegramCallPhase.ENDED && cur.phase != TelegramCallPhase.ERROR
+                    ) {
+                        startedNativeCallIds.remove(update.call.id)
+                        pendingSignalingByCallId.remove(update.call.id)
+                        runCatching { voipEngine.stopCall(update.call.id.toLong()) }
+                        _activeCall.value = cur.copy(
+                            phase = TelegramCallPhase.ERROR,
+                            errorMessage = err.message ?: "Telegram call state error.",
+                            statusSubtitle = "Call error"
+                        )
+                    }
+                }
             }
         }
 
         jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
             driver.newCallSignalingDataUpdates.collect { update ->
                 if (driver !== activeDriver) return@collect
-                handleIncomingSignalingData(update.callId, update.data)
+                runCatching {
+                    handleIncomingSignalingData(update.callId, update.data)
+                }
             }
         }
 
@@ -4450,8 +4780,9 @@ class TelegramRepository private constructor(
             driver.storyUpdates.collect { update ->
                 if (driver !== activeDriver) return@collect
                 val s = update.story
+                unavailableStoryKeys.remove(s.posterChatId to s.id)
                 storiesByKey[s.posterChatId to s.id] = s
-                scheduleStoryMediaDownloads(driver, s)
+                scheduleStoryMediaDownloads(driver, s, priority = 16)
                 republishActiveStories()
             }
         }
@@ -4526,10 +4857,18 @@ class TelegramRepository private constructor(
                     }
 
                     is AuthorizationStateWaitPhoneNumber -> {
+                        clearInMemoryCaches()
+                        val acctId = currentSessionAccountId
+                        val saved = accountStore.accountsFlow.first()
+                        if (saved.any { it.accountId == acctId }) {
+                            accountStore.removeAccount(acctId)
+                            localCacheStore.clearAccountCache(acctId)
+                        }
                         _authState.value = TdLibAuthState.WaitPhoneNumber
                     }
 
                     is AuthorizationStateWaitCode -> {
+                        clearInMemoryCaches()
                         val masked = maskPhoneNumber(
                             state.codeInfo.phoneNumber.ifBlank { lastSubmittedPhone }
                         )
@@ -4542,6 +4881,7 @@ class TelegramRepository private constructor(
                     }
 
                     is AuthorizationStateWaitEmailAddress -> {
+                        clearInMemoryCaches()
                         _authState.value = TdLibAuthState.WaitEmailAddress(
                             allowAppleId = state.allowAppleId,
                             allowGoogleId = state.allowGoogleId
@@ -4549,6 +4889,7 @@ class TelegramRepository private constructor(
                     }
 
                     is AuthorizationStateWaitEmailCode -> {
+                        clearInMemoryCaches()
                         _authState.value = TdLibAuthState.WaitEmailCode(
                             emailPattern = state.codeInfo.emailAddressPattern,
                             length = state.codeInfo.length,
@@ -4558,12 +4899,14 @@ class TelegramRepository private constructor(
                     }
 
                     is AuthorizationStateWaitRegistration -> {
+                        clearInMemoryCaches()
                         _authState.value = TdLibAuthState.WaitRegistration(
                             termsOfServiceText = state.termsOfService.text.text
                         )
                     }
 
                     is AuthorizationStateWaitPassword -> {
+                        clearInMemoryCaches()
                         _authState.value = TdLibAuthState.WaitPassword(
                             hint = state.passwordHint.takeIf { it.isNotBlank() },
                             hasRecoveryEmailAddress = state.hasRecoveryEmailAddress,
@@ -4835,12 +5178,18 @@ class TelegramRepository private constructor(
         if (isCompleted) {
             transferSpeeds.remove(fileId)
             activeDownloadFileIds.remove(fileId)
+            storyDownloadPriorityByFileId.remove(fileId)
             if (isUpload) {
                 fileIdToMessageKey.remove(fileId)?.let { messageIdToTransferFileId.remove(it) }
                 stagedPathsByFileId.remove(fileId)?.let {
                     mediaStaging.cleanupStagedFile(it, environment.stagingDir)
                 }
             }
+        } else if (!isActive) {
+            // Allow stalled or cancelled downloads (including stories) to retry cleanly on next view.
+            activeDownloadFileIds.remove(fileId)
+            autoDownloadAttemptedIds.remove(fileId)
+            storyDownloadPriorityByFileId.remove(fileId)
         }
 
         val completedLocalPath = TdLibDtoMappers.completedFilePath(file)
@@ -5242,14 +5591,19 @@ class TelegramRepository private constructor(
         _savedAnimations.value = emptyList()
         chatActiveStoriesByChatId.clear()
         storiesByKey.clear()
+        unavailableStoryKeys.clear()
+        storyDownloadPriorityByFileId.clear()
         latestFilesById.clear()
         _activeStoryCircles.value = emptyList()
+        callDiagnosticsJob?.cancel()
+        callDiagnosticsJob = null
         callReconnectGraceJobs.values.forEach { it.cancel() }
         callReconnectGraceJobs.clear()
         _activeCall.value?.let { voipEngine.stopCall(it.callId.toLong()) }
         startedNativeCallIds.clear()
         pendingSignalingByCallId.clear()
         callWasVideoMap.clear()
+        voiceOnlyCallIds.clear()
         _activeCall.value = null
     }
 

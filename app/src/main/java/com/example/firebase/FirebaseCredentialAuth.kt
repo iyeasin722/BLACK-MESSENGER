@@ -9,6 +9,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
@@ -70,6 +71,11 @@ object FirebaseCredentialAuth {
             }
         } catch (_: GetCredentialCancellationException) {
             GoogleAuthAttemptResult.Cancelled
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google credential available on device", e)
+            GoogleAuthAttemptResult.Failure(
+                "No Google account is signed in on this device. Add a Google account in device settings and try again."
+            )
         } catch (e: GetCredentialException) {
             Log.e(TAG, "Credential Manager sign-in failed", e)
             GoogleAuthAttemptResult.Failure(

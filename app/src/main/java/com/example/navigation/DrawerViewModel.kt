@@ -34,10 +34,11 @@ import javax.inject.Inject
 
 data class DrawerUiState(
     val displayName: String = "BLACK MESSENGER",
-    val secondaryLine: String = "Tap to sign in to Telegram",
+    val secondaryLine: String = "Sign in to Telegram",
     val telegramStatus: String = "Connecting",
     val profilePhotoPath: String? = null,
     val isTelegramReady: Boolean = false,
+    val authState: TdLibAuthState = TdLibAuthState.Uninitialized,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val activeUploads: Int = 0,
     val totalUnreadCount: Int = 0,
@@ -89,7 +90,7 @@ class DrawerViewModel @Inject constructor(
             ready?.phoneMasked?.isNotBlank() == true && ready.username != null -> "${ready.phoneMasked} · @${ready.username}"
             ready?.phoneMasked?.isNotBlank() == true -> ready.phoneMasked
             ready?.username != null -> "@${ready.username}"
-            else -> "Tap to sign in to Telegram"
+            else -> "Sign in to Telegram"
         }
         val status = if (ready != null) conn.label else "Sign in required"
         val unreadCount = chats.filter { !it.isArchived }.sumOf { it.unreadCount }
@@ -100,6 +101,7 @@ class DrawerViewModel @Inject constructor(
             telegramStatus = status,
             profilePhotoPath = ready?.profilePhotoPath,
             isTelegramReady = ready != null,
+            authState = tdAuth,
             themePreference = theme,
             activeUploads = uploads.count {
                 it.state == UploadState.UPLOADING || it.state == UploadState.QUEUED

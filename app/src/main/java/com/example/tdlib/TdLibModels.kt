@@ -282,7 +282,8 @@ data class ActiveCallUi(
     val discardNeedRating: Boolean = false,
     val isVoiceOnlyFallback: Boolean = false,
     val nativeTransportInfo: String = "NTgCalls 3.0.5 C++ WebRTC + Oboe",
-    val isReconnecting: Boolean = false
+    val isReconnecting: Boolean = false,
+    val audioRoute: com.example.voip.CallAudioOutputRoute = com.example.voip.CallAudioOutputRoute.EARPIECE
 )
 
 enum class TdLibTransferDirection {
@@ -550,7 +551,8 @@ data class TdLibContact(
 
 enum class ProfileStoryMediaKind {
     PHOTO,
-    VIDEO
+    VIDEO,
+    UNSUPPORTED
 }
 
 data class TdLibProfileStoryUi(
@@ -567,7 +569,9 @@ data class TdLibProfileStoryUi(
     val caption: String = "",
     val dateSec: Int = 0,
     val isPostedToProfile: Boolean = true,
-    val canTogglePosted: Boolean = true
+    val canTogglePosted: Boolean = true,
+    val isUnsupported: Boolean = false,
+    val isLive: Boolean = false
 )
 
 data class TdLibChatStoryCircleUi(

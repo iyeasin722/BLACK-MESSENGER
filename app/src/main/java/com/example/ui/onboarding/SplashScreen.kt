@@ -49,6 +49,7 @@ import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -56,10 +57,37 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+private val SplashVoidBackground = Color(0xFF050505)
+private val SplashSecondarySurface = Color(0xFF121212)
+private val SplashCyanAccent = Color(0xFF06B6D4)
+
 sealed interface SplashDestination {
     data object Pending : SplashDestination
     data object Onboarding : SplashDestination
+    data object Login : SplashDestination
     data object Home : SplashDestination
+}
+
+fun resolveSplashDestination(
+    onboardingCompleted: Boolean,
+    authState: TdLibAuthState,
+    timedOutWaitingTdLib: Boolean = false
+): SplashDestination {
+    if (authState is TdLibAuthState.Ready) {
+        return SplashDestination.Home
+    }
+    val authInProgress = authState is TdLibAuthState.Uninitialized ||
+        authState is TdLibAuthState.WaitTdlibParameters ||
+        authState is TdLibAuthState.LoggingOut ||
+        authState is TdLibAuthState.Closing
+    if (authInProgress && !timedOutWaitingTdLib) {
+        return SplashDestination.Pending
+    }
+    return if (onboardingCompleted) {
+        SplashDestination.Login
+    } else {
+        SplashDestination.Onboarding
+    }
 }
 
 @HiltViewModel
@@ -68,20 +96,28 @@ class SplashViewModel @Inject constructor(
     telegramRepository: TelegramRepository
 ) : ViewModel() {
 
+    private val timedOutWaitingTdLib = MutableStateFlow(false)
+
     init {
         viewModelScope.launch {
             telegramRepository.initializeClient()
+        }
+        viewModelScope.launch {
+            delay(5_000L)
+            timedOutWaitingTdLib.value = true
         }
     }
 
     val destination: StateFlow<SplashDestination> = combine(
         tokenStore.onboardingCompletedFlow,
-        telegramRepository.authState
-    ) { completed, authState ->
-        when {
-            completed || authState is TdLibAuthState.Ready -> SplashDestination.Home
-            else -> SplashDestination.Onboarding
-        }
+        telegramRepository.authState,
+        timedOutWaitingTdLib
+    ) { completed, authState, timedOut ->
+        resolveSplashDestination(
+            onboardingCompleted = completed,
+            authState = authState,
+            timedOutWaitingTdLib = timedOut
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -92,23 +128,25 @@ class SplashViewModel @Inject constructor(
 @Composable
 fun SplashScreen(
     onNavigateToOnboarding: () -> Unit,
+    onNavigateToLogin: () -> Unit = {},
     onNavigateToHome: () -> Unit,
     viewModel: SplashViewModel = hiltViewModel()
 ) {
     val dest by viewModel.destination.collectAsStateWithLifecycle()
-    var targetProgress by remember { mutableStateOf(0.22f) }
+    var targetProgress by remember { mutableStateOf(0.28f) }
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
         label = "splash_progress"
     )
 
     LaunchedEffect(dest) {
         if (dest == SplashDestination.Pending) return@LaunchedEffect
         targetProgress = 1f
-        delay(650L)
+        delay(350L)
         when (dest) {
             SplashDestination.Home -> onNavigateToHome()
+            SplashDestination.Login -> onNavigateToLogin()
             SplashDestination.Onboarding -> onNavigateToOnboarding()
             SplashDestination.Pending -> Unit
         }
@@ -118,13 +156,16 @@ fun SplashScreen(
 }
 
 @Composable
-fun SplashContent(progress: Float) {
+fun SplashContent(
+    progress: Float,
+    statusLabel: String = "Verifying Telegram authorization..."
+) {
     val ext = LocalBlackExtendedColors.current
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ext.voidBackground)
+            .background(SplashVoidBackground)
             .padding(24.dp)
             .testTag("splash_screen"),
         contentAlignment = Alignment.Center
@@ -136,7 +177,7 @@ fun SplashContent(progress: Float) {
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            ext.cyanAccent.copy(alpha = 0.16f),
+                            SplashCyanAccent.copy(alpha = 0.16f),
                             Color.Transparent
                         )
                     )
@@ -147,7 +188,7 @@ fun SplashContent(progress: Float) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            BlackMonolithMark(size = 88.dp, accent = ext.cyanAccent)
+            BlackMonolithMark(size = 88.dp, accent = SplashCyanAccent)
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -156,14 +197,14 @@ fun SplashContent(progress: Float) {
                 Text(
                     text = stringResource(R.string.app_name).uppercase(),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 2.4.sp
                 )
                 Text(
                     text = stringResource(R.string.brand_tagline),
                     style = MaterialTheme.typography.labelMedium,
-                    color = ext.cyanAccent,
+                    color = SplashCyanAccent,
                     letterSpacing = 0.8.sp
                 )
             }
@@ -177,8 +218,15 @@ fun SplashContent(progress: Float) {
                     .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .testTag("splash_loading_indicator"),
-                color = ext.cyanAccent,
-                trackColor = ext.cardBorder
+                color = SplashCyanAccent,
+                trackColor = SplashSecondarySurface
+            )
+
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.subtleText,
+                modifier = Modifier.testTag("splash_status_text")
             )
         }
     }

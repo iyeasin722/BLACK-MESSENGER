@@ -1022,7 +1022,7 @@ internal fun TelegramWebAppDialog(
             }
             "web_app_trigger_haptic_feedback" -> {
                 val kind = obj.optString("type", "impact")
-                if (kind == "notification") {
+                if (kind == "notification" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 } else {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

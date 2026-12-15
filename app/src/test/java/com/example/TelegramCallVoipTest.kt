@@ -1,11 +1,16 @@
 package com.example
 
+import com.example.tdlib.TdLibSessionDriver
 import com.example.tdlib.TelegramCallPhase
 import com.example.tdlib.TelegramRepository
+import com.example.voip.CallAudioOutputRoute
 import com.example.voip.TelegramVoipEngine
 import com.example.voip.VoipConnectionState
 import com.example.voip.VoipProtocolConfig
 import com.example.voip.VoipRtcServer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.Call
 import dev.g000sha256.tdl.dto.CallDiscardReasonHungUp
@@ -36,6 +41,9 @@ import org.webrtc.VideoSink
 private class FakeTelegramVoipEngine : TelegramVoipEngine {
     override val isEngineAvailable: Boolean = true
     override val engineSummary: String = "Fake NTgCalls Test Engine"
+    private val _currentAudioRoute = MutableStateFlow(CallAudioOutputRoute.EARPIECE)
+    override val currentAudioRoute: StateFlow<CallAudioOutputRoute> = _currentAudioRoute.asStateFlow()
+    var transportSummaryOverride: String? = "NTgCalls 3.0.5 · RTC"
 
     private var onSignaling: ((Long, ByteArray) -> Unit)? = null
     private var onConn: ((Long, VoipConnectionState) -> Unit)? = null
@@ -120,6 +128,12 @@ private class FakeTelegramVoipEngine : TelegramVoipEngine {
 
     override fun stopCall(callId: Long) {
         stoppedCallIds += callId
+    }
+
+    override fun queryCallTransportSummary(callId: Long): String? = transportSummaryOverride
+
+    fun emitAudioRoute(route: CallAudioOutputRoute) {
+        _currentAudioRoute.value = route
     }
 
     fun emitSignaling(callId: Long, data: ByteArray) {
@@ -405,6 +419,118 @@ class TelegramCallVoipTest {
         assertTrue(voip.stoppedCallIds.contains(779L))
         assertEquals(1, driver.discardedCalls.size)
         assertEquals(TelegramCallPhase.ERROR, repo.activeCall.value?.phase)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `atomic VoIP state transitions preserve mute and reflect native audio route changes`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val voip = FakeTelegramVoipEngine()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = readyRepo(driver, voip, scope)
+
+        driver.emitCall(
+            Call(
+                id = 780,
+                uniqueId = 9780L,
+                userId = 404L,
+                isOutgoing = true,
+                isVideo = false,
+                state = CallStateReady(
+                    protocol = CallProtocol(true, true, 65, 92, arrayOf("4.1.2")),
+                    servers = emptyArray(),
+                    config = "{}",
+                    encryptionKey = ByteArray(256) { 0x33 },
+                    emojis = arrayOf("🔥", "🚀", "🎧", "🛡"),
+                    allowP2p = true,
+                    isGroupCallSupported = false,
+                    customParameters = "{}"
+                )
+            )
+        )
+
+        repo.toggleCallMute()
+        voip.emitAudioRoute(CallAudioOutputRoute.BLUETOOTH)
+        voip.emitConnectionState(780L, VoipConnectionState.CONNECTED)
+
+        val active = repo.activeCall.value
+        assertNotNull(active)
+        assertEquals(TelegramCallPhase.ACTIVE, active?.phase)
+        assertTrue(active?.isMicMuted == true)
+        assertEquals(CallAudioOutputRoute.BLUETOOTH, active?.audioRoute)
+        assertEquals("NTgCalls 3.0.5 · RTC", active?.nativeTransportInfo)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `acceptIncomingCall failure resets error state cleanly instead of hanging in EXCHANGING_KEYS`() = runTest {
+        val driver = FakeTdLibSessionDriver().apply {
+            acceptCallResult = tdlFailure(400, "CALL_ALREADY_ACCEPTED")
+        }
+        val voip = FakeTelegramVoipEngine()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = readyRepo(driver, voip, scope)
+
+        driver.emitCall(
+            Call(
+                id = 781,
+                uniqueId = 9781L,
+                userId = 404L,
+                isOutgoing = false,
+                isVideo = false,
+                state = CallStatePending(isCreated = true, isReceived = true)
+            )
+        )
+
+        val res = repo.acceptIncomingCall(781)
+        assertTrue(res.isFailure)
+        assertEquals(TelegramCallPhase.ERROR, repo.activeCall.value?.phase)
+        assertTrue(repo.activeCall.value?.errorMessage?.contains("CALL_ALREADY_ACCEPTED") == true)
+
+        scope.cancel()
+    }
+
+    @Test
+    fun `acceptIncomingCall catches unexpected driver exceptions without crashing caller`() = runTest {
+        val baseDriver = FakeTdLibSessionDriver()
+        val throwingDriver = object : TdLibSessionDriver by baseDriver {
+            override suspend fun acceptCall(callId: Int, protocol: CallProtocol) =
+                throw IllegalStateException("TDLib JNI accept exception")
+        }
+        val peer = TdLibTestFactories.makeUser(id = 404L, firstName = "Amina", lastName = "Rahman", phone = "8801711223344")
+        baseDriver.usersById[peer.id] = peer
+
+        val voip = FakeTelegramVoipEngine()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = FakeTdLibEnvironmentProvider(),
+            driverFactory = FakeTdLibSessionDriverFactory { throwingDriver },
+            encryptionKeyProvider = FakeTdLibEncryptionKeyProvider(),
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope,
+            voipEngine = voip
+        )
+        repo.initializeClient()
+        baseDriver.emitAuthState(AuthorizationStateReady())
+        baseDriver.emitConnectionState(ConnectionStateReady())
+
+        baseDriver.emitCall(
+            Call(
+                id = 782,
+                uniqueId = 9782L,
+                userId = 404L,
+                isOutgoing = false,
+                isVideo = true,
+                state = CallStatePending(isCreated = true, isReceived = true)
+            )
+        )
+
+        val res = repo.acceptIncomingCall(782)
+        assertTrue(res.isFailure)
+        assertEquals(TelegramCallPhase.ERROR, repo.activeCall.value?.phase)
+        assertEquals("TDLib JNI accept exception", repo.activeCall.value?.errorMessage)
 
         scope.cancel()
     }

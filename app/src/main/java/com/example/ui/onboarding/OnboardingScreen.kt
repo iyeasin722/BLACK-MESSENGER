@@ -138,9 +138,12 @@ fun OnboardingScreen(
     var showLegalDialogTitle by remember { mutableStateOf<String?>(null) }
     var showCountryPicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(authUiState.authState) {
-        if (authUiState.authState is TdLibAuthState.Ready && currentStep == OnboardingStep.TELEGRAM_AUTH) {
+    LaunchedEffect(authUiState.authState, currentStep) {
+        val isReady = authUiState.authState is TdLibAuthState.Ready
+        if (isReady && currentStep == OnboardingStep.TELEGRAM_AUTH) {
             currentStep = OnboardingStep.PERMISSIONS
+        } else if (!isReady && currentStep == OnboardingStep.PERMISSIONS) {
+            currentStep = OnboardingStep.TELEGRAM_AUTH
         }
     }
 
@@ -148,14 +151,23 @@ fun OnboardingScreen(
         currentStep = when (currentStep) {
             OnboardingStep.WELCOME -> OnboardingStep.WELCOME
             OnboardingStep.TELEGRAM_AUTH -> OnboardingStep.WELCOME
-            OnboardingStep.PERMISSIONS -> OnboardingStep.WELCOME
+            OnboardingStep.PERMISSIONS -> if (authUiState.authState is TdLibAuthState.Ready) {
+                OnboardingStep.WELCOME
+            } else {
+                OnboardingStep.TELEGRAM_AUTH
+            }
         }
     }
 
+    val onboardingBg = if (ext.isDark) Color(0xFF050505) else ext.voidBackground
+    val onboardingSurface = if (ext.isDark) Color(0xFF121212) else ext.cardSurface
+    val onboardingAccent = if (ext.isDark) Color(0xFF06B6D4) else ext.cyanAccent
+    val onboardingText = if (ext.isDark) Color.White else MaterialTheme.colorScheme.onBackground
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = ext.voidBackground,
-        contentColor = MaterialTheme.colorScheme.onBackground
+        color = onboardingBg,
+        contentColor = onboardingText
     ) {
         Box(
             modifier = Modifier
@@ -173,6 +185,8 @@ fun OnboardingScreen(
                 when (currentStep) {
                     OnboardingStep.WELCOME -> {
                         WelcomeStepContent(
+                            cardColor = onboardingSurface,
+                            accentColor = onboardingAccent,
                             onStartMessaging = {
                                 if (onStartMessaging != null) {
                                     onStartMessaging()
@@ -181,30 +195,35 @@ fun OnboardingScreen(
                                 }
                             },
                             onOpenTos = { showLegalDialogTitle = "Terms of Service" },
-                            onOpenPrivacy = { showLegalDialogTitle = "Privacy Policy" },
-                            onExploreWorkspace = {
-                                viewModel.completeOnboarding(permissionsGrantedStep = false, onFinished = onFinished)
-                            }
+                            onOpenPrivacy = { showLegalDialogTitle = "Privacy Policy" }
                         )
                     }
 
-                OnboardingStep.TELEGRAM_AUTH -> {
-                    TelegramOnboardingAuthStep(
-                        authUiState = authUiState,
-                        authViewModel = authViewModel,
-                        onBack = { currentStep = OnboardingStep.WELCOME },
-                        onOpenCountryPicker = { showCountryPicker = true },
-                        onContinuePermissionsLater = {
-                            currentStep = OnboardingStep.PERMISSIONS
-                        }
-                    )
-                }
+                    OnboardingStep.TELEGRAM_AUTH -> {
+                        TelegramOnboardingAuthStep(
+                            authUiState = authUiState,
+                            authViewModel = authViewModel,
+                            onBack = { currentStep = OnboardingStep.WELCOME },
+                            onOpenCountryPicker = { showCountryPicker = true },
+                            onAuthenticatedContinue = {
+                                if (authUiState.authState is TdLibAuthState.Ready) {
+                                    currentStep = OnboardingStep.PERMISSIONS
+                                }
+                            }
+                        )
+                    }
 
                     OnboardingStep.PERMISSIONS -> {
                         PermissionsStepContent(
                             onBack = { currentStep = OnboardingStep.WELCOME },
                             onFinish = {
-                                viewModel.completeOnboarding(permissionsGrantedStep = true, onFinished = onFinished)
+                                if (authUiState.authState is TdLibAuthState.Ready) {
+                                    viewModel.completeOnboarding(permissionsGrantedStep = true, onFinished = onFinished)
+                                } else if (onStartMessaging != null) {
+                                    onStartMessaging()
+                                } else {
+                                    currentStep = OnboardingStep.TELEGRAM_AUTH
+                                }
                             }
                         )
                     }
@@ -250,13 +269,14 @@ fun OnboardingScreen(
 
 @Composable
 private fun WelcomeStepContent(
+    cardColor: Color,
+    accentColor: Color,
     onStartMessaging: () -> Unit,
     onOpenTos: () -> Unit,
-    onOpenPrivacy: () -> Unit,
-    onExploreWorkspace: () -> Unit
+    onOpenPrivacy: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
-    val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
+    val onAccent = if (ext.isDark) Color(0xFF050505) else Color.White
 
     Column(
         modifier = Modifier
@@ -267,18 +287,10 @@ private fun WelcomeStepContent(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            HonestStatusChip(label = "TDLIB MTPROTO 1.8.70", accentColor = ext.cyanAccent)
-            TextButton(
-                onClick = onExploreWorkspace,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("onboarding_skip_btn")
-            ) {
-                Text("Explore Later", color = ext.subtleText)
-            }
+            HonestStatusChip(label = "TDLIB MTPROTO 1.8.70", accentColor = accentColor)
         }
 
         Column(
@@ -294,7 +306,7 @@ private fun WelcomeStepContent(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                ext.cyanAccent.copy(alpha = 0.22f),
+                                accentColor.copy(alpha = 0.22f),
                                 ext.telegramAccent.copy(alpha = 0.12f)
                             )
                         )
@@ -304,11 +316,11 @@ private fun WelcomeStepContent(
                 Surface(
                     modifier = Modifier.size(96.dp),
                     shape = CircleShape,
-                    color = ext.cardSurface,
-                    border = BorderStroke(1.5.dp, ext.cyanAccent.copy(alpha = 0.65f))
+                    color = cardColor,
+                    border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f))
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        BlackMonolithMark(size = 58.dp, accent = ext.cyanAccent)
+                        BlackMonolithMark(size = 58.dp, accent = accentColor)
                     }
                 }
             }
@@ -323,12 +335,12 @@ private fun WelcomeStepContent(
             Text(
                 text = stringResource(R.string.brand_tagline),
                 style = MaterialTheme.typography.labelLarge,
-                color = ext.cyanAccent,
+                color = accentColor,
                 textAlign = TextAlign.Center
             )
 
             Text(
-                text = "Fast, encrypted messaging powered by Telegram's official MTProto infrastructure with a clean black & cyan Telegram interface.",
+                text = "Fast, encrypted messaging powered by Telegram's official MTProto infrastructure. Sign in with your Telegram phone number to continue.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ext.subtleText,
                 textAlign = TextAlign.Center
@@ -347,10 +359,10 @@ private fun WelcomeStepContent(
                     .fillMaxWidth()
                     .height(52.dp)
                     .testTag("onboarding_start_messaging_btn"),
-                colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccent)
             ) {
                 Text(
-                    text = "Start Messaging",
+                    text = "Sign In with Telegram",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -361,11 +373,11 @@ private fun WelcomeStepContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onOpenTos) {
-                    Text("Terms of Service", style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
+                    Text("Terms of Service", style = MaterialTheme.typography.labelMedium, color = accentColor)
                 }
                 Text("·", color = ext.subtleText)
                 TextButton(onClick = onOpenPrivacy) {
-                    Text("Privacy Policy", style = MaterialTheme.typography.labelMedium, color = ext.cyanAccent)
+                    Text("Privacy Policy", style = MaterialTheme.typography.labelMedium, color = accentColor)
                 }
             }
 
@@ -384,7 +396,7 @@ private fun TelegramOnboardingAuthStep(
     authViewModel: TelegramAuthViewModel,
     onBack: () -> Unit,
     onOpenCountryPicker: () -> Unit,
-    onContinuePermissionsLater: () -> Unit
+    onAuthenticatedContinue: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
     val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
@@ -417,9 +429,7 @@ private fun TelegramOnboardingAuthStep(
                 style = MaterialTheme.typography.labelMedium,
                 color = ext.cyanAccent
             )
-            TextButton(onClick = onContinuePermissionsLater) {
-                Text("Permissions →", color = ext.subtleText)
-            }
+            Spacer(modifier = Modifier.width(48.dp))
         }
 
         if (authUiState.feedbackMessage != null) {
@@ -888,7 +898,7 @@ private fun TelegramOnboardingAuthStep(
                     tone = BannerTone.SECURITY
                 )
                 Button(
-                    onClick = onContinuePermissionsLater,
+                    onClick = onAuthenticatedContinue,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ext.cyanAccent, contentColor = onAccent)

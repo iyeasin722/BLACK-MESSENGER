@@ -16,12 +16,16 @@ import io.github.pytgcalls.media.StreamMode
 import io.github.pytgcalls.media.VideoDescription
 import io.github.pytgcalls.models.Frame
 import io.github.pytgcalls.p2p.RTCServer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import org.webrtc.ContextUtils
 import org.webrtc.JavaI420Buffer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import java.nio.ByteBuffer
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -57,6 +61,7 @@ enum class VoipConnectionState {
 interface TelegramVoipEngine {
     val isEngineAvailable: Boolean
     val engineSummary: String
+    val currentAudioRoute: StateFlow<CallAudioOutputRoute>
 
     fun getProtocol(): VoipProtocolConfig
 
@@ -91,8 +96,11 @@ interface TelegramVoipEngine {
 }
 
 object NoOpTelegramVoipEngine : TelegramVoipEngine {
+    private val defaultAudioRoute = MutableStateFlow(CallAudioOutputRoute.EARPIECE)
+
     override val isEngineAvailable: Boolean = false
     override val engineSummary: String = "No-op VoIP engine (test / host)"
+    override val currentAudioRoute: StateFlow<CallAudioOutputRoute> = defaultAudioRoute.asStateFlow()
 
     override fun getProtocol(): VoipProtocolConfig = VoipProtocolConfig()
     override fun setListeners(
@@ -132,6 +140,9 @@ class NtgCallsVoipEngine @Inject constructor(
     private var cachedDevices: MediaDevices? = null
 
     @Volatile
+    private var lastEngineLoadError: String? = null
+
+    @Volatile
     private var signalingCallback: ((Long, ByteArray) -> Unit)? = null
 
     @Volatile
@@ -150,26 +161,31 @@ class NtgCallsVoipEngine @Inject constructor(
     @Volatile
     private var focusMutedTemporarily: Boolean = false
 
+    override val currentAudioRoute: StateFlow<CallAudioOutputRoute>
+        get() = callAudioRouter.currentRoute
+
     init {
         callAudioRouter.setAudioFocusObserver { focusChange ->
-            val callId = activeVoipCallId ?: return@setAudioFocusObserver
-            val engine = nativeEngine ?: return@setAudioFocusObserver
-            when (focusChange) {
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    if (!userRequestedMute && !focusMutedTemporarily) {
+            synchronized(lock) {
+                val callId = activeVoipCallId ?: return@synchronized
+                val engine = nativeEngine ?: return@synchronized
+                when (focusChange) {
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        if (!userRequestedMute && !focusMutedTemporarily) {
+                            focusMutedTemporarily = true
+                            runCatching { engine.mute(callId) }
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS -> {
                         focusMutedTemporarily = true
                         runCatching { engine.mute(callId) }
                     }
-                }
-                AudioManager.AUDIOFOCUS_LOSS -> {
-                    focusMutedTemporarily = true
-                    runCatching { engine.mute(callId) }
-                }
-                AudioManager.AUDIOFOCUS_GAIN -> {
-                    if (focusMutedTemporarily && !userRequestedMute) {
-                        focusMutedTemporarily = false
-                        runCatching { engine.unmute(callId) }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        if (focusMutedTemporarily && !userRequestedMute) {
+                            focusMutedTemporarily = false
+                            runCatching { engine.unmute(callId) }
+                        }
                     }
                 }
             }
@@ -180,30 +196,41 @@ class NtgCallsVoipEngine @Inject constructor(
         get() = ensureEngine() != null
 
     override val engineSummary: String
-        get() = runCatching {
-            val pong = NTgCalls.ping()
-            "NTgCalls 3.0.5 C++ WebRTC + Oboe ($pong)"
-        }.getOrElse {
-            "NTgCalls 3.0.5 C++ WebRTC + Oboe"
+        get() {
+            val loaded = ensureEngine() != null
+            if (!loaded) {
+                val detail = lastEngineLoadError?.let { " ($it)" }.orEmpty()
+                return "NTgCalls 3.0.5 unavailable$detail"
+            }
+            return runCatching {
+                val pong = NTgCalls.ping()
+                "NTgCalls 3.0.5 C++ WebRTC + Oboe ($pong)"
+            }.getOrElse {
+                "NTgCalls 3.0.5 C++ WebRTC + Oboe"
+            }
         }
 
     private fun ensureEngine(): NTgCalls? = synchronized(lock) {
         nativeEngine?.let { return@synchronized it }
-        runCatching {
+        try {
             ContextUtils.initialize(context.applicationContext)
-            NTgCalls().apply {
+            val created = NTgCalls().apply {
                 onSignalingData { chatId, data ->
-                    signalingCallback?.invoke(chatId, data)
+                    if (activeVoipCallId == chatId) {
+                        runCatching { signalingCallback?.invoke(chatId, data) }
+                    }
                 }
                 onConnectionChange { chatId, info ->
-                    val mapped = when (info.state) {
-                        ConnectionState.CONNECTING -> VoipConnectionState.CONNECTING
-                        ConnectionState.CONNECTED -> VoipConnectionState.CONNECTED
-                        ConnectionState.FAILED -> VoipConnectionState.FAILED
-                        ConnectionState.TIMEOUT -> VoipConnectionState.TIMEOUT
-                        ConnectionState.CLOSED -> VoipConnectionState.CLOSED
+                    if (activeVoipCallId == chatId || info.state == ConnectionState.CLOSED) {
+                        val mapped = when (info.state) {
+                            ConnectionState.CONNECTING -> VoipConnectionState.CONNECTING
+                            ConnectionState.CONNECTED -> VoipConnectionState.CONNECTED
+                            ConnectionState.FAILED -> VoipConnectionState.FAILED
+                            ConnectionState.TIMEOUT -> VoipConnectionState.TIMEOUT
+                            ConnectionState.CLOSED -> VoipConnectionState.CLOSED
+                        }
+                        runCatching { connectionCallback?.invoke(chatId, mapped) }
                     }
-                    connectionCallback?.invoke(chatId, mapped)
                 }
                 onFrames { _, mode, device, frames ->
                     if (device != StreamDevice.CAMERA && device != StreamDevice.SCREEN) return@onFrames
@@ -212,13 +239,17 @@ class NtgCallsVoipEngine @Inject constructor(
                         StreamMode.PLAYBACK -> remoteVideoSink
                     } ?: return@onFrames
                     for (frame in frames) {
-                        dispatchI420Frame(sink, frame)
+                        runCatching { dispatchI420Frame(sink, frame) }
                     }
                 }
             }
-        }.onSuccess {
-            nativeEngine = it
-        }.getOrNull()
+            lastEngineLoadError = null
+            nativeEngine = created
+            created
+        } catch (t: Throwable) {
+            lastEngineLoadError = "${t::class.java.simpleName}: ${t.message ?: "failed to load libntgcalls.so"}"
+            null
+        }
     }
 
     override fun getProtocol(): VoipProtocolConfig {
@@ -260,69 +291,85 @@ class NtgCallsVoipEngine @Inject constructor(
         useFrontCamera: Boolean
     ): Result<Unit> {
         val engine = ensureEngine()
-            ?: return Result.failure(IllegalStateException("Native C++ NTgCalls engine failed to load."))
-        return runCatching {
-            activeVoipCallId = callId
-            userRequestedMute = false
-            focusMutedTemporarily = false
-            callAudioRouter.acquireCallAudioSession(speakerOn = isVideo)
-            engine.createP2pCall(callId)
-            engine.skipExchange(callId, encryptionKey, isOutgoing)
-
-            val rtcServers = servers.map { s ->
-                RTCServer(
-                    s.id,
-                    s.ipv4,
-                    s.ipv6,
-                    s.port,
-                    s.username,
-                    s.password,
-                    s.turn,
-                    s.stun,
-                    s.tcp,
-                    s.peerTag
+            ?: return Result.failure(
+                IllegalStateException(
+                    lastEngineLoadError?.let { "Native C++ NTgCalls engine failed to load ($it)." }
+                        ?: "Native C++ NTgCalls engine failed to load."
                 )
-            }
-            val versions = libraryVersions.ifEmpty { getProtocol().libraryVersions }
-            engine.connectP2p(callId, rtcServers, versions, allowP2p, customParameters)
-
-            applyStreamSources(
-                engine = engine,
-                callId = callId,
-                videoEnabled = isVideo,
-                useFrontCamera = useFrontCamera
             )
-        }.onFailure {
-            runCatching { engine.stop(callId) }
-            releaseAudioRoute()
+        return synchronized(lock) {
+            runCatching {
+                activeVoipCallId = callId
+                userRequestedMute = false
+                focusMutedTemporarily = false
+                callAudioRouter.acquireCallAudioSession(speakerOn = isVideo)
+                engine.createP2pCall(callId)
+                engine.skipExchange(callId, encryptionKey, isOutgoing)
+
+                val rtcServers = servers.map { s ->
+                    RTCServer(
+                        s.id,
+                        s.ipv4,
+                        s.ipv6,
+                        s.port,
+                        s.username,
+                        s.password,
+                        s.turn,
+                        s.stun,
+                        s.tcp,
+                        s.peerTag
+                    )
+                }
+                val versions = libraryVersions.ifEmpty { getProtocol().libraryVersions }
+                engine.connectP2p(callId, rtcServers, versions, allowP2p, customParameters)
+
+                applyStreamSources(
+                    engine = engine,
+                    callId = callId,
+                    videoEnabled = isVideo,
+                    useFrontCamera = useFrontCamera
+                )
+            }.onFailure {
+                runCatching { engine.stop(callId) }
+                releaseAudioRouteLocked()
+            }
         }
     }
 
     override fun sendSignalingData(callId: Long, data: ByteArray) {
-        val engine = nativeEngine ?: return
-        runCatching {
-            engine.sendSignalingData(callId, data)
+        synchronized(lock) {
+            if (activeVoipCallId != callId) return
+            val engine = nativeEngine ?: return
+            runCatching {
+                engine.sendSignalingData(callId, data)
+            }
         }
     }
 
     override fun setMicMuted(callId: Long, muted: Boolean) {
-        userRequestedMute = muted
-        if (!muted) focusMutedTemporarily = false
-        val engine = nativeEngine ?: return
-        runCatching {
-            if (muted) engine.mute(callId) else engine.unmute(callId)
+        synchronized(lock) {
+            userRequestedMute = muted
+            if (!muted) focusMutedTemporarily = false
+            if (activeVoipCallId != callId) return
+            val engine = nativeEngine ?: return
+            runCatching {
+                if (muted) engine.mute(callId) else engine.unmute(callId)
+            }
         }
     }
 
     override fun setVideoEnabled(callId: Long, enabled: Boolean, useFrontCamera: Boolean) {
-        val engine = nativeEngine ?: return
-        runCatching {
-            applyStreamSources(
-                engine = engine,
-                callId = callId,
-                videoEnabled = enabled,
-                useFrontCamera = useFrontCamera
-            )
+        synchronized(lock) {
+            if (activeVoipCallId != callId) return
+            val engine = nativeEngine ?: return
+            runCatching {
+                applyStreamSources(
+                    engine = engine,
+                    callId = callId,
+                    videoEnabled = enabled,
+                    useFrontCamera = useFrontCamera
+                )
+            }
         }
     }
 
@@ -331,24 +378,42 @@ class NtgCallsVoipEngine @Inject constructor(
     }
 
     override fun stopCall(callId: Long) {
-        activeVoipCallId = null
-        userRequestedMute = false
-        focusMutedTemporarily = false
-        val engine = nativeEngine
-        if (engine != null) {
-            runCatching { engine.stop(callId) }
+        synchronized(lock) {
+            val engine = nativeEngine
+            if (engine != null) {
+                runCatching { engine.stop(callId) }
+            }
+            if (activeVoipCallId == callId || activeVoipCallId == null) {
+                releaseAudioRouteLocked()
+            }
         }
-        callAudioRouter.releaseCallAudioSession()
     }
 
-    override fun queryCallTransportSummary(callId: Long): String? {
-        val engine = nativeEngine ?: return null
+    override fun queryCallTransportSummary(callId: Long): String? = synchronized(lock) {
+        val engine = nativeEngine ?: return@synchronized null
+        if (activeVoipCallId != callId) return@synchronized null
         val mode = runCatching { engine.getConnectionMode(callId).name }.getOrNull()
+        val callInfo = runCatching { engine.calls()[callId] }.getOrNull()
+        val mediaState = runCatching { engine.getState(callId) }.getOrNull()
         val cpu = runCatching { engine.cpuUsage() }.getOrNull()
-        return buildString {
+        val route = callAudioRouter.currentRoute.value
+        val hasFocus = callAudioRouter.hasAudioFocus.value
+
+        buildString {
             append("NTgCalls C++")
             if (!mode.isNullOrBlank()) append(" · ").append(mode)
-            if (cpu != null && cpu > 0.0) append(String.format(" · %.0f%% CPU", cpu))
+            if (callInfo != null) {
+                append(" · TX:${callInfo.capture.name}/RX:${callInfo.playback.name}")
+            }
+            append(" · ").append(route.name.replace('_', ' '))
+            if (!hasFocus) {
+                append(" · Focus Paused")
+            } else if (mediaState?.muted == true) {
+                append(" · Muted")
+            }
+            if (cpu != null && cpu > 0.0) {
+                append(String.format(Locale.US, " · %.0f%% CPU", cpu))
+            }
         }
     }
 
@@ -361,21 +426,25 @@ class NtgCallsVoipEngine @Inject constructor(
         val devices = runCatching { NTgCalls.getMediaDevices() }.getOrNull()?.also {
             cachedDevices = it
         } ?: cachedDevices
-        val micName = devices?.microphone?.firstOrNull()?.name ?: ""
-        val speakerName = devices?.speaker?.firstOrNull()?.name ?: ""
-        val cameraName = if (videoEnabled) selectCameraName(devices?.camera.orEmpty(), useFrontCamera) else null
+        val micInput = resolveAudioDeviceInput(devices?.microphone?.firstOrNull(), isMicrophone = true)
+        val speakerInput = resolveAudioDeviceInput(devices?.speaker?.firstOrNull(), isMicrophone = false)
+        val cameraInput = if (videoEnabled) {
+            selectCameraMetadata(devices?.camera.orEmpty(), useFrontCamera)
+        } else {
+            null
+        }
 
         val captureDesc = MediaDescription(
-            AudioDescription(MediaSource.DEVICE, 48_000, 1, micName, true),
+            AudioDescription(MediaSource.DEVICE, 48_000, 1, micInput, true),
             null,
-            cameraName?.let { cam ->
+            cameraInput?.let { cam ->
                 VideoDescription(MediaSource.DEVICE, 1280, 720, 30, cam, true)
             },
             null
         )
         val playbackDesc = MediaDescription(
             null,
-            AudioDescription(MediaSource.DEVICE, 48_000, 1, speakerName, true),
+            AudioDescription(MediaSource.DEVICE, 48_000, 1, speakerInput, true),
             null,
             null
         )
@@ -384,15 +453,37 @@ class NtgCallsVoipEngine @Inject constructor(
         engine.setStreamSources(callId, StreamMode.PLAYBACK, playbackDesc)
     }
 
-    private fun selectCameraName(cameras: List<DeviceInfo>, wantFront: Boolean): String {
-        if (cameras.isEmpty()) return ""
+    internal fun resolveAudioDeviceInput(device: DeviceInfo?, isMicrophone: Boolean): String {
+        val rawMeta = device?.metadata?.trim().orEmpty()
+        if (rawMeta.startsWith("{")) {
+            val parsed = runCatching { JSONObject(rawMeta) }.getOrNull()
+            if (parsed != null && parsed.has("is_microphone")) {
+                return rawMeta
+            }
+        }
+        return JSONObject().put("is_microphone", isMicrophone).toString()
+    }
+
+    internal fun selectCameraMetadata(cameras: List<DeviceInfo>, wantFront: Boolean): String? {
+        if (cameras.isEmpty()) return null
         val matched = cameras.firstOrNull { info ->
             val metaFront = runCatching {
                 JSONObject(info.metadata).optBoolean("is_front", false)
             }.getOrDefault(info.name.contains("front", ignoreCase = true))
             metaFront == wantFront
+        } ?: cameras.first()
+        val rawMeta = matched.metadata.trim()
+        if (rawMeta.startsWith("{")) {
+            val parsed = runCatching { JSONObject(rawMeta) }.getOrNull()
+            if (parsed != null && parsed.optString("id").isNotBlank()) {
+                return rawMeta
+            }
         }
-        return (matched ?: cameras.first()).name
+        val camId = matched.name.trim().ifBlank { return null }
+        return JSONObject()
+            .put("id", camId)
+            .put("is_front", wantFront)
+            .toString()
     }
 
     private fun dispatchI420Frame(sink: VideoSink, frame: Frame) {
@@ -446,7 +537,7 @@ class NtgCallsVoipEngine @Inject constructor(
         }
     }
 
-    private fun releaseAudioRoute() {
+    private fun releaseAudioRouteLocked() {
         activeVoipCallId = null
         userRequestedMute = false
         focusMutedTemporarily = false

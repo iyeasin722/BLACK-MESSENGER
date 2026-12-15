@@ -116,6 +116,7 @@ import dev.g000sha256.tdl.dto.StickerFormatWebm
 import dev.g000sha256.tdl.dto.StickerSet
 import dev.g000sha256.tdl.dto.Story
 import dev.g000sha256.tdl.dto.StoryContentPhoto
+import dev.g000sha256.tdl.dto.StoryContentUnsupported
 import dev.g000sha256.tdl.dto.StoryContentVideo
 import dev.g000sha256.tdl.dto.TextEntityTypeBlockQuote
 import dev.g000sha256.tdl.dto.TextEntityTypeBold
@@ -709,7 +710,7 @@ internal object TdLibDtoMappers {
 
     fun extractStoryPreviewFile(story: Story): File? = when (val content = story.content) {
         is StoryContentPhoto -> content.photo.sizes.lastOrNull()?.photo ?: content.photo.sizes.firstOrNull()?.photo
-        is StoryContentVideo -> content.video.thumbnail?.file ?: content.video.video
+        is StoryContentVideo -> content.video.thumbnail?.file
         else -> null
     }
 
@@ -720,17 +721,22 @@ internal object TdLibDtoMappers {
 
     fun mapStory(
         story: Story,
-        downloadedPaths: Map<Int, String> = emptyMap()
+        downloadedPaths: Map<Int, String> = emptyMap(),
+        latestFilesById: Map<Int, File> = emptyMap(),
+        isLive: Boolean = false
     ): TdLibProfileStoryUi {
-        val previewFile = extractStoryPreviewFile(story)
+        val rawPreviewFile = extractStoryPreviewFile(story)
+        val rawVideoFile = extractStoryVideoFile(story)
+        val previewFile = rawPreviewFile?.let { latestFilesById[it.id] ?: it }
+        val videoFile = rawVideoFile?.let { latestFilesById[it.id] ?: it }
         val videoContent = (story.content as? StoryContentVideo)?.video
-        val videoFile = videoContent?.video
         val localPath = completedFilePath(previewFile) ?: previewFile?.id?.let { downloadedPaths[it] }
         val videoLocalPath = completedFilePath(videoFile) ?: videoFile?.id?.let { downloadedPaths[it] }
-        val kind = if (story.content is StoryContentVideo) {
-            ProfileStoryMediaKind.VIDEO
-        } else {
-            ProfileStoryMediaKind.PHOTO
+        val isUnsupported = story.content is StoryContentUnsupported
+        val kind = when (story.content) {
+            is StoryContentVideo -> ProfileStoryMediaKind.VIDEO
+            is StoryContentUnsupported -> ProfileStoryMediaKind.UNSUPPORTED
+            else -> ProfileStoryMediaKind.PHOTO
         }
         return TdLibProfileStoryUi(
             storyId = story.id,
@@ -746,7 +752,9 @@ internal object TdLibDtoMappers {
             caption = story.caption.text,
             dateSec = story.date,
             isPostedToProfile = story.isPostedToChatPage,
-            canTogglePosted = story.canToggleIsPostedToChatPage
+            canTogglePosted = story.canToggleIsPostedToChatPage,
+            isUnsupported = isUnsupported,
+            isLive = isLive
         )
     }
 
