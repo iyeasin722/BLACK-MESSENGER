@@ -142,7 +142,6 @@ dependencies {
   // implementation(libs.retrofit)
   // implementation(libs.stream.webrtc.android)
   implementation(project(":core:tdlib"))
-  implementation(libs.tdl.coroutines)
   implementation(libs.ntgcalls)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)

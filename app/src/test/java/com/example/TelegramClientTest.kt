@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.core.security.InMemoryMultiAccountStore
+import com.example.core.security.MultiAccountStore
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramClient
 import dev.g000sha256.tdl.dto.AuthenticationCodeInfo
@@ -16,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -122,6 +125,40 @@ class TelegramClientTest {
         assertEquals(1, driver.closeCount)
         assertEquals(TdLibAuthState.Closed, client.authState.value)
 
+        scope.cancel()
+    }
+
+    @Test
+    fun `initialize uses per-account DB encryption key from MultiAccountStore`() = runTest {
+        val env = FakeTdLibEnvironmentProvider(
+            apiId = 2468135,
+            apiHash = "fedcba9876543210fedcba9876543210"
+        )
+        val defaultKey = ByteArray(32) { 0x11 }
+        val secondKey = ByteArray(32) { 0x22 }
+        val requestedIds = mutableListOf<String>()
+        val delegate = InMemoryMultiAccountStore(FakeTdLibEncryptionKeyProvider(defaultKey))
+        val accountStore = object : MultiAccountStore by delegate {
+            override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray {
+                requestedIds += accountId
+                return (if (accountId == "acct_2") secondKey else defaultKey).copyOf()
+            }
+        }
+        val driver = FakeTdLibSessionDriver()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val client = TelegramClient.createForTest(
+            environment = env,
+            encryptionKeyProvider = FakeTdLibEncryptionKeyProvider(defaultKey),
+            driverFactory = FakeTdLibSessionDriverFactory { driver },
+            scope = scope,
+            accountStore = accountStore
+        )
+
+        assertTrue(client.initialize(accountId = " acct_2 ").isSuccess)
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+
+        assertEquals(listOf("acct_2"), requestedIds)
+        assertArrayEquals(secondKey, driver.capturedDbKey)
         scope.cancel()
     }
 }

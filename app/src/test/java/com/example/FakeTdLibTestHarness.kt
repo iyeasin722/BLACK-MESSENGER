@@ -186,6 +186,7 @@ internal class FakeTdLibEnvironmentProvider(
     override val systemLanguageCode: String = "en"
 
     val deletedAccountIds = mutableListOf<String>()
+    var onDeleteAccount: ((String) -> Unit)? = null
 
     override fun databaseDirFor(accountId: String): JavaFile {
         return if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
@@ -204,6 +205,7 @@ internal class FakeTdLibEnvironmentProvider(
     }
 
     override fun deleteAccountDirectories(accountId: String) {
+        onDeleteAccount?.invoke(accountId)
         deletedAccountIds.add(accountId)
     }
 
@@ -683,8 +685,11 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return logOutResultProvider?.invoke() ?: tdlSuccess(Ok())
     }
 
+    var onClose: (() -> Unit)? = null
+
     override suspend fun close(): TdlResult<Ok> {
         closeCount++
+        onClose?.invoke()
         return tdlSuccess(Ok())
     }
 

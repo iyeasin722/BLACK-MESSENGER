@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
+import com.example.core.tdlib.config.TdLibStorageLayout
 import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TelegramAccountSummary
 import kotlinx.coroutines.flow.Flow
@@ -201,23 +202,22 @@ class SecureTokenStore @Inject constructor(
         }
     }
 
-    override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray {
-        val prefKey = if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
-            KEY_TDLIB_DB_KEY_ENC
-        } else {
-            stringPreferencesKey("tdlib_db_encryption_key_enc_$accountId")
-        }
-        return getOrCreateKeyForPreference(prefKey)
-    }
+    override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray =
+        getOrCreateKeyForPreference(dbKeyPreferenceFor(accountId))
 
     override suspend fun clearDbKeyForAccount(accountId: String) {
-        val prefKey = if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
-            KEY_TDLIB_DB_KEY_ENC
-        } else {
-            stringPreferencesKey("tdlib_db_encryption_key_enc_$accountId")
-        }
+        val prefKey = dbKeyPreferenceFor(accountId)
         keyMutex.withLock {
             dataStore.edit { it.remove(prefKey) }
+        }
+    }
+
+    private fun dbKeyPreferenceFor(accountId: String): Preferences.Key<String> {
+        val normalized = TdLibStorageLayout.sanitizeAccountDirectoryKey(accountId)
+        return if (normalized == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
+            KEY_TDLIB_DB_KEY_ENC
+        } else {
+            stringPreferencesKey("tdlib_db_encryption_key_enc_$normalized")
         }
     }
 

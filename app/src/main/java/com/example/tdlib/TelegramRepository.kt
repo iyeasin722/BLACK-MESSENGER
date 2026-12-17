@@ -497,15 +497,7 @@ class TelegramRepository private constructor(
             return
         }
 
-        val previousDriver = activeDriver
-        activeDriver = null
-        activeDriverParametersSent = false
-        tearDownCollectorsLocked()
-        if (previousDriver != null) {
-            withTimeoutOrNull(3_000L) {
-                runCatching { previousDriver.close() }
-            }
-        }
+        closeActiveDriverLocked()
         _authState.value = TdLibAuthState.Uninitialized
         _connectionState.value = TdLibConnectionState.UNKNOWN
 
@@ -528,6 +520,18 @@ class TelegramRepository private constructor(
             val initialStateRes = runCatching { driver.getAuthorizationState() }.getOrNull()
             if (initialStateRes is TdlResult.Success && _authState.value is TdLibAuthState.Uninitialized) {
                 handleAuthorizationState(driver, initialStateRes.result)
+            }
+        }
+    }
+
+    private suspend fun closeActiveDriverLocked() {
+        val previousDriver = activeDriver
+        activeDriver = null
+        activeDriverParametersSent = false
+        tearDownCollectorsLocked()
+        if (previousDriver != null) {
+            withTimeoutOrNull(3_000L) {
+                runCatching { previousDriver.close() }
             }
         }
     }
@@ -779,8 +783,10 @@ class TelegramRepository private constructor(
             }
             val currentId = currentSessionAccountId
             if (currentId != targetId && _authState.value !is TdLibAuthState.Ready && saved.none { it.accountId == currentId }) {
+                closeActiveDriverLocked()
                 accountStore.clearDbKeyForAccount(currentId)
                 environment.deleteAccountDirectories(currentId)
+                runCatching { localCacheStore.clearAccountCache(currentId) }
             }
             previousAccountBeforePendingAdd = null
             pendingRemoveAccountId = null
@@ -801,8 +807,10 @@ class TelegramRepository private constructor(
             if (_authState.value is TdLibAuthState.Ready || saved.any { it.accountId == currentId }) {
                 previousAccountBeforePendingAdd = currentId
             } else if (saved.none { it.accountId == currentId }) {
+                closeActiveDriverLocked()
                 accountStore.clearDbKeyForAccount(currentId)
                 environment.deleteAccountDirectories(currentId)
+                runCatching { localCacheStore.clearAccountCache(currentId) }
             }
             val newAccountId = "acct_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
             pendingRemoveAccountId = null
@@ -833,8 +841,10 @@ class TelegramRepository private constructor(
 
             previousAccountBeforePendingAdd = null
             if (saved.none { it.accountId == pendingId }) {
+                closeActiveDriverLocked()
                 accountStore.clearDbKeyForAccount(pendingId)
                 environment.deleteAccountDirectories(pendingId)
+                runCatching { localCacheStore.clearAccountCache(pendingId) }
             }
             accountStore.setActiveAccountId(fallbackId)
             _activeAccountId.value = fallbackId
@@ -850,19 +860,12 @@ class TelegramRepository private constructor(
             if (isReady) {
                 return@withLock Result.success(Unit)
             }
-            val previousDriver = activeDriver
-            activeDriver = null
-            activeDriverParametersSent = false
-            tearDownCollectorsLocked()
-            if (previousDriver != null) {
-                withTimeoutOrNull(3_000L) {
-                    runCatching { previousDriver.close() }
-                }
-            }
+            closeActiveDriverLocked()
             val saved = accountStore.accountsFlow.first()
             if (saved.none { it.accountId == acctId }) {
                 accountStore.clearDbKeyForAccount(acctId)
                 environment.deleteAccountDirectories(acctId)
+                runCatching { localCacheStore.clearAccountCache(acctId) }
             }
             lastSubmittedPhone = ""
             clearInMemoryCaches()
@@ -922,6 +925,9 @@ class TelegramRepository private constructor(
                     initializeClientLocked(forceRestart = true)
                 }
                 return Result.success(Unit)
+            } else {
+                pendingRemoveAccountId = null
+                restartAfterClose = false
             }
         }
         return res
@@ -5217,7 +5223,9 @@ class TelegramRepository private constructor(
         val nextActiveId = remaining.firstOrNull()?.accountId ?: TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID
         accountStore.setActiveAccountId(nextActiveId)
         _activeAccountId.value = nextActiveId
-        localCacheStore.markActiveAccount(nextActiveId)
+        if (remaining.isNotEmpty()) {
+            localCacheStore.markActiveAccount(nextActiveId)
+        }
     }
 
     private fun migrateTransferFileId(oldFileId: Int, newFileId: Int) {

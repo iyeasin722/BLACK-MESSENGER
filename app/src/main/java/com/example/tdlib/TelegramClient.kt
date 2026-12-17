@@ -1,5 +1,7 @@
 package com.example.tdlib
 
+import com.example.core.security.InMemoryMultiAccountStore
+import com.example.core.security.MultiAccountStore
 import com.example.core.security.TdLibEncryptionKeyProvider
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.AuthorizationState
@@ -38,18 +40,18 @@ import javax.inject.Singleton
 @Singleton
 class TelegramClient private constructor(
     private val environment: TdLibEnvironmentProvider,
-    private val encryptionKeyProvider: TdLibEncryptionKeyProvider,
+    private val accountStore: MultiAccountStore,
     private val driverFactory: TdLibSessionDriverFactory,
     private val scope: CoroutineScope
 ) {
     @Inject
     constructor(
         environment: TdLibEnvironmentProvider,
-        encryptionKeyProvider: TdLibEncryptionKeyProvider,
+        accountStore: MultiAccountStore,
         driverFactory: TdLibSessionDriverFactory
     ) : this(
         environment = environment,
-        encryptionKeyProvider = encryptionKeyProvider,
+        accountStore = accountStore,
         driverFactory = driverFactory,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     )
@@ -59,10 +61,11 @@ class TelegramClient private constructor(
             environment: TdLibEnvironmentProvider,
             encryptionKeyProvider: TdLibEncryptionKeyProvider,
             driverFactory: TdLibSessionDriverFactory,
-            scope: CoroutineScope
+            scope: CoroutineScope,
+            accountStore: MultiAccountStore = InMemoryMultiAccountStore(encryptionKeyProvider)
         ): TelegramClient = TelegramClient(
             environment = environment,
-            encryptionKeyProvider = encryptionKeyProvider,
+            accountStore = accountStore,
             driverFactory = driverFactory,
             scope = scope
         )
@@ -89,7 +92,7 @@ class TelegramClient private constructor(
         accountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID,
         forceRestart: Boolean = false
     ): Result<Unit> = initMutex.withLock {
-        val cleanAccountId = accountId.ifBlank { TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID }
+        val cleanAccountId = accountId.trim().ifBlank { TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID }
         val current = _authState.value
         if (!forceRestart && activeDriver != null &&
             currentAccountId == cleanAccountId &&
@@ -270,7 +273,7 @@ class TelegramClient private constructor(
                         _authState.value = TdLibAuthState.WaitTdlibParameters
                         val dbDir = environment.databaseDirFor(currentAccountId).apply { mkdirs() }
                         val filesDir = environment.filesDirFor(currentAccountId).apply { mkdirs() }
-                        val dbKey = encryptionKeyProvider.getOrCreateTdLibDbEncryptionKey()
+                        val dbKey = accountStore.getOrCreateDbKeyForAccount(currentAccountId)
                         val res = try {
                             driver.setTdlibParameters(
                                 databaseDirectory = dbDir.absolutePath,

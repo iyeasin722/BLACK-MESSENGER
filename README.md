@@ -71,7 +71,7 @@ The repository also contains **`black-server/`**, a standalone Node.js + TypeScr
 | **Secret Chats** | **Implemented** | Device-to-device MTProto end-to-end encrypted 1:1 Telegram Secret Chats (`createSecretChat`, `closeSecretChatByChatId`, auto-delete timers). *(Note: `black-server/` does not provide E2EE Secret Chats.)* |
 | **Saved Messages** | **Implemented** | Opens Telegram's self-chat Saved Messages directly via `TelegramRepository.openSavedMessages()`. (`black-server/` also provides `/api/v1/saved-messages`.) |
 | **Notifications** | **Partial** | `POST_NOTIFICATIONS` runtime flow, notification channels (`black_messenger_uploads`, `black_messenger_messages`, `black_app_updates`), per-scope TDLib settings (`Private`, `Group`, `Channel` in `NotificationSettingsScreen`), and active WorkManager upload/update notifications are **Implemented**. FCM background push for killed-app incoming Telegram messages is **Planned**. |
-| **Multiple Telegram Accounts** | **Implemented** | Add, switch, and remove multiple Telegram accounts (`SecureTokenStore` / `MultiAccountStore`) with isolated filesystem directories (`filesDir/tdlib/accounts/<accountId>/`), per-account Keystore-encrypted DB keys, and `account_id`-partitioned Room cache with cascade deletion. |
+| **Multiple Telegram Accounts** | **Implemented** | Add, switch, and remove multiple Telegram accounts (`SecureTokenStore` / `MultiAccountStore`) with isolated, canonical-path-confined filesystem directories (`filesDir/tdlib_isolated/{db,files,staging}` for the default account and `filesDir/tdlib_accounts/<safe_key>/{db,files}` for additional accounts via `TdLibStorageLayout`), per-account Keystore-encrypted DB keys, and `account_id`-partitioned Room cache with cascade deletion. |
 | **Search** | **Implemented** | Local chat/filter search (`HomeViewModel`, `ChatListViewModel`), global Telegram public chat/username search (`searchPublicChats`), and in-chat message search (`searchChatMessages`). |
 | **User Settings** | **Implemented** | `SettingsScreen`, `BlackProfileScreen`, `PrivacySecurityScreen`, `StorageScreen`, `NotificationSettingsScreen`, and `ArchitectureScreen` for themes, profile/birthdate/avatar editing, TDLib privacy rules, storage stats/cache cleanup, and OTA app updates. |
 | **Session Management** | **Implemented** | Inspect active Telegram devices/sessions (`loadActiveSessions`), remotely terminate sessions (`terminateSession`), and clean local logouts (`logOut` + Keystore key clearing). |
@@ -84,7 +84,7 @@ The repository also contains **`black-server/`**, a standalone Node.js + TypeScr
 | :--- | :--- | :--- |
 | **Kotlin** | **Implemented** | Primary Android language (`Kotlin 2.4.21` configured in `gradle/libs.versions.toml`). |
 | **Jetpack Compose** | **Implemented** | Material 3 UI, Compose BOM `2024.09.00`, Navigation Compose `2.8.9` with `@Serializable` routes. |
-| **Android SDK** | **Implemented** | `compileSdk 36.1`, `minSdk 24`, `targetSdk 36`, Android Keystore, WorkManager `2.11.2`, Room `2.7.0`, DataStore `1.1.7`, Coil `2.7.0`, Credential Manager `1.5.0`, Firebase BOM `35.1.0`. |
+| **Android SDK** | **Implemented** | `compileSdk 36.1`, `minSdk 24`, `targetSdk 36`, Android Keystore, WorkManager `2.11.2`, Room `2.7.0`, DataStore `1.1.7`, Coil `2.7.0`, Media3 `1.11.1` (video player in `videoplayer/`), DocumentFile `1.0.1`, Credential Manager `1.5.0`, Firebase BOM `35.1.0`. |
 | **TDLib** | **Implemented** | Official Telegram Database Library `1.8.70` via `dev.g000sha256:tdl-coroutines:18.0.0`. |
 | **MTProto** | **Implemented** | Official Telegram transport and Secret Chat / call encryption handled natively by TDLib. |
 | **C++** | **Implemented (Prebuilt JNI)** | Consumed via prebuilt native `.so` binaries in `tdl-coroutines` (`libtdjsonjava.so`) and `io.github.pytgcalls:ntgcalls:3.0.5` (`libntgcalls.so`: C++ WebRTC + Oboe + BoringSSL). No custom `.cpp`/`.h` source files are authored in this repo. |
@@ -109,12 +109,14 @@ flowchart LR
         Repo["TelegramRepository &<br/>TdLibSessionDriver"]
         VoIP["NtgCallsVoipEngine<br/>(NTgCalls 3.0.5 WebRTC + Oboe)"]
         Sec["SecureTokenStore +<br/>Android Keystore AES-256-GCM"]
-        LocalDB["Room v4 (SQLite)<br/>tg_* Cache & bm_* Local Workspace"]
+        LocalDB["Room v5 (SQLite)<br/>tg_* Cache & bm_* Local Workspace (12 tables)"]
+        CoreTdLib[":core:tdlib Library Module<br/>TdLibStorageLayout, TdLibNativeBridge,<br/>Room v1 TelegramModeDatabase"]
         Workers["WorkManager<br/>(UploadWorker & UpdateCheckWorker)"]
         Cloud["FirebaseCloudRepository<br/>(Optional Bookmarks & Mini Apps)"]
 
         UI --> VM --> Repo
         UI --> Cloud
+        Repo --> CoreTdLib
         Repo --> VoIP
         Repo --> Sec
         Repo --> LocalDB
@@ -156,17 +158,18 @@ Verified repository layout (excluding generated `build/`, `dist/`, `.gradle/`, a
 BLACK-MESSENGER/
 ├── .github/
 │   └── workflows/
-│       ├── android-debug.yml               # Debug APK CI workflow
+│       ├── android-debug.yml               # Debug APK CI workflow (triggers on app/**, core/**, Gradle files)
 │       ├── android-release.yml             # Signed Release APK & GitHub Release workflow
-│       ├── android.yml                     # Android CI build & test workflow
+│       ├── android.yml                     # Builds & signs Release APK on pushes to main (does not run unit tests)
 │       └── deploy-website.yml              # Static web/ deployment workflow
 ├── app/
-│   ├── build.gradle.kts                    # App Gradle config (AGP 9.1.1, Compose, Hilt, Room, TDLib, NTgCalls)
+│   ├── build.gradle.kts                    # App Gradle config (AGP 9.1.1, Compose, Hilt, Room, Media3, :core:tdlib, NTgCalls)
 │   ├── google-services.json                # Firebase configuration (debug override in src/debug/)
 │   ├── proguard-rules.pro
+│   ├── schemas/                            # Exported Room schema (BlackMessengerDatabase v5)
 │   └── src/
 │       ├── androidTest/java/com/example/
-│       ├── debug/res/values/
+│       ├── debug/google-services.json
 │       ├── main/
 │       │   ├── AndroidManifest.xml         # Permissions, FileProvider, SystemForegroundService
 │       │   ├── res/                        # Drawables, mipmap adaptive icons, bundled fonts, strings, xml
@@ -174,7 +177,7 @@ BLACK-MESSENGER/
 │       │       ├── BlackMessengerApp.kt    # @HiltAndroidApp + notification channels + WebRTC context init
 │       │       ├── MainActivity.kt         # Edge-to-edge Compose host & update/auth bootstrap
 │       │       ├── core/
-│       │       │   ├── data/local/         # Room v4 DB (tg_* cache & bm_* entities/DAOs)
+│       │       │   ├── data/local/         # Room v5 DB (tg_* cache & bm_* entities/DAOs, 12 tables)
 │       │       │   ├── designsystem/       # BLACK / CYAN Material 3 components
 │       │       │   ├── model/              # Pure Kotlin messaging, chat, bot, poll, reaction models
 │       │       │   └── security/           # KeystoreCryptoManager (AES-256-GCM) & SecureTokenStore
@@ -184,6 +187,7 @@ BLACK-MESSENGER/
 │       │       ├── tdlib/                  # TDLib 1.8.70 gateway, session driver, DTO mappers, media staging, VoiceAudioHelper, TelegramRepository
 │       │       ├── ui/
 │       │       │   ├── auth/               # LoginScreen, TelegramAuthScreen, CountryPickerSheet
+│       │       │   ├── black/              # BlackHubScreen
 │       │       │   ├── calls/              # CallsScreen, CallsViewModel, ActiveCallOverlay
 │       │       │   ├── chatdetail/         # ChatDetailScreen, BotAndPowerDialogs, MediaViewerDialog, PeerProfileSheet, StickerAndFolderComponents
 │       │       │   ├── chats/              # ChatListScreen, ChatListViewModel
@@ -193,13 +197,29 @@ BLACK-MESSENGER/
 │       │       │   ├── onboarding/         # SplashScreen, OnboardingScreen
 │       │       │   ├── profile/            # BlackProfileScreen
 │       │       │   ├── settings/           # SettingsScreen, PrivacySecurityScreen, StorageScreen, NotificationSettingsScreen
+│       │       │   ├── stories/            # TelegramStoryViewerDialog
 │       │       │   ├── theme/              # Color.kt, Theme.kt, Type.kt
 │       │       │   ├── update/             # AppUpdateViewModel, UpdateComponents
-│       │       │   └── uploads/            # UploadManagerScreen, UploadManagerViewModel
+│       │       │   ├── uploads/            # UploadManagerScreen, UploadManagerViewModel
+│       │       │   └── videoplayer/        # BlackVideoPlayerScreen, VideoPlayerLibraryScreen, VideoPlayerViewModel, PipController, VideoPlayerSheets
 │       │       ├── update/                 # GitHub Releases VersionChecker, ApkDownloader, ApkInstaller, UpdateCheckWorker
 │       │       ├── upload/                 # UploadEngine, UploadWorker, UploadModels
-│       │       └── voip/                   # NativeTelegramCallEngine (NTgCalls 3.0.5)
+│       │       ├── videoplayer/            # Media3 playback engine, TdLibVideoDataSource, playback service, scanner, subtitles
+│       │       └── voip/                   # NativeTelegramCallEngine (NTgCalls 3.0.5), coordinator, foreground service, audio router, notifications, permissions
 │       └── test/java/com/example/          # Offline JVM & Robolectric unit test suites
+├── core/
+│   └── tdlib/                              # TDLib integration library module (:core:tdlib)
+│       ├── build.gradle.kts
+│       ├── schemas/                        # Exported Room schema (TelegramModeDatabase v1)
+│       └── src/
+│           ├── main/java/com/example/core/tdlib/
+│           │   ├── config/                 # TdLibStorageLayout (canonical-path isolation) & configuration
+│           │   ├── database/               # Isolated Room v1 TelegramModeDatabase (telegram_mode_secure.db)
+│           │   ├── di/                     # Hilt bindings (TdLibCoreModule, TdLibCoreBindingsModule)
+│           │   ├── jni/                    # TdLibNativeBridge & TdLibNativeLibraryLoader
+│           │   ├── security/               # AndroidKeystoreTdLibCipher, TdLibDatabaseKeyManager, EncryptedPayloadCodec
+│           │   └── wrapper/                # TdLibCoroutineClient & TdLibSessionManager (standalone wrappers)
+│           └── test/                       # Offline JVM & Robolectric unit test suites
 ├── black-server/                           # Standalone Node.js + TypeScript backend
 │   ├── docker/
 │   │   ├── nginx.conf                      # Reverse proxy (HTTPS + /ws upgrade)
@@ -294,9 +314,9 @@ BLACK-MESSENGER/
   ./gradlew :app:assembleDebug
   ```
   Output: `app/build/outputs/apk/debug/app-debug.apk`
-- **Run Offline JVM & Robolectric Unit Tests:**
+- **Run Offline JVM & Robolectric Unit Tests** (both `:app` and `:core:tdlib`):
   ```bash
-  ./gradlew :app:testDebugUnitTest
+  ./gradlew testDebugUnitTest
   ```
 
 ### Build & Sign Release APK
@@ -308,11 +328,11 @@ BLACK-MESSENGER/
    export STORE_PASSWORD="<your-keystore-password>"
    export KEY_PASSWORD="<your-upload-key-password>"
    ```
-2. Build the signed release APK with a strictly higher `versionCode`:
+2. Build the signed release APK with a strictly higher `versionCode` (current `version.json` is `versionCode: 7`, `versionName: "1.0.21"`):
    ```bash
    ./gradlew :app:assembleRelease \
-     -PblackVersionCode=5 \
-     -PblackVersionName=1.0.14
+     -PblackVersionCode=8 \
+     -PblackVersionName=1.0.22
    ```
    Output: `app/build/outputs/apk/release/app-release.apk`
 3. Compute the SHA-256 checksum for verification:
@@ -322,7 +342,7 @@ BLACK-MESSENGER/
 
 ### GitHub Releases APK Auto-Update System
 BLACK MESSENGER checks [`version.json`](version.json) on the `main` branch of `iyeasin722/BLACK-MESSENGER` on startup, periodically via WorkManager (`UpdateCheckWorker`, every 12 hours), and manually from **Settings -> Software Updates**:
-- **Automated CI Release (`.github/workflows/android-release.yml`):** Configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (and `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`) in GitHub Actions Secrets, then push a tag such as `git tag v1.0.14 && git push origin v1.0.14`. The workflow signs the APK, verifies the package ID and non-debug certificate via `aapt2`/`apksigner`, publishes the GitHub Release, and updates `version.json`.
+- **Automated CI Release (`.github/workflows/android-release.yml`):** Configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (and `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`) in GitHub Actions Secrets, then push a tag such as `git tag v1.0.22 && git push origin v1.0.22`. The workflow signs the APK, verifies the package ID and non-debug certificate via `aapt2`/`apksigner`, publishes the GitHub Release, and updates `version.json`.
 - **Verified Installation:** `ApkDownloader` streams APKs only from trusted `https://github.com/iyeasin722/BLACK-MESSENGER/releases/download/...` URLs, verifies the exact SHA-256 digest, checks signing certificate compatibility, and launches Android's `PackageInstaller` via `FileProvider`.
 
 ---
@@ -399,9 +419,9 @@ Documented in [`black-server/docs/WEBSOCKET.md`](black-server/docs/WEBSOCKET.md)
 
 ### Android & Telegram MTProto Security
 - **Official Telegram Authentication:** Login, OTP verification, and 2FA run directly against Telegram servers through TDLib; BLACK MESSENGER never intercepts or stores Telegram account passwords.
-- **Transport & Secret Chat Encryption:** All TDLib traffic uses Telegram's MTProto encryption; 1:1 Secret Chats use end-to-end MTProto device keys, and Android manifest enforces `android:usesCleartextTraffic="false"` and `android:allowBackup="false"`.
-- **Hardware-Backed Keystore Vault:** `KeystoreCryptoManager` uses `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit randomized IV) to wrap per-account 32-byte TDLib database encryption keys stored in `SecureTokenStore` (Jetpack DataStore).
-- **Multi-Account Isolation:** Each Telegram account has a dedicated directory (`filesDir/tdlib/accounts/<accountId>/`), dedicated encryption key, and `account_id`-scoped Room cache with `ON DELETE CASCADE` removal on logout.
+- **Transport & Secret Chat Encryption:** All TDLib traffic uses Telegram's MTProto encryption; 1:1 Secret Chats use end-to-end MTProto device keys. The Android manifest enforces `android:usesCleartextTraffic="false"` and `android:allowBackup="false"`, paired with explicit `backup_rules.xml` and `data_extraction_rules.xml` exclusions for both cloud backup and device-to-device transfer.
+- **Hardware-Backed Keystore Vault:** `KeystoreCryptoManager` uses `AndroidKeyStore` (alias `black_messenger_session_aes_key`, `AES/GCM/NoPadding`, 256-bit randomized IV, synchronized key creation) to wrap per-account 32-byte TDLib database encryption keys stored in `SecureTokenStore` (Jetpack DataStore, mutex-guarded). Plaintext 32-byte key buffers are zeroized in memory inside `finally` blocks immediately after `setTdlibParameters`. The `:core:tdlib` module maintains its own separate Keystore alias (`black_messenger_tdlib_module_aes_key`) and DataStore (`telegram_mode_tdlib_keys`), plus AES-256-GCM payload encryption (`EncryptedPayloadCodec`) for `telegram_mode_secure.db`.
+- **Multi-Account Isolation:** Each Telegram account has a dedicated, canonical-path-confined directory (`filesDir/tdlib_isolated/{db,files,staging}` for the default account and `filesDir/tdlib_accounts/<safe_key>/{db,files}` for additional accounts via `TdLibStorageLayout`), a normalized per-account encryption key, and `account_id`-scoped Room cache with `ON DELETE CASCADE` removal on logout.
 - **Secret & Update Hygiene:** `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are injected via the Secrets Gradle Plugin (`.env`, Git-ignored), and OTA APK updates enforce HTTPS host validation, SHA-256 checksum matching, and release signing certificate verification.
 
 ### Independent Backend (`black-server/`) Security
@@ -413,7 +433,7 @@ Documented in [`black-server/docs/WEBSOCKET.md`](black-server/docs/WEBSOCKET.md)
 
 ## Development Roadmap
 
-- **Implemented:** Telegram TDLib `1.8.70` auth/messaging/groups/channels/Secret Chats, multi-account isolation, Room v4 offline cache, `NTgCalls 3.0.5` P2P voice & video calls, Bots & Mini Apps WebView, voice messages, WorkManager transfers, GitHub APK OTA updater, optional Firebase Cloud Sync, and standalone `black-server/` API/WebSocket/PostgreSQL foundation.
+- **Implemented:** Telegram TDLib `1.8.70` auth/messaging/groups/channels/Secret Chats, `:core:tdlib` library module, multi-account isolation, Room v5 offline cache, `NTgCalls 3.0.5` P2P voice & video calls, Media3 video player, Bots & Mini Apps WebView, voice messages, WorkManager transfers, GitHub APK OTA updater, optional Firebase Cloud Sync, and standalone `black-server/` API/WebSocket/PostgreSQL foundation.
 - **Planned:**
   - Creating/publishing Telegram Stories and top-bar Stories feed (currently profile Story viewing & archive toggling only)
   - Telegram group voice & video chats
@@ -427,7 +447,7 @@ Documented in [`black-server/docs/WEBSOCKET.md`](black-server/docs/WEBSOCKET.md)
 1. Fork the repository and create a descriptive feature branch from `main`.
 2. Keep Telegram MTProto logic (`app/src/main/java/com/example/tdlib/`) cleanly separated from local workspace/backend helpers and never hardcode API hashes, keystores, or `.env` secrets.
 3. Verify changes before opening a pull request:
-   - Android: `./gradlew :app:assembleDebug` and `./gradlew :app:testDebugUnitTest`
+   - Android: `./gradlew :app:assembleDebug` and `./gradlew testDebugUnitTest`
    - Backend (`black-server/`): `npm run typecheck && npm run build && npm test`
 4. Describe verified behavior accurately and clearly distinguish implemented functionality from planned work.
 

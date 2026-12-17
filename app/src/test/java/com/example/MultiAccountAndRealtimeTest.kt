@@ -377,4 +377,75 @@ class MultiAccountAndRealtimeTest {
 
         scope.cancel()
     }
+
+    @Test
+    fun `canceling unsaved pending account closes active driver before deleting its directories`() = runTest {
+        val events = mutableListOf<String>()
+        val driver1 = FakeTdLibSessionDriver()
+        val driver2 = FakeTdLibSessionDriver().apply { onClose = { events += "close:pending" } }
+        val driver1Restored = FakeTdLibSessionDriver()
+        val queue = ArrayDeque(listOf(driver1, driver2, driver1Restored))
+
+        val env = FakeTdLibEnvironmentProvider().apply {
+            onDeleteAccount = { id -> events += "delete:$id" }
+        }
+        val keyProvider = FakeTdLibEncryptionKeyProvider()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = env,
+            driverFactory = FakeTdLibSessionDriverFactory { queue.removeFirst() },
+            encryptionKeyProvider = keyProvider,
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope,
+            accountStore = InMemoryMultiAccountStore(keyProvider)
+        )
+
+        repo.initializeClient()
+        driver1.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver1.emitAuthState(AuthorizationStateReady())
+
+        repo.startAddAccount()
+        val pendingId = repo.activeAccountId.value
+        driver2.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver2.emitAuthState(AuthorizationStateWaitPhoneNumber())
+
+        repo.cancelPendingAddAccount()
+
+        assertEquals(listOf("close:pending", "delete:$pendingId"), events)
+        assertEquals(1, driver2.closeCount)
+        scope.cancel()
+    }
+
+    @Test
+    fun `failed transient logOut resets removal flags so later AuthorizationStateClosed preserves account`() = runTest {
+        val driver = FakeTdLibSessionDriver().apply {
+            meUser = TdLibTestFactories.makeUser(1001L, "Yeasin", "Ali", "yeasin_1", "8801700000001")
+            logOutResultProvider = { tdlFailure(500, "NETWORK_UNAVAILABLE") }
+        }
+        val env = FakeTdLibEnvironmentProvider()
+        val keyProvider = FakeTdLibEncryptionKeyProvider()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = TelegramRepository.createForTest(
+            environment = env,
+            driverFactory = FakeTdLibSessionDriverFactory { driver },
+            encryptionKeyProvider = keyProvider,
+            mediaStaging = FakeTelegramMediaStaging(),
+            scope = scope,
+            accountStore = InMemoryMultiAccountStore(keyProvider)
+        )
+
+        repo.initializeClient()
+        driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+        driver.emitAuthState(AuthorizationStateReady())
+        val accountId = repo.activeAccountId.value
+
+        val logoutResult = repo.logOut()
+        assertTrue(logoutResult.isFailure)
+
+        driver.emitAuthState(AuthorizationStateClosed())
+        assertFalse(env.deletedAccountIds.contains(accountId))
+        assertEquals(1, repo.accounts.value.size)
+        assertEquals(0, keyProvider.clearedCount)
+        scope.cancel()
+    }
 }
