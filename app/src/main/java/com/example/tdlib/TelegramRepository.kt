@@ -4981,17 +4981,21 @@ class TelegramRepository private constructor(
                         val dbDir = environment.databaseDirFor(acctId).apply { mkdirs() }
                         val filesDir = environment.filesDirFor(acctId).apply { mkdirs() }
                         val dbKey = accountStore.getOrCreateDbKeyForAccount(acctId)
-                        val res = driver.setTdlibParameters(
-                            databaseDirectory = dbDir.absolutePath,
-                            filesDirectory = filesDir.absolutePath,
-                            databaseEncryptionKey = dbKey,
-                            apiId = environment.apiId,
-                            apiHash = environment.apiHash,
-                            systemLanguageCode = environment.systemLanguageCode,
-                            deviceModel = environment.deviceModel,
-                            systemVersion = environment.systemVersion,
-                            applicationVersion = environment.applicationVersion
-                        )
+                        val res = try {
+                            driver.setTdlibParameters(
+                                databaseDirectory = dbDir.absolutePath,
+                                filesDirectory = filesDir.absolutePath,
+                                databaseEncryptionKey = dbKey,
+                                apiId = environment.apiId,
+                                apiHash = environment.apiHash,
+                                systemLanguageCode = environment.systemLanguageCode,
+                                deviceModel = environment.deviceModel,
+                                systemVersion = environment.systemVersion,
+                                applicationVersion = environment.applicationVersion
+                            )
+                        } finally {
+                            dbKey.fill(0)
+                        }
                         if (res is TdlResult.Failure) {
                             activeDriverParametersSent = false
                             _authState.value = TdLibAuthState.Error("SetTdlibParameters failed (${res.code}): ${res.message}")

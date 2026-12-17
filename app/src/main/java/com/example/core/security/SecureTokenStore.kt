@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -82,6 +84,7 @@ class SecureTokenStore @Inject constructor(
 ) : TdLibEncryptionKeyProvider, MultiAccountStore {
 
     private val accountJson = Json { ignoreUnknownKeys = true }
+    private val keyMutex = Mutex()
 
     val onboardingCompletedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_ONBOARDING_DONE] ?: false
@@ -193,7 +196,9 @@ class SecureTokenStore @Inject constructor(
         getOrCreateKeyForPreference(KEY_TDLIB_DB_KEY_ENC)
 
     override suspend fun clearTdLibEncryptionKey() {
-        dataStore.edit { it.remove(KEY_TDLIB_DB_KEY_ENC) }
+        keyMutex.withLock {
+            dataStore.edit { it.remove(KEY_TDLIB_DB_KEY_ENC) }
+        }
     }
 
     override suspend fun getOrCreateDbKeyForAccount(accountId: String): ByteArray {
@@ -211,30 +216,41 @@ class SecureTokenStore @Inject constructor(
         } else {
             stringPreferencesKey("tdlib_db_encryption_key_enc_$accountId")
         }
-        dataStore.edit { it.remove(prefKey) }
+        keyMutex.withLock {
+            dataStore.edit { it.remove(prefKey) }
+        }
     }
 
-    private suspend fun getOrCreateKeyForPreference(prefKey: Preferences.Key<String>): ByteArray {
-        val prefs = dataStore.data.first()
-        val encryptedB64 = prefs[prefKey]
-        if (!encryptedB64.isNullOrBlank()) {
-            val decrypted = cryptoManager.decrypt(encryptedB64)
-            if (!decrypted.isNullOrBlank()) {
-                val decoded = runCatching {
-                    android.util.Base64.decode(decrypted, android.util.Base64.NO_WRAP)
-                }.getOrNull()
-                if (decoded != null && decoded.size == 32) {
-                    return decoded
+    private suspend fun getOrCreateKeyForPreference(prefKey: Preferences.Key<String>): ByteArray =
+        keyMutex.withLock {
+            val prefs = dataStore.data.first()
+            val encryptedB64 = prefs[prefKey]
+            if (!encryptedB64.isNullOrBlank()) {
+                val decrypted = cryptoManager.decrypt(encryptedB64)
+                if (!decrypted.isNullOrBlank()) {
+                    val decoded = runCatching {
+                        android.util.Base64.decode(decrypted, android.util.Base64.NO_WRAP)
+                    }.getOrNull()
+                    if (decoded != null) {
+                        if (decoded.size == 32) {
+                            return@withLock decoded
+                        }
+                        decoded.fill(0)
+                    }
                 }
             }
+            val freshKey = ByteArray(32)
+            java.security.SecureRandom().nextBytes(freshKey)
+            try {
+                val rawB64 = android.util.Base64.encodeToString(freshKey, android.util.Base64.NO_WRAP)
+                val sealed = cryptoManager.encrypt(rawB64)
+                dataStore.edit { it[prefKey] = sealed }
+                freshKey
+            } catch (t: Throwable) {
+                freshKey.fill(0)
+                throw t
+            }
         }
-        val freshKey = ByteArray(32)
-        java.security.SecureRandom().nextBytes(freshKey)
-        val rawB64 = android.util.Base64.encodeToString(freshKey, android.util.Base64.NO_WRAP)
-        val sealed = cryptoManager.encrypt(rawB64)
-        dataStore.edit { it[prefKey] = sealed }
-        return freshKey
-    }
 
     private companion object {
         val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")

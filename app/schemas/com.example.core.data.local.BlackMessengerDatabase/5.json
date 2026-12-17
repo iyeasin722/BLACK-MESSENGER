@@ -1,0 +1,1355 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 5,
+    "identityHash": "ed49717a7316faef2442ed9902261b7c",
+    "entities": [
+      {
+        "tableName": "tg_accounts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`account_id` TEXT NOT NULL, `tg_user_id` INTEGER, `display_name` TEXT NOT NULL, `phone_masked` TEXT NOT NULL, `username` TEXT, `profile_photo_path` TEXT, `unread_total` INTEGER NOT NULL, `is_active` INTEGER NOT NULL, `last_synced_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`account_id`))",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tgUserId",
+            "columnName": "tg_user_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phoneMasked",
+            "columnName": "phone_masked",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "username",
+            "columnName": "username",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "profilePhotoPath",
+            "columnName": "profile_photo_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "unreadTotal",
+            "columnName": "unread_total",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "is_active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSyncedEpochMs",
+            "columnName": "last_synced_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "account_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_tg_accounts_tg_user_id",
+            "unique": false,
+            "columnNames": [
+              "tg_user_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_accounts_tg_user_id` ON `${TABLE_NAME}` (`tg_user_id`)"
+          },
+          {
+            "name": "index_tg_accounts_is_active",
+            "unique": false,
+            "columnNames": [
+              "is_active"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_accounts_is_active` ON `${TABLE_NAME}` (`is_active`)"
+          }
+        ]
+      },
+      {
+        "tableName": "tg_users",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`account_id` TEXT NOT NULL, `user_id` INTEGER NOT NULL, `first_name` TEXT NOT NULL, `last_name` TEXT NOT NULL, `display_name` TEXT NOT NULL, `username` TEXT, `phone_number` TEXT NOT NULL, `status_label` TEXT NOT NULL, `profile_photo_path` TEXT, `is_contact` INTEGER NOT NULL, `is_mutual_contact` INTEGER NOT NULL, `is_bot` INTEGER NOT NULL, `is_blocked` INTEGER NOT NULL, `updated_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`account_id`, `user_id`), FOREIGN KEY(`account_id`) REFERENCES `tg_accounts`(`account_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userId",
+            "columnName": "user_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstName",
+            "columnName": "first_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastName",
+            "columnName": "last_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "username",
+            "columnName": "username",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "phoneNumber",
+            "columnName": "phone_number",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "statusLabel",
+            "columnName": "status_label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profilePhotoPath",
+            "columnName": "profile_photo_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isContact",
+            "columnName": "is_contact",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isMutualContact",
+            "columnName": "is_mutual_contact",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBot",
+            "columnName": "is_bot",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBlocked",
+            "columnName": "is_blocked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedEpochMs",
+            "columnName": "updated_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "account_id",
+            "user_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_tg_users_account_id",
+            "unique": false,
+            "columnNames": [
+              "account_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_users_account_id` ON `${TABLE_NAME}` (`account_id`)"
+          },
+          {
+            "name": "index_tg_users_account_id_username",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "username"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_users_account_id_username` ON `${TABLE_NAME}` (`account_id`, `username`)"
+          },
+          {
+            "name": "index_tg_users_account_id_is_contact",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_contact"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_users_account_id_is_contact` ON `${TABLE_NAME}` (`account_id`, `is_contact`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "tg_accounts",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "account_id"
+            ],
+            "referencedColumns": [
+              "account_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "tg_chats",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`account_id` TEXT NOT NULL, `chat_id` INTEGER NOT NULL, `chat_type` TEXT NOT NULL, `title` TEXT NOT NULL, `subtitle` TEXT NOT NULL, `last_message_id` INTEGER, `last_message_preview` TEXT NOT NULL, `last_message_date_sec` INTEGER NOT NULL, `unread_count` INTEGER NOT NULL, `last_read_inbox_message_id` INTEGER NOT NULL, `last_read_outbox_message_id` INTEGER NOT NULL, `is_pinned` INTEGER NOT NULL, `is_archived` INTEGER NOT NULL, `is_muted` INTEGER NOT NULL, `is_secret` INTEGER NOT NULL, `is_bot` INTEGER NOT NULL, `is_channel` INTEGER NOT NULL, `can_post_messages` INTEGER NOT NULL, `private_peer_user_id` INTEGER, `order_rank` INTEGER NOT NULL, `updated_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`account_id`, `chat_id`), FOREIGN KEY(`account_id`) REFERENCES `tg_accounts`(`account_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chatId",
+            "columnName": "chat_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chatType",
+            "columnName": "chat_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subtitle",
+            "columnName": "subtitle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessageId",
+            "columnName": "last_message_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastMessagePreview",
+            "columnName": "last_message_preview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessageDateSec",
+            "columnName": "last_message_date_sec",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unreadCount",
+            "columnName": "unread_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastReadInboxMessageId",
+            "columnName": "last_read_inbox_message_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastReadOutboxMessageId",
+            "columnName": "last_read_outbox_message_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "is_pinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isArchived",
+            "columnName": "is_archived",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isMuted",
+            "columnName": "is_muted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isSecret",
+            "columnName": "is_secret",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBot",
+            "columnName": "is_bot",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isChannel",
+            "columnName": "is_channel",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "canPostMessages",
+            "columnName": "can_post_messages",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "privatePeerUserId",
+            "columnName": "private_peer_user_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "orderRank",
+            "columnName": "order_rank",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedEpochMs",
+            "columnName": "updated_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "account_id",
+            "chat_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_tg_chats_account_id_is_archived_is_pinned_order_rank",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_archived",
+              "is_pinned",
+              "order_rank"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_chats_account_id_is_archived_is_pinned_order_rank` ON `${TABLE_NAME}` (`account_id`, `is_archived`, `is_pinned`, `order_rank`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "tg_accounts",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "account_id"
+            ],
+            "referencedColumns": [
+              "account_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "tg_messages",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`account_id` TEXT NOT NULL, `chat_id` INTEGER NOT NULL, `message_id` INTEGER NOT NULL, `sender_user_id` INTEGER, `sender_name` TEXT NOT NULL, `is_outgoing` INTEGER NOT NULL, `text_body` TEXT NOT NULL, `date_sec` INTEGER NOT NULL, `edit_date_sec` INTEGER NOT NULL, `is_pinned` INTEGER NOT NULL, `send_state` TEXT NOT NULL, `send_error` TEXT, `reply_to_message_id` INTEGER, `reply_to_sender` TEXT, `reply_to_snippet` TEXT, `forward_from_label` TEXT, `media_kind` TEXT, `td_file_id` INTEGER, `media_file_name` TEXT, `media_mime_type` TEXT, `media_size_bytes` INTEGER, `local_file_path` TEXT, `reactions_json` TEXT NOT NULL, PRIMARY KEY(`account_id`, `chat_id`, `message_id`), FOREIGN KEY(`account_id`, `chat_id`) REFERENCES `tg_chats`(`account_id`, `chat_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chatId",
+            "columnName": "chat_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageId",
+            "columnName": "message_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderUserId",
+            "columnName": "sender_user_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "senderName",
+            "columnName": "sender_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOutgoing",
+            "columnName": "is_outgoing",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "textBody",
+            "columnName": "text_body",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dateSec",
+            "columnName": "date_sec",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "editDateSec",
+            "columnName": "edit_date_sec",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "is_pinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sendState",
+            "columnName": "send_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sendError",
+            "columnName": "send_error",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "replyToMessageId",
+            "columnName": "reply_to_message_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "replyToSender",
+            "columnName": "reply_to_sender",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "replyToSnippet",
+            "columnName": "reply_to_snippet",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "forwardFromLabel",
+            "columnName": "forward_from_label",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mediaKind",
+            "columnName": "media_kind",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tdFileId",
+            "columnName": "td_file_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "mediaFileName",
+            "columnName": "media_file_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mediaMimeType",
+            "columnName": "media_mime_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mediaSizeBytes",
+            "columnName": "media_size_bytes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "localFilePath",
+            "columnName": "local_file_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reactionsJson",
+            "columnName": "reactions_json",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "account_id",
+            "chat_id",
+            "message_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_tg_messages_account_id_chat_id_date_sec",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "chat_id",
+              "date_sec"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_messages_account_id_chat_id_date_sec` ON `${TABLE_NAME}` (`account_id`, `chat_id`, `date_sec`)"
+          },
+          {
+            "name": "index_tg_messages_account_id_sender_user_id",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "sender_user_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_tg_messages_account_id_sender_user_id` ON `${TABLE_NAME}` (`account_id`, `sender_user_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "tg_chats",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "account_id",
+              "chat_id"
+            ],
+            "referencedColumns": [
+              "account_id",
+              "chat_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "bm_custom_chats",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`custom_chat_id` TEXT NOT NULL, `title` TEXT NOT NULL, `chat_kind` TEXT NOT NULL, `accent_token` TEXT NOT NULL, `linked_tg_account_id` TEXT, `linked_tg_chat_id` INTEGER, `last_message_preview` TEXT NOT NULL, `is_pinned` INTEGER NOT NULL, `is_archived` INTEGER NOT NULL, `is_encrypted_local` INTEGER NOT NULL, `created_epoch_ms` INTEGER NOT NULL, `updated_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`custom_chat_id`))",
+        "fields": [
+          {
+            "fieldPath": "customChatId",
+            "columnName": "custom_chat_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chatKind",
+            "columnName": "chat_kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accentToken",
+            "columnName": "accent_token",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "linkedTgAccountId",
+            "columnName": "linked_tg_account_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "linkedTgChatId",
+            "columnName": "linked_tg_chat_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastMessagePreview",
+            "columnName": "last_message_preview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "is_pinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isArchived",
+            "columnName": "is_archived",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isEncryptedLocal",
+            "columnName": "is_encrypted_local",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdEpochMs",
+            "columnName": "created_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedEpochMs",
+            "columnName": "updated_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "custom_chat_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_custom_chats_is_archived_is_pinned_updated_epoch_ms",
+            "unique": false,
+            "columnNames": [
+              "is_archived",
+              "is_pinned",
+              "updated_epoch_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_custom_chats_is_archived_is_pinned_updated_epoch_ms` ON `${TABLE_NAME}` (`is_archived`, `is_pinned`, `updated_epoch_ms`)"
+          },
+          {
+            "name": "index_bm_custom_chats_linked_tg_account_id_linked_tg_chat_id",
+            "unique": false,
+            "columnNames": [
+              "linked_tg_account_id",
+              "linked_tg_chat_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_custom_chats_linked_tg_account_id_linked_tg_chat_id` ON `${TABLE_NAME}` (`linked_tg_account_id`, `linked_tg_chat_id`)"
+          }
+        ]
+      },
+      {
+        "tableName": "bm_custom_messages",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`message_id` TEXT NOT NULL, `custom_chat_id` TEXT NOT NULL, `sender_label` TEXT NOT NULL, `body_payload` TEXT NOT NULL, `attachment_uri` TEXT, `attachment_mime` TEXT, `reply_to_message_id` TEXT, `is_starred` INTEGER NOT NULL, `is_encrypted` INTEGER NOT NULL, `created_epoch_ms` INTEGER NOT NULL, `edited_epoch_ms` INTEGER, PRIMARY KEY(`message_id`), FOREIGN KEY(`custom_chat_id`) REFERENCES `bm_custom_chats`(`custom_chat_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "messageId",
+            "columnName": "message_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "customChatId",
+            "columnName": "custom_chat_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderLabel",
+            "columnName": "sender_label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bodyPayload",
+            "columnName": "body_payload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attachmentUri",
+            "columnName": "attachment_uri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "attachmentMime",
+            "columnName": "attachment_mime",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "replyToMessageId",
+            "columnName": "reply_to_message_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isStarred",
+            "columnName": "is_starred",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isEncrypted",
+            "columnName": "is_encrypted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdEpochMs",
+            "columnName": "created_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "editedEpochMs",
+            "columnName": "edited_epoch_ms",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "message_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_custom_messages_custom_chat_id_created_epoch_ms",
+            "unique": false,
+            "columnNames": [
+              "custom_chat_id",
+              "created_epoch_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_custom_messages_custom_chat_id_created_epoch_ms` ON `${TABLE_NAME}` (`custom_chat_id`, `created_epoch_ms`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "bm_custom_chats",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "custom_chat_id"
+            ],
+            "referencedColumns": [
+              "custom_chat_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "bm_chat_folders",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`folder_id` TEXT NOT NULL, `name` TEXT NOT NULL, `icon_key` TEXT NOT NULL, `sort_order` INTEGER NOT NULL, `account_scope_id` TEXT, `created_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`folder_id`))",
+        "fields": [
+          {
+            "fieldPath": "folderId",
+            "columnName": "folder_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "iconKey",
+            "columnName": "icon_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountScopeId",
+            "columnName": "account_scope_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdEpochMs",
+            "columnName": "created_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "folder_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_chat_folders_sort_order",
+            "unique": false,
+            "columnNames": [
+              "sort_order"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_chat_folders_sort_order` ON `${TABLE_NAME}` (`sort_order`)"
+          }
+        ]
+      },
+      {
+        "tableName": "bm_folder_chat_refs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`ref_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `folder_id` TEXT NOT NULL, `origin_system` TEXT NOT NULL, `tg_account_id` TEXT, `target_chat_id` TEXT NOT NULL, `added_epoch_ms` INTEGER NOT NULL, FOREIGN KEY(`folder_id`) REFERENCES `bm_chat_folders`(`folder_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "refId",
+            "columnName": "ref_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "folderId",
+            "columnName": "folder_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "originSystem",
+            "columnName": "origin_system",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tgAccountId",
+            "columnName": "tg_account_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "targetChatId",
+            "columnName": "target_chat_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "addedEpochMs",
+            "columnName": "added_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "ref_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_folder_chat_refs_folder_id_origin_system_tg_account_id_target_chat_id",
+            "unique": true,
+            "columnNames": [
+              "folder_id",
+              "origin_system",
+              "tg_account_id",
+              "target_chat_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_bm_folder_chat_refs_folder_id_origin_system_tg_account_id_target_chat_id` ON `${TABLE_NAME}` (`folder_id`, `origin_system`, `tg_account_id`, `target_chat_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "bm_chat_folders",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "folder_id"
+            ],
+            "referencedColumns": [
+              "folder_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "bm_upload_tasks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL DEFAULT 'default', `pipeline` TEXT NOT NULL, `targetChatId` TEXT NOT NULL, `fileUri` TEXT NOT NULL, `fileName` TEXT NOT NULL, `mimeType` TEXT NOT NULL, `totalBytes` INTEGER NOT NULL, `uploadedBytes` INTEGER NOT NULL, `chunkSizeBytes` INTEGER NOT NULL, `speedBytesPerSec` REAL NOT NULL, `etaSeconds` INTEGER NOT NULL, `state` TEXT NOT NULL, `attemptCount` INTEGER NOT NULL, `isDryRun` INTEGER NOT NULL, `errorMessage` TEXT, `createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'default'"
+          },
+          {
+            "fieldPath": "pipeline",
+            "columnName": "pipeline",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetChatId",
+            "columnName": "targetChatId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileUri",
+            "columnName": "fileUri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileName",
+            "columnName": "fileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mimeType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalBytes",
+            "columnName": "totalBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uploadedBytes",
+            "columnName": "uploadedBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chunkSizeBytes",
+            "columnName": "chunkSizeBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "speedBytesPerSec",
+            "columnName": "speedBytesPerSec",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "etaSeconds",
+            "columnName": "etaSeconds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attemptCount",
+            "columnName": "attemptCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDryRun",
+            "columnName": "isDryRun",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "errorMessage",
+            "columnName": "errorMessage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_upload_tasks_account_id_state",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "state"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_upload_tasks_account_id_state` ON `${TABLE_NAME}` (`account_id`, `state`)"
+          },
+          {
+            "name": "index_bm_upload_tasks_createdAtEpochMs",
+            "unique": false,
+            "columnNames": [
+              "createdAtEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_upload_tasks_createdAtEpochMs` ON `${TABLE_NAME}` (`createdAtEpochMs`)"
+          }
+        ]
+      },
+      {
+        "tableName": "bm_video_library",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`video_key` TEXT NOT NULL, `source_type` TEXT NOT NULL, `title` TEXT NOT NULL, `folder_name` TEXT NOT NULL, `uri_or_path` TEXT NOT NULL, `mime_type` TEXT NOT NULL, `duration_ms` INTEGER NOT NULL, `width` INTEGER NOT NULL, `height` INTEGER NOT NULL, `size_bytes` INTEGER NOT NULL, `thumbnail_path` TEXT, `telegram_chat_id` INTEGER, `telegram_message_id` INTEGER, `telegram_file_id` INTEGER, `telegram_channel_title` TEXT, `supports_streaming` INTEGER NOT NULL, `is_protected_content` INTEGER NOT NULL, `is_offline_saved` INTEGER NOT NULL, `added_epoch_ms` INTEGER NOT NULL, `modified_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`video_key`))",
+        "fields": [
+          {
+            "fieldPath": "videoKey",
+            "columnName": "video_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "source_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "folderName",
+            "columnName": "folder_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uriOrPath",
+            "columnName": "uri_or_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mime_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "duration_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "width",
+            "columnName": "width",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "height",
+            "columnName": "height",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "thumbnailPath",
+            "columnName": "thumbnail_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "telegramChatId",
+            "columnName": "telegram_chat_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "telegramMessageId",
+            "columnName": "telegram_message_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "telegramFileId",
+            "columnName": "telegram_file_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "telegramChannelTitle",
+            "columnName": "telegram_channel_title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "supportsStreaming",
+            "columnName": "supports_streaming",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isProtectedContent",
+            "columnName": "is_protected_content",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOfflineSaved",
+            "columnName": "is_offline_saved",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "addedEpochMs",
+            "columnName": "added_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modifiedEpochMs",
+            "columnName": "modified_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "video_key"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_video_library_source_type_modified_epoch_ms",
+            "unique": false,
+            "columnNames": [
+              "source_type",
+              "modified_epoch_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_video_library_source_type_modified_epoch_ms` ON `${TABLE_NAME}` (`source_type`, `modified_epoch_ms`)"
+          },
+          {
+            "name": "index_bm_video_library_folder_name",
+            "unique": false,
+            "columnNames": [
+              "folder_name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_video_library_folder_name` ON `${TABLE_NAME}` (`folder_name`)"
+          },
+          {
+            "name": "index_bm_video_library_is_offline_saved",
+            "unique": false,
+            "columnNames": [
+              "is_offline_saved"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_video_library_is_offline_saved` ON `${TABLE_NAME}` (`is_offline_saved`)"
+          }
+        ]
+      },
+      {
+        "tableName": "bm_video_playback",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`video_key` TEXT NOT NULL, `title` TEXT NOT NULL, `uri_or_path` TEXT NOT NULL, `last_position_ms` INTEGER NOT NULL, `duration_ms` INTEGER NOT NULL, `playback_speed` REAL NOT NULL, `subtitle_offset_ms` INTEGER NOT NULL, `external_subtitle_uri` TEXT, `external_subtitle_name` TEXT, `resize_mode_name` TEXT NOT NULL, `is_favorite` INTEGER NOT NULL, `play_count` INTEGER NOT NULL, `last_played_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`video_key`))",
+        "fields": [
+          {
+            "fieldPath": "videoKey",
+            "columnName": "video_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uriOrPath",
+            "columnName": "uri_or_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastPositionMs",
+            "columnName": "last_position_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "duration_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "playbackSpeed",
+            "columnName": "playback_speed",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subtitleOffsetMs",
+            "columnName": "subtitle_offset_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "externalSubtitleUri",
+            "columnName": "external_subtitle_uri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "externalSubtitleName",
+            "columnName": "external_subtitle_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "resizeModeName",
+            "columnName": "resize_mode_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isFavorite",
+            "columnName": "is_favorite",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "playCount",
+            "columnName": "play_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastPlayedEpochMs",
+            "columnName": "last_played_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "video_key"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_bm_video_playback_is_favorite",
+            "unique": false,
+            "columnNames": [
+              "is_favorite"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_video_playback_is_favorite` ON `${TABLE_NAME}` (`is_favorite`)"
+          },
+          {
+            "name": "index_bm_video_playback_last_played_epoch_ms",
+            "unique": false,
+            "columnNames": [
+              "last_played_epoch_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_bm_video_playback_last_played_epoch_ms` ON `${TABLE_NAME}` (`last_played_epoch_ms`)"
+          }
+        ]
+      },
+      {
+        "tableName": "bm_video_folders",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`tree_uri` TEXT NOT NULL, `display_name` TEXT NOT NULL, `added_epoch_ms` INTEGER NOT NULL, `last_scanned_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`tree_uri`))",
+        "fields": [
+          {
+            "fieldPath": "treeUri",
+            "columnName": "tree_uri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "addedEpochMs",
+            "columnName": "added_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastScannedEpochMs",
+            "columnName": "last_scanned_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "tree_uri"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ed49717a7316faef2442ed9902261b7c')"
+    ]
+  }
+}

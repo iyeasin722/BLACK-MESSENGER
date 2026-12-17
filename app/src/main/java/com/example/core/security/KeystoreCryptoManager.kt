@@ -20,6 +20,8 @@ import javax.inject.Singleton
 @Singleton
 class KeystoreCryptoManager @Inject constructor() {
 
+    private val keyLock = Any()
+
     private val keyStore: KeyStore by lazy {
         KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
     }
@@ -64,9 +66,9 @@ class KeystoreCryptoManager @Inject constructor() {
         true
     }.getOrDefault(false)
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        val existing = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
+    private fun getOrCreateSecretKey(): SecretKey = synchronized(keyLock) {
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
 
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
@@ -83,7 +85,7 @@ class KeystoreCryptoManager @Inject constructor() {
             .build()
 
         keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+        keyGenerator.generateKey()
     }
 
     private companion object {

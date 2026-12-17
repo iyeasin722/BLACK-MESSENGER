@@ -1,9 +1,9 @@
 package com.example.tdlib
 
-import android.content.Context
 import android.os.Build
 import com.example.BuildConfig
-import dagger.hilt.android.qualifiers.ApplicationContext
+import com.example.core.tdlib.config.TdLibStorageLayout
+import com.example.core.tdlib.jni.TdLibNativeBridge
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.Animations
@@ -142,11 +142,9 @@ interface TdLibEnvironmentProvider {
 
 @Singleton
 class AndroidTdLibEnvironmentProvider @Inject constructor(
-    @ApplicationContext private val context: Context
+    private val storageLayout: TdLibStorageLayout,
+    private val nativeBridge: TdLibNativeBridge
 ) : TdLibEnvironmentProvider {
-
-    private val rootDir = JavaFile(context.filesDir, "tdlib_isolated")
-    private val multiAccountRoot = JavaFile(context.filesDir, "tdlib_accounts")
 
     override val apiId: Int
         get() = BuildConfig.TELEGRAM_API_ID.toIntOrNull() ?: 0
@@ -154,35 +152,24 @@ class AndroidTdLibEnvironmentProvider @Inject constructor(
     override val apiHash: String
         get() = BuildConfig.TELEGRAM_API_HASH.trim()
 
-    override val databaseDir: JavaFile = JavaFile(rootDir, "db")
-    override val filesDir: JavaFile = JavaFile(rootDir, "files")
-    override val stagingDir: JavaFile = JavaFile(rootDir, "staging")
+    override val databaseDir: JavaFile
+        get() = storageLayout.defaultDatabaseDir
 
-    override fun databaseDirFor(accountId: String): JavaFile {
-        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
-            return databaseDir
-        }
-        return JavaFile(JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)), "db")
-    }
+    override val filesDir: JavaFile
+        get() = storageLayout.defaultFilesDir
 
-    override fun filesDirFor(accountId: String): JavaFile {
-        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
-            return filesDir
-        }
-        return JavaFile(JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)), "files")
-    }
+    override val stagingDir: JavaFile
+        get() = storageLayout.stagingDir
+
+    override fun databaseDirFor(accountId: String): JavaFile =
+        storageLayout.databaseDirFor(accountId)
+
+    override fun filesDirFor(accountId: String): JavaFile =
+        storageLayout.filesDirFor(accountId)
 
     override fun deleteAccountDirectories(accountId: String) {
-        if (accountId.isBlank() || accountId == TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID) {
-            databaseDir.deleteRecursively()
-            filesDir.deleteRecursively()
-        } else {
-            JavaFile(multiAccountRoot, sanitizeAccountDir(accountId)).deleteRecursively()
-        }
+        storageLayout.deleteAccountDirectories(accountId)
     }
-
-    private fun sanitizeAccountDir(accountId: String): String =
-        accountId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
     override val deviceModel: String
         get() = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
@@ -196,12 +183,7 @@ class AndroidTdLibEnvironmentProvider @Inject constructor(
     override val systemLanguageCode: String
         get() = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
 
-    override fun ensureNativeLibraryLoaded(): Boolean {
-        return runCatching {
-            System.loadLibrary("tdjsonjava")
-            true
-        }.getOrDefault(false)
-    }
+    override fun ensureNativeLibraryLoaded(): Boolean = nativeBridge.ensureLoaded()
 }
 
 interface TdLibSessionDriver {
@@ -439,8 +421,11 @@ interface TdLibSessionDriverFactory {
 }
 
 @Singleton
-class TdlCoroutinesDriverFactory @Inject constructor() : TdLibSessionDriverFactory {
-    override fun create(): TdLibSessionDriver = TdlCoroutinesSessionDriver(TdlClient.create())
+class TdlCoroutinesDriverFactory @Inject constructor(
+    private val nativeBridge: TdLibNativeBridge
+) : TdLibSessionDriverFactory {
+    override fun create(): TdLibSessionDriver =
+        TdlCoroutinesSessionDriver(nativeBridge.createClient())
 }
 
 class TdlCoroutinesSessionDriver(

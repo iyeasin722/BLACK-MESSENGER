@@ -1,7 +1,6 @@
 package com.example.tdlib
 
 import com.example.core.security.TdLibEncryptionKeyProvider
-import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.AuthorizationStateClosed
@@ -46,14 +45,12 @@ class TelegramClient private constructor(
     @Inject
     constructor(
         environment: TdLibEnvironmentProvider,
-        encryptionKeyProvider: TdLibEncryptionKeyProvider
+        encryptionKeyProvider: TdLibEncryptionKeyProvider,
+        driverFactory: TdLibSessionDriverFactory
     ) : this(
         environment = environment,
         encryptionKeyProvider = encryptionKeyProvider,
-        driverFactory = object : TdLibSessionDriverFactory {
-            override fun create(): TdLibSessionDriver =
-                TdlCoroutinesSessionDriver(TdlClient.create())
-        },
+        driverFactory = driverFactory,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     )
 
@@ -274,17 +271,21 @@ class TelegramClient private constructor(
                         val dbDir = environment.databaseDirFor(currentAccountId).apply { mkdirs() }
                         val filesDir = environment.filesDirFor(currentAccountId).apply { mkdirs() }
                         val dbKey = encryptionKeyProvider.getOrCreateTdLibDbEncryptionKey()
-                        val res = driver.setTdlibParameters(
-                            databaseDirectory = dbDir.absolutePath,
-                            filesDirectory = filesDir.absolutePath,
-                            databaseEncryptionKey = dbKey,
-                            apiId = environment.apiId,
-                            apiHash = environment.apiHash,
-                            systemLanguageCode = environment.systemLanguageCode,
-                            deviceModel = environment.deviceModel,
-                            systemVersion = environment.systemVersion,
-                            applicationVersion = environment.applicationVersion
-                        )
+                        val res = try {
+                            driver.setTdlibParameters(
+                                databaseDirectory = dbDir.absolutePath,
+                                filesDirectory = filesDir.absolutePath,
+                                databaseEncryptionKey = dbKey,
+                                apiId = environment.apiId,
+                                apiHash = environment.apiHash,
+                                systemLanguageCode = environment.systemLanguageCode,
+                                deviceModel = environment.deviceModel,
+                                systemVersion = environment.systemVersion,
+                                applicationVersion = environment.applicationVersion
+                            )
+                        } finally {
+                            dbKey.fill(0)
+                        }
                         if (res is TdlResult.Failure) {
                             _authState.value = TdLibAuthState.Error(
                                 "SetTdlibParameters failed (${res.code}): ${res.message}"

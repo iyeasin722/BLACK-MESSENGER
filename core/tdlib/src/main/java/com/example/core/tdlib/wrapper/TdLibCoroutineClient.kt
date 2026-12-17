@@ -101,7 +101,7 @@ interface TdLibClientTransport {
     suspend fun close(): TdlResult<Ok>
 }
 
-interface TdLibClientTransportFactory {
+fun interface TdLibClientTransportFactory {
     fun create(): TdLibClientTransport
 }
 
