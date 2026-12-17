@@ -1,19 +1,29 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="tdlib_isolated" />
+        <exclude domain="file" path="tdlib_accounts" />
+        <exclude domain="file" path="datastore" />
+        <exclude domain="database" path="black_messenger.db" />
+        <exclude domain="database" path="black_messenger.db-wal" />
+        <exclude domain="database" path="black_messenger.db-shm" />
+        <exclude domain="database" path="black_messenger.db-journal" />
+        <exclude domain="database" path="telegram_mode_secure.db" />
+        <exclude domain="database" path="telegram_mode_secure.db-wal" />
+        <exclude domain="database" path="telegram_mode_secure.db-shm" />
+        <exclude domain="database" path="telegram_mode_secure.db-journal" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="tdlib_isolated" />
+        <exclude domain="file" path="tdlib_accounts" />
+        <exclude domain="file" path="datastore" />
+        <exclude domain="database" path="black_messenger.db" />
+        <exclude domain="database" path="black_messenger.db-wal" />
+        <exclude domain="database" path="black_messenger.db-shm" />
+        <exclude domain="database" path="black_messenger.db-journal" />
+        <exclude domain="database" path="telegram_mode_secure.db" />
+        <exclude domain="database" path="telegram_mode_secure.db-wal" />
+        <exclude domain="database" path="telegram_mode_secure.db-shm" />
+        <exclude domain="database" path="telegram_mode_secure.db-journal" />
     </device-transfer>
-    -->
 </data-extraction-rules>

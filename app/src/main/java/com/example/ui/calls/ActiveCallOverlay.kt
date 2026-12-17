@@ -6,9 +6,17 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,7 +43,6 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Headset
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Star
@@ -76,9 +83,10 @@ import androidx.core.content.ContextCompat
 import com.example.core.designsystem.BlackMonogramTile
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
+import com.example.ui.theme.BlackVoid
 import com.example.ui.theme.LocalBlackExtendedColors
 import com.example.voip.CallAudioOutputRoute
-import io.github.pytgcalls.devices.JavaVideoCapturerModule
+import com.example.voip.NtgCallsEglGuard
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.TextureViewRenderer
@@ -164,12 +172,15 @@ fun ActiveCallOverlay(
         }
     }
 
-    val topGlowColor = when (call.phase) {
-        TelegramCallPhase.ACTIVE -> Color(0xFF0A2422)
-        TelegramCallPhase.RINGING_INCOMING -> Color(0xFF0C2233)
-        TelegramCallPhase.ERROR -> Color(0xFF281018)
-        else -> Color(0xFF0B192C)
-    }
+    val emojiBorderColor by animateColorAsState(
+        targetValue = if (call.phase == TelegramCallPhase.ACTIVE) {
+            ext.success.copy(alpha = 0.52f)
+        } else {
+            ext.cyanAccent.copy(alpha = 0.50f)
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "call_emoji_border_color"
+    )
 
     fun triggerAcceptWithPermissions() {
         val needed = buildList {
@@ -191,22 +202,14 @@ fun ActiveCallOverlay(
         modifier = Modifier
             .fillMaxSize()
             .testTag("active_call_overlay"),
-        color = Color(0xFF05080F)
+        color = BlackVoid
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Telegram-inspired full-screen layered gradient canvas
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                topGlowColor,
-                                Color(0xFF060B14),
-                                Color(0xFF0A1420)
-                            )
-                        )
-                    )
+            // Animated obsidian + phase-aware ambient glow backdrop
+            CallAmbientBackdropPulse(
+                phase = call.phase,
+                isReconnecting = call.isReconnecting,
+                modifier = Modifier.fillMaxSize()
             )
 
             // Remote + local PiP WebRTC video renderers when video is active
@@ -218,17 +221,23 @@ fun ActiveCallOverlay(
                 AndroidView(
                     factory = { ctx ->
                         TextureViewRenderer(ctx).apply {
-                            runCatching {
-                                init(JavaVideoCapturerModule.getSharedEGLContext(), null)
+                            val initialized = runCatching {
+                                val sharedEgl = NtgCallsEglGuard.ensureSharedEglContext(ctx).getOrThrow()
+                                init(sharedEgl, null)
                                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                                 setEnableHardwareScaler(true)
                                 setMirror(false)
+                            }.isSuccess
+                            if (initialized) {
+                                remoteRenderer = this
                             }
-                            remoteRenderer = this
                         }
                     },
                     onRelease = { view ->
-                        if (remoteRenderer === view) remoteRenderer = null
+                        if (remoteRenderer === view) {
+                            remoteRenderer = null
+                            onAttachVideoSinks(localRenderer, null)
+                        }
                         runCatching { view.release() }
                     },
                     modifier = Modifier
@@ -275,20 +284,26 @@ fun ActiveCallOverlay(
                         AndroidView(
                             factory = { ctx ->
                                 TextureViewRenderer(ctx).apply {
-                                    runCatching {
-                                        init(JavaVideoCapturerModule.getSharedEGLContext(), null)
+                                    val initialized = runCatching {
+                                        val sharedEgl = NtgCallsEglGuard.ensureSharedEglContext(ctx).getOrThrow()
+                                        init(sharedEgl, null)
                                         setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                                         setEnableHardwareScaler(true)
                                         setMirror(call.isUsingFrontCamera)
+                                    }.isSuccess
+                                    if (initialized) {
+                                        localRenderer = this
                                     }
-                                    localRenderer = this
                                 }
                             },
                             update = { view ->
                                 runCatching { view.setMirror(call.isUsingFrontCamera) }
                             },
                             onRelease = { view ->
-                                if (localRenderer === view) localRenderer = null
+                                if (localRenderer === view) {
+                                    localRenderer = null
+                                    onAttachVideoSinks(null, remoteRenderer)
+                                }
                                 runCatching { view.release() }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -322,41 +337,30 @@ fun ActiveCallOverlay(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(
+                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 400f)
+                                ),
                             horizontalArrangement = if (call.emojis.isNotEmpty()) Arrangement.SpaceBetween else Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.White.copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lock,
-                                        contentDescription = "End-to-End Encrypted",
-                                        tint = ext.success,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "TELEGRAM E2E VOIP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.90f),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                            CallEncryptionHeaderBadge(phase = call.phase)
 
-                            if (call.emojis.isNotEmpty()) {
+                            AnimatedVisibility(
+                                visible = call.emojis.isNotEmpty(),
+                                enter = fadeIn(tween(260)) + scaleIn(
+                                    initialScale = 0.78f,
+                                    animationSpec = spring(dampingRatio = 0.64f, stiffness = 380f)
+                                ),
+                                exit = fadeOut(tween(180))
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = Color.Black.copy(alpha = 0.48f),
-                                    border = BorderStroke(1.dp, ext.cyanAccent.copy(alpha = 0.42f)),
+                                    border = BorderStroke(1.dp, emojiBorderColor),
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .testTag("call_emoji_verification")
                                         .clickable { showEmojiHelp = !showEmojiHelp }
                                 ) {
@@ -447,8 +451,25 @@ fun ActiveCallOverlay(
                         }
                     }
 
-                    // Bottom Call Action Bar (always anchored in viewport)
-                    when (call.phase) {
+                    // Bottom Call Action Bar (always anchored in viewport, animated across phase transitions)
+                    AnimatedContent(
+                        targetState = call.phase,
+                        contentKey = { phase ->
+                            when (phase) {
+                                TelegramCallPhase.RINGING_INCOMING -> "incoming"
+                                TelegramCallPhase.ENDED, TelegramCallPhase.ERROR -> "terminal"
+                                else -> "controls"
+                            }
+                        },
+                        transitionSpec = {
+                            (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 8 }) togetherWith
+                                fadeOut(tween(160))
+                        },
+                        contentAlignment = Alignment.BottomCenter,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "call_bottom_bar_transition"
+                    ) { phase ->
+                        when (phase) {
                         TelegramCallPhase.RINGING_INCOMING -> {
                             IncomingCallSwipeBar(
                                 isVideo = call.isVideo,
@@ -572,6 +593,7 @@ fun ActiveCallOverlay(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

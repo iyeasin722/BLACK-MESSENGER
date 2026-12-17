@@ -44,8 +44,11 @@ enum class ChatFeedFilter(val label: String) {
 
 data class HomeUiState(
     val searchQuery: String = "",
+    val selectedMode: HomeWorkspaceMode = HomeWorkspaceMode.ALL,
     val selectedFilter: ChatFeedFilter = ChatFeedFilter.ALL,
     val recentChats: List<ChatSummary> = emptyList(),
+    val secretChats: List<ChatSummary> = emptyList(),
+    val secretChatCount: Int = 0,
     val publicSearchResults: List<ChatSummary> = emptyList(),
     val isSearchingPublic: Boolean = false,
     val totalUnreadCount: Int = 0,
@@ -74,6 +77,7 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    private val selectedMode = MutableStateFlow(HomeWorkspaceMode.ALL)
     private val selectedFilter = MutableStateFlow(ChatFeedFilter.ALL)
     private val selectedFolderId = MutableStateFlow<Int?>(null)
     private val publicResults = MutableStateFlow<List<ChatSummary>>(emptyList())
@@ -164,11 +168,19 @@ class HomeViewModel @Inject constructor(
         val dedupedPublic = publicChats.filterNot { it.id in existingIds }
 
         val activeTdCount = tdTransfers.count { it.isActive }
+        val secretList = allChats.filter { chat ->
+            !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret) &&
+                (query.isBlank() ||
+                    chat.title.contains(query, ignoreCase = true) ||
+                    chat.lastMessagePreview.contains(query, ignoreCase = true))
+        }
 
         HomeUiState(
             searchQuery = query,
             selectedFilter = filter,
             recentChats = filteredChats,
+            secretChats = secretList,
+            secretChatCount = allChats.count { !it.isArchived && (it.chatType == ChatType.SECRET || it.isSecret) },
             publicSearchResults = dedupedPublic,
             isSearchingPublic = searchingPub,
             totalUnreadCount = allChats.filterNot { it.isArchived }.sumOf { it.unreadCount },
@@ -187,6 +199,8 @@ class HomeViewModel @Inject constructor(
             selectedFolderId = folderId,
             activeStoryCircles = storyCircles
         )
+    }.combine(selectedMode) { base, mode ->
+        base.copy(selectedMode = mode)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -216,6 +230,10 @@ class HomeViewModel @Inject constructor(
                 .onFailure { publicResults.value = emptyList() }
             isSearchingPublic.value = false
         }
+    }
+
+    fun selectWorkspaceMode(mode: HomeWorkspaceMode) {
+        selectedMode.value = mode
     }
 
     fun selectFilter(filter: ChatFeedFilter) {

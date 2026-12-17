@@ -2,23 +2,23 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Telegram-Aligned BLACK Dark Palette ("AMOLED Night + Telegram Sky Cyan")
-val BlackVoid = Color(0xFF0A0E14)
-val GraphiteBase = Color(0xFF131A22)
-val GraphiteElevated = Color(0xFF1A232E)
-val GraphiteHighlight = Color(0xFF222E3D)
-val GraphiteBorder = Color(0xFF232F3E)
+// BLACK MESSENGER Signature Dark Palette ("Obsidian Black, Dark Grey & Electric Cyan")
+val BlackVoid = Color(0xFF050505)
+val GraphiteBase = Color(0xFF121212)
+val GraphiteElevated = Color(0xFF1B1B1F)
+val GraphiteHighlight = Color(0xFF242429)
+val GraphiteBorder = Color(0xFF26262C)
 
-val ElectricCyan = Color(0xFF29B6F6)
+val ElectricCyan = Color(0xFF06B6D4)
 val CyanSoft = Color(0xFF67E8F9)
-val CyanDeepTint = Color(0xFF0B293D)
-val OutgoingDarkSurface = Color(0xFF1A4B6E)
+val CyanDeepTint = Color(0xFF07252C)
+val OutgoingDarkSurface = Color(0xFF0C3640)
 
 val TelegramIceBlue = Color(0xFF2AABEE)
-val TelegramIceTint = Color(0xFF102A3F)
+val TelegramIceTint = Color(0xFF0A2433)
 
-val PureSignalWhite = Color(0xFFF3F6FA)
-val GraphiteMuted = Color(0xFF8A9AA9)
+val PureSignalWhite = Color(0xFFF5F7FA)
+val GraphiteMuted = Color(0xFF8E949E)
 
 // Telegram-Aligned Light Palette ("Crisp White + Telegram Blue")
 val DaylightCanvas = Color(0xFFF4F6F9)

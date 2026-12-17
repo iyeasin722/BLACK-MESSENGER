@@ -115,6 +115,8 @@ fun HomeScreen(
     hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onOpenChats: () -> Unit,
+    onOpenTelegramSection: () -> Unit = onOpenChats,
+    onOpenBlackSection: () -> Unit = {},
     onOpenTelegramAuth: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
@@ -133,6 +135,9 @@ fun HomeScreen(
         state = state,
         hasFloatingBottomBar = hasFloatingBottomBar,
         onOpenDrawer = onOpenDrawer,
+        onSelectWorkspaceMode = viewModel::selectWorkspaceMode,
+        onOpenTelegramSection = onOpenTelegramSection,
+        onOpenBlackSection = onOpenBlackSection,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onSelectFilter = viewModel::selectFilter,
         onSelectCloudFolder = viewModel::selectCloudFolder,
@@ -171,6 +176,9 @@ fun HomeContent(
     state: HomeUiState,
     hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
+    onSelectWorkspaceMode: (HomeWorkspaceMode) -> Unit = {},
+    onOpenTelegramSection: () -> Unit = {},
+    onOpenBlackSection: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (ChatFeedFilter) -> Unit,
     onSelectCloudFolder: (Int?) -> Unit = {},
@@ -344,15 +352,13 @@ fun HomeContent(
                     }
                 )
 
-                // Telegram Underlined Folder Tab Bar
-                TelegramFolderTabStrip(
-                    selectedFilter = state.selectedFilter,
-                    totalUnreadCount = state.totalUnreadCount,
-                    cloudFolders = state.chatFolders,
-                    selectedCloudFolderId = state.selectedFolderId,
-                    onSelectFilter = onSelectFilter,
-                    onSelectCloudFolder = onSelectCloudFolder
+                HomeModeSelectorBar(
+                    selectedMode = state.selectedMode,
+                    unreadCount = state.totalUnreadCount,
+                    secretChatCount = state.secretChatCount,
+                    onSelectMode = onSelectWorkspaceMode
                 )
+                HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
             }
         },
         floatingActionButton = {
@@ -445,13 +451,34 @@ fun HomeContent(
                     }
                 }
 
-                if (tgReady && state.activeStoryCircles.isNotEmpty() && state.searchQuery.isBlank()) {
+                if (tgReady &&
+                    state.activeStoryCircles.isNotEmpty() &&
+                    state.searchQuery.isBlank() &&
+                    state.selectedMode != HomeWorkspaceMode.BLACK
+                ) {
                     item(key = "home_stories_rail") {
                         TelegramStoriesRail(
                             circles = state.activeStoryCircles,
                             onSelectCircle = { circle -> activeStoryCircleChatId = circle.chatId }
                         )
                         HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                    }
+                }
+
+                if (state.searchQuery.isBlank()) {
+                    item(key = "home_dual_mode_spotlight") {
+                        HomeDualModeSpotlightRow(
+                            selectedMode = state.selectedMode,
+                            unreadCount = state.totalUnreadCount,
+                            activeUploadCount = totalPendingUploads,
+                            secretChatCount = state.secretChatCount,
+                            connectionLabel = state.tdLibConnectionState.label,
+                            isTelegramReady = tgReady,
+                            onSelectTelegramMode = { onSelectWorkspaceMode(HomeWorkspaceMode.TELEGRAM) },
+                            onSelectBlackMode = { onSelectWorkspaceMode(HomeWorkspaceMode.BLACK) },
+                            onOpenTelegramSection = onOpenTelegramSection,
+                            onOpenBlackSection = onOpenBlackSection
+                        )
                     }
                 }
 
@@ -505,67 +532,171 @@ fun HomeContent(
                     }
                 }
 
-                if (state.recentChats.isEmpty()) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 28.dp, vertical = 56.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
+                if (state.selectedMode == HomeWorkspaceMode.BLACK) {
+                    item(key = "home_black_console") {
+                        HomeBlackModeConsole(
+                            activeUploadCount = totalPendingUploads,
+                            secretChatCount = state.secretChatCount,
+                            onOpenBlackSection = onOpenBlackSection,
+                            onOpenSecretContacts = onOpenSecretContacts,
+                            onOpenVideoPlayer = onOpenVideoPlayer,
+                            onOpenCalls = onOpenCalls,
+                            onOpenSavedMessages = onOpenSavedMessages,
+                            onOpenUploadManager = onOpenUploadManager,
+                            onOpenArchitecture = onOpenArchitecture
+                        )
+                    }
+                    if (state.secretChats.isEmpty()) {
+                        item(key = "home_black_secret_empty") {
+                            Column(
                                 modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.cyanAccent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Forum,
-                                    contentDescription = null,
-                                    tint = ext.cyanAccent,
-                                    modifier = Modifier.size(34.dp)
+                                Text(
+                                    text = "No secret chats yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
                                 )
-                            }
-                            Text(
-                                text = if (!tgReady) "Welcome to BLACK MESSENGER" else "No chats yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = when {
-                                    !tgReady -> "Sign in with your Telegram phone number to load your chats, groups, and channels."
-                                    state.searchQuery.isNotBlank() -> "No chats matching \"${state.searchQuery}\"."
-                                    else -> "Tap the pencil button below to message a contact or start a secret chat."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.subtleText
-                            )
-                            Button(
-                                onClick = if (!tgReady) onOpenTelegramAuth else onOpenContacts,
-                                shape = RoundedCornerShape(20.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ext.cyanAccent,
-                                    contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                                Text(
+                                    text = "Secret chats use device-only MTProto encryption and stay off Telegram cloud servers.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText
                                 )
-                            ) {
-                                Text(if (!tgReady) "Start Messaging" else "Browse Contacts", fontWeight = FontWeight.Bold)
+                                Button(
+                                    onClick = onOpenSecretContacts,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ext.cyanAccent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("home_black_start_secret_btn")
+                                ) {
+                                    Text("Start Secret Chat", fontWeight = FontWeight.Bold)
+                                }
                             }
+                        }
+                    } else {
+                        items(state.secretChats, key = { "secret_${it.id}" }) { chat ->
+                            BlackSignalCard(
+                                chat = chat,
+                                showTypeTag = true,
+                                onClick = { onOpenChat(chat) },
+                                onLongClick = { actionTargetChat = chat },
+                                onActionsClick = { actionTargetChat = chat },
+                                actionsTestTag = "home_secret_chat_actions_btn_${chat.id}",
+                                modifier = Modifier.testTag("home_secret_chat_${chat.id}")
+                            )
                         }
                     }
                 } else {
-                    items(state.recentChats, key = { it.id }) { chat ->
-                        BlackSignalCard(
-                            chat = chat,
-                            showTypeTag = false,
-                            onClick = { onOpenChat(chat) },
-                            onLongClick = { actionTargetChat = chat },
-                            onActionsClick = { actionTargetChat = chat },
-                            actionsTestTag = "home_chat_actions_btn_${chat.id}",
-                            modifier = Modifier.testTag("home_recent_chat_${chat.id}")
+                    if (state.selectedMode == HomeWorkspaceMode.TELEGRAM && state.searchQuery.isBlank()) {
+                        item(key = "home_telegram_shortcut") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.telegram_mode_subtitle),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.telegramAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onOpenTelegramSection,
+                                    modifier = Modifier.testTag("home_open_telegram_section_btn")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.home_open_telegram_section),
+                                        color = ext.telegramAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "home_folder_tabs") {
+                        TelegramFolderTabStrip(
+                            selectedFilter = state.selectedFilter,
+                            totalUnreadCount = state.totalUnreadCount,
+                            cloudFolders = state.chatFolders,
+                            selectedCloudFolderId = state.selectedFolderId,
+                            onSelectFilter = onSelectFilter,
+                            onSelectCloudFolder = onSelectCloudFolder
                         )
+                    }
+
+                    if (state.recentChats.isEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Forum,
+                                        contentDescription = null,
+                                        tint = ext.cyanAccent,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (!tgReady) "Welcome to BLACK MESSENGER" else "No chats yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        !tgReady -> "Sign in with your Telegram phone number to load your chats, groups, and channels."
+                                        state.searchQuery.isNotBlank() -> "No chats matching \"${state.searchQuery}\"."
+                                        else -> "Tap the pencil button below to message a contact or start a secret chat."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.subtleText
+                                )
+                                Button(
+                                    onClick = if (!tgReady) onOpenTelegramAuth else onOpenContacts,
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ext.cyanAccent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                ) {
+                                    Text(if (!tgReady) "Start Messaging" else "Browse Contacts", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.recentChats, key = { it.id }) { chat ->
+                            BlackSignalCard(
+                                chat = chat,
+                                showTypeTag = false,
+                                onClick = { onOpenChat(chat) },
+                                onLongClick = { actionTargetChat = chat },
+                                onActionsClick = { actionTargetChat = chat },
+                                actionsTestTag = "home_chat_actions_btn_${chat.id}",
+                                modifier = Modifier.testTag("home_recent_chat_${chat.id}")
+                            )
+                        }
                     }
                 }
 

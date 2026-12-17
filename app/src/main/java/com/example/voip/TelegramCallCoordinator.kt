@@ -1,6 +1,7 @@
 package com.example.voip
 
 import android.content.Context
+import android.os.SystemClock
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.tdlib.TelegramRepository
@@ -35,6 +36,7 @@ class TelegramCallCoordinator @Inject constructor(
     private var collectorJob: Job? = null
 
     private var serviceStartedForCallId: Int? = null
+    private var lastServiceStartRequestMs: Long = 0L
     private var lastNotificationState: CoordinatorKey? = null
 
     private data class CoordinatorKey(
@@ -65,9 +67,10 @@ class TelegramCallCoordinator @Inject constructor(
             call.phase == TelegramCallPhase.ENDED ||
             call.phase == TelegramCallPhase.ERROR
         ) {
-            if (serviceStartedForCallId != null) {
+            if (serviceStartedForCallId != null || TelegramCallForegroundService.isServiceActive) {
                 TelegramCallForegroundService.stop(context)
                 serviceStartedForCallId = null
+                lastServiceStartRequestMs = 0L
             }
             if (lastNotificationState != null) {
                 notificationHelper.cancelCallNotification()
@@ -116,13 +119,24 @@ class TelegramCallCoordinator @Inject constructor(
         }
 
         val key = keyFor(effectiveCall)
-        if (serviceStartedForCallId == effectiveCall.callId && lastNotificationState == key) {
-            return
+        if (serviceStartedForCallId == effectiveCall.callId) {
+            if (lastNotificationState == key) {
+                return
+            }
+            if (!TelegramCallForegroundService.isServiceActive &&
+                (SystemClock.elapsedRealtime() - lastServiceStartRequestMs) < IN_FLIGHT_START_WINDOW_MS
+            ) {
+                // Service start is already queued; it will read the latest activeCall state and
+                // observe subsequent updates once created without stacking another FGS timer.
+                lastNotificationState = key
+                return
+            }
         }
 
         val startResult = TelegramCallForegroundService.startOrUpdate(context)
         if (startResult.isSuccess) {
             serviceStartedForCallId = effectiveCall.callId
+            lastServiceStartRequestMs = SystemClock.elapsedRealtime()
             lastNotificationState = key
         } else {
             // Android 12+ Background FGS restriction fallback: keep CallStyle notification visible cleanly.
@@ -146,4 +160,8 @@ class TelegramCallCoordinator @Inject constructor(
         isReconnecting = call.isReconnecting,
         audioRoute = call.audioRoute
     )
+
+    companion object {
+        private const val IN_FLIGHT_START_WINDOW_MS = 3_000L
+    }
 }

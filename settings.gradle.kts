@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "BlackMessenger"
 
 include(":app")
+include(":core:tdlib")

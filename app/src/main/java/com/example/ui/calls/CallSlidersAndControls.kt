@@ -1,14 +1,23 @@
 package com.example.ui.calls
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.StartOffsetType
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +29,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -41,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -92,49 +102,75 @@ internal fun CallAvatarPulseStage(
     val ext = LocalBlackExtendedColors.current
     val transition = rememberInfiniteTransition(label = "tg_call_avatar_pulse")
 
-    val waveProgress1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_1"
-    )
-    val waveProgress2 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 2200,
-                delayMillis = 1100,
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_2"
-    )
+    val breathTarget = when {
+        call.phase == TelegramCallPhase.RINGING_INCOMING -> 1.052f
+        call.phase == TelegramCallPhase.EXCHANGING_KEYS -> 1.028f
+        call.phase == TelegramCallPhase.ACTIVE && !call.isReconnecting -> 1.018f
+        else -> 1.036f
+    }
+    val breathDurationMs = when (call.phase) {
+        TelegramCallPhase.RINGING_INCOMING -> 975
+        TelegramCallPhase.EXCHANGING_KEYS -> 1100
+        TelegramCallPhase.ACTIVE -> 1600
+        else -> 1300
+    }
     val breathScale by transition.animateFloat(
         initialValue = 1f,
-        targetValue = if (call.phase == TelegramCallPhase.ACTIVE) 1.025f else 1.06f,
+        targetValue = breathTarget,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = breathDurationMs, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "breath_scale"
     )
+    val keyBorderPulse by transition.animateFloat(
+        initialValue = 0.34f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 860, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "key_border_pulse"
+    )
 
-    val ringColor = when (call.phase) {
-        TelegramCallPhase.ACTIVE -> ext.success
-        TelegramCallPhase.RINGING_INCOMING -> ext.success
+    val phasePopScale = remember { Animatable(1f) }
+    var lastPopPhase by remember { mutableStateOf(call.phase) }
+    LaunchedEffect(call.phase) {
+        val shouldPop = lastPopPhase != call.phase &&
+            (call.phase == TelegramCallPhase.EXCHANGING_KEYS || call.phase == TelegramCallPhase.ACTIVE)
+        lastPopPhase = call.phase
+        if (shouldPop) {
+            phasePopScale.snapTo(0.94f)
+            phasePopScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.58f, stiffness = 360f)
+            )
+        }
+    }
+
+    val targetRingColor = when {
+        call.isReconnecting -> ext.warning
+        call.phase == TelegramCallPhase.ACTIVE -> ext.success
+        call.phase == TelegramCallPhase.RINGING_INCOMING -> ext.success
+        call.phase == TelegramCallPhase.EXCHANGING_KEYS -> ext.cyanAccent
         else -> ext.cyanAccent
     }
-    val isConnectingOrRinging = call.phase != TelegramCallPhase.ACTIVE
-    val rippleStageDp = if (compact) 128.dp else 188.dp
+    val secondaryRingColor = when {
+        call.isReconnecting -> ext.cyanAccent
+        call.phase == TelegramCallPhase.RINGING_INCOMING -> ext.cyanAccent
+        call.phase == TelegramCallPhase.EXCHANGING_KEYS -> ext.success
+        else -> ext.telegramAccent
+    }
+    val ringColor by animateColorAsState(
+        targetValue = targetRingColor,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "avatar_ring_color"
+    )
+
+    val rippleStageDp = if (compact) 138.dp else 212.dp
     val avatarHaloDp = if (compact) 94.dp else 134.dp
     val monogramSizeDp = if (compact) 84 else 120
-    val rippleBaseDp = if (compact) 88f else 128f
-    val rippleExpandDp = if (compact) 38f else 56f
+    val innerRadiusFraction = avatarHaloDp.value / rippleStageDp.value
 
     Column(
         modifier = modifier,
@@ -146,35 +182,56 @@ internal fun CallAvatarPulseStage(
                 modifier = Modifier.size(rippleStageDp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isConnectingOrRinging) {
-                    RippleRing(
-                        progress = waveProgress1,
-                        color = ringColor,
-                        baseSizeDp = rippleBaseDp,
-                        maxExpandDp = rippleExpandDp
-                    )
-                    RippleRing(
-                        progress = waveProgress2,
-                        color = ringColor,
-                        baseSizeDp = rippleBaseDp,
-                        maxExpandDp = rippleExpandDp
-                    )
-                }
+                CallAvatarAnimationRing(
+                    phase = call.phase,
+                    isReconnecting = call.isReconnecting,
+                    primaryColor = targetRingColor,
+                    secondaryColor = secondaryRingColor,
+                    innerRadiusFraction = innerRadiusFraction,
+                    modifier = Modifier.fillMaxSize()
+                )
 
+                val combinedScale = breathScale * phasePopScale.value
                 Box(
                     modifier = Modifier
                         .size(avatarHaloDp)
-                        .scale(breathScale)
-                        .clip(CircleShape)
-                        .background(ringColor.copy(alpha = 0.14f))
-                        .border(2.dp, ringColor.copy(alpha = 0.55f), CircleShape)
-                        .testTag("call_peer_avatar"),
+                        .graphicsLayer {
+                            scaleX = combinedScale
+                            scaleY = combinedScale
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    BlackMonogramTile(
-                        name = call.peerName,
-                        sizeDp = monogramSizeDp,
-                        photoPath = call.peerPhotoPath
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(ringColor.copy(alpha = 0.14f))
+                            .border(
+                                width = if (call.phase == TelegramCallPhase.EXCHANGING_KEYS) 2.2.dp else 2.dp,
+                                color = ringColor.copy(
+                                    alpha = if (call.phase == TelegramCallPhase.EXCHANGING_KEYS) {
+                                        keyBorderPulse
+                                    } else {
+                                        0.58f
+                                    }
+                                ),
+                                shape = CircleShape
+                            )
+                            .testTag("call_peer_avatar"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BlackMonogramTile(
+                            name = call.peerName,
+                            sizeDp = monogramSizeDp,
+                            photoPath = call.peerPhotoPath
+                        )
+                    }
+
+                    KeyExchangeAvatarBadge(
+                        visible = call.phase == TelegramCallPhase.EXCHANGING_KEYS,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
                     )
                 }
             }
@@ -215,23 +272,37 @@ internal fun CallAvatarPulseStage(
             }
         }
 
-        val statusAccent = when {
+        val targetStatusAccent = when {
             call.isReconnecting -> ext.warning
             call.phase == TelegramCallPhase.ACTIVE -> ext.success
+            call.phase == TelegramCallPhase.RINGING_INCOMING -> ext.success
             else -> ext.cyanAccent
         }
+        val statusAccent by animateColorAsState(
+            targetValue = targetStatusAccent,
+            animationSpec = tween(durationMillis = 300),
+            label = "status_accent"
+        )
+        val statusBorderColor = when {
+            call.phase == TelegramCallPhase.EXCHANGING_KEYS -> statusAccent.copy(alpha = keyBorderPulse)
+            call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE -> statusAccent.copy(alpha = 0.42f)
+            call.phase == TelegramCallPhase.RINGING_INCOMING -> statusAccent.copy(alpha = 0.32f)
+            else -> Color.White.copy(alpha = 0.12f)
+        }
+        val statusTextColor by animateColorAsState(
+            targetValue = if (call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE) {
+                statusAccent
+            } else {
+                Color.White.copy(alpha = 0.92f)
+            },
+            animationSpec = tween(durationMillis = 260),
+            label = "status_text_color"
+        )
 
         Surface(
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.42f),
-            border = BorderStroke(
-                1.dp,
-                if (call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE) {
-                    statusAccent.copy(alpha = 0.42f)
-                } else {
-                    Color.White.copy(alpha = 0.12f)
-                }
-            ),
+            border = BorderStroke(1.dp, statusBorderColor),
             modifier = Modifier
                 .semantics(mergeDescendants = true) {}
                 .testTag("call_status_timer")
@@ -245,40 +316,30 @@ internal fun CallAvatarPulseStage(
                     color = statusAccent,
                     isActive = true
                 )
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (call.isReconnecting || call.phase == TelegramCallPhase.ACTIVE) {
-                        statusAccent
-                    } else {
-                        Color.White.copy(alpha = 0.92f)
+                val isTickingTimer = call.phase == TelegramCallPhase.ACTIVE && !call.isReconnecting && timerText != null
+                AnimatedContent(
+                    targetState = statusLabel,
+                    contentKey = { label -> if (isTickingTimer) "active_timer" else label },
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 }) togetherWith
+                            (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 4 })
                     },
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    label = "call_status_label_transition"
+                ) { animatedLabel ->
+                    Text(
+                        text = animatedLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = statusTextColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
-}
-
-@Composable
-private fun RippleRing(
-    progress: Float,
-    color: Color,
-    baseSizeDp: Float,
-    maxExpandDp: Float
-) {
-    val diameter = (baseSizeDp + maxExpandDp * progress).dp
-    val ringAlpha = (1f - progress) * 0.48f
-    Box(
-        modifier = Modifier
-            .size(diameter)
-            .clip(CircleShape)
-            .border(1.6.dp, color.copy(alpha = ringAlpha), CircleShape)
-    )
 }
 
 /**
@@ -302,14 +363,24 @@ internal fun IncomingCallSwipeBar(
     var triggered by remember { mutableStateOf(false) }
 
     val transition = rememberInfiniteTransition(label = "incoming_chevron_pulse")
-    val chevronAlpha by transition.animateFloat(
-        initialValue = 0.30f,
+    val chevronInnerAlpha by transition.animateFloat(
+        initialValue = 0.25f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "incoming_chevrons"
+        label = "incoming_chevrons_inner"
+    )
+    val chevronOuterAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+            initialStartOffset = StartOffset(210, StartOffsetType.FastForward)
+        ),
+        label = "incoming_chevrons_outer"
     )
     val thumbPulse by transition.animateFloat(
         initialValue = 1f,
@@ -319,6 +390,15 @@ internal fun IncomingCallSwipeBar(
             repeatMode = RepeatMode.Reverse
         ),
         label = "incoming_thumb_pulse"
+    )
+    val ringCycle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "incoming_ring_tilt"
     )
 
     Column(
@@ -381,7 +461,7 @@ internal fun IncomingCallSwipeBar(
                 }
             }
 
-            // Directional chevrons on left & right of center handle
+            // Directional chevrons with staggered outward wave
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -389,58 +469,74 @@ internal fun IncomingCallSwipeBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(modifier = Modifier.alpha(chevronAlpha * (1f - progress.coerceAtLeast(0f)))) {
+                Row(modifier = Modifier.graphicsLayer { alpha = 1f - progress.coerceAtLeast(0f) }) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = null,
-                        tint = ext.danger.copy(alpha = 0.9f),
-                        modifier = Modifier.size(20.dp)
+                        tint = ext.danger.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { alpha = chevronOuterAlpha }
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = null,
-                        tint = ext.danger.copy(alpha = 0.55f),
-                        modifier = Modifier.size(20.dp)
+                        tint = ext.danger.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { alpha = chevronInnerAlpha }
                     )
                 }
-                Row(modifier = Modifier.alpha(chevronAlpha * (1f + progress.coerceAtMost(0f)))) {
+                Row(modifier = Modifier.graphicsLayer { alpha = 1f + progress.coerceAtMost(0f) }) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = ext.success.copy(alpha = 0.55f),
-                        modifier = Modifier.size(20.dp)
+                        tint = ext.success.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { alpha = chevronInnerAlpha }
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = ext.success.copy(alpha = 0.9f),
-                        modifier = Modifier.size(20.dp)
+                        tint = ext.success.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { alpha = chevronOuterAlpha }
                     )
                 }
             }
 
-            // Right Accept target (tappable OR slide-right target)
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(thumbSize)
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .testTag("call_accept_btn")
-                    .clickable(enabled = !triggered) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onAccept()
-                    },
-                shape = CircleShape,
-                color = ext.success
+            // Right Accept target (tappable OR slide-right target) with expanding pulse halo
+            Box(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                        contentDescription = "Accept call",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
+                AcceptButtonPulseHalo(
+                    color = ext.success,
+                    modifier = Modifier.size(thumbSize)
+                )
+                Surface(
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .testTag("call_accept_btn")
+                        .clickable(enabled = !triggered) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onAccept()
+                        },
+                    shape = CircleShape,
+                    color = ext.success
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                            contentDescription = "Accept call",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
             }
 
@@ -451,11 +547,15 @@ internal fun IncomingCallSwipeBar(
                 else -> Color.White
             }
             val centerIconTint = if (abs(progress) > 0.25f) Color.White else Color(0xFF070C14)
+            val thumbScale = if (abs(progress) < 0.05f) thumbPulse else 1.05f
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .offset { IntOffset(dragOffsetPx.value.roundToInt(), 0) }
-                    .scale(if (abs(progress) < 0.05f) thumbPulse else 1.05f)
+                    .graphicsLayer {
+                        scaleX = thumbScale
+                        scaleY = thumbScale
+                    }
                     .size(54.dp)
                     .clip(CircleShape)
                     .pointerInput(maxTravelPx) {
@@ -510,7 +610,15 @@ internal fun IncomingCallSwipeBar(
                         },
                         contentDescription = "Swipe right to accept or left to decline",
                         tint = centerIconTint,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                rotationZ = if (abs(progress) < 0.05f && !isVideo) {
+                                    incomingRingTiltDeg(ringCycle)
+                                } else {
+                                    0f
+                                }
+                            }
                     )
                 }
             }

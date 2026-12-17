@@ -82,7 +82,12 @@ import com.example.ui.theme.LocalBlackExtendedColors
 
 @Composable
 fun ChatListScreen(
+    title: String = "Chats",
+    subtitleOverride: String? = null,
     showBackButton: Boolean = true,
+    showMenuButton: Boolean = false,
+    hasFloatingBottomBar: Boolean = false,
+    onOpenDrawer: () -> Unit = {},
     onBack: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenAuth: () -> Unit,
@@ -94,7 +99,12 @@ fun ChatListScreen(
 
     ChatListContent(
         state = state,
+        title = title,
+        subtitleOverride = subtitleOverride,
         showBackButton = showBackButton,
+        showMenuButton = showMenuButton,
+        hasFloatingBottomBar = hasFloatingBottomBar,
+        onOpenDrawer = onOpenDrawer,
         onBack = onBack,
         onOpenChat = onOpenChat,
         onOpenAuth = onOpenAuth,
@@ -116,7 +126,12 @@ fun ChatListScreen(
 @Composable
 fun ChatListContent(
     state: ChatListUiState,
+    title: String = "Chats",
+    subtitleOverride: String? = null,
     showBackButton: Boolean = true,
+    showMenuButton: Boolean = false,
+    hasFloatingBottomBar: Boolean = false,
+    onOpenDrawer: () -> Unit = {},
     onBack: () -> Unit = {},
     onOpenChat: (ChatSummary) -> Unit,
     onOpenAuth: () -> Unit,
@@ -149,8 +164,10 @@ fun ChatListContent(
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 BlackMastheadBar(
-                    title = "Chats",
-                    subtitle = if (state.isConnected) null else state.accountTitle,
+                    title = title,
+                    subtitle = subtitleOverride ?: if (state.isConnected) null else state.accountTitle,
+                    showMenu = showMenuButton,
+                    onMenuClick = onOpenDrawer,
                     showBack = showBackButton,
                     onBack = onBack,
                     backTestTag = "chatlist_back_btn",
@@ -274,6 +291,7 @@ fun ChatListContent(
                 contentColor = if (ext.isDark) Color(0xFF061018) else Color.White,
                 modifier = Modifier
                     .navigationBarsPadding()
+                    .padding(bottom = if (hasFloatingBottomBar) 76.dp else 0.dp)
                     .testTag("chatlist_new_fab")
             ) {
                 Icon(Icons.Filled.Edit, contentDescription = "New message")
@@ -291,7 +309,7 @@ fun ChatListContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
-                contentPadding = PaddingValues(bottom = 92.dp)
+                contentPadding = PaddingValues(bottom = if (hasFloatingBottomBar) 128.dp else 92.dp)
             ) {
                 if (!state.isConnected) {
                     item {

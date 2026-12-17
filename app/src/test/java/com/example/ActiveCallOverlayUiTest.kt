@@ -7,6 +7,9 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,6 +24,8 @@ import com.example.core.model.ThemePreference
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.ui.calls.ActiveCallOverlay
+import com.example.ui.calls.incomingRingTiltDeg
+import com.example.ui.calls.incomingRingWaveAlpha
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.voip.CallAudioOutputRoute
 import org.junit.Assert.assertEquals
@@ -359,5 +364,153 @@ class ActiveCallOverlayUiTest {
 
         composeRule.onNodeWithTag("call_speaker_btn").assertIsDisplayed()
         composeRule.onNodeWithText("Bluetooth").assertIsDisplayed()
+    }
+
+    @Test
+    fun incomingRingingDisplaysPulseRingsAndAcceptHaloWithoutKeyExchangeRing() {
+        composeRule.setContent {
+            BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                ActiveCallOverlay(
+                    call = ActiveCallUi(
+                        callId = 615,
+                        peerUserId = 9002L,
+                        peerName = "Farhana Akter",
+                        isOutgoing = false,
+                        isVideo = false,
+                        phase = TelegramCallPhase.RINGING_INCOMING
+                    ),
+                    onAccept = {},
+                    onEndOrDecline = {},
+                    onToggleMute = {},
+                    onToggleSpeaker = {},
+                    onToggleCamera = {},
+                    onSwitchCamera = {},
+                    onAttachVideoSinks = { _, _ -> },
+                    onSubmitRating = { _, _, _ -> },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_ringing_pulse_rings").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_accept_pulse_halo").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_encryption_badge").assertTextContains("TELEGRAM E2E VOIP")
+        composeRule.onNodeWithTag("call_key_exchange_ring").assertDoesNotExist()
+        composeRule.onNodeWithTag("call_key_exchange_badge").assertDoesNotExist()
+    }
+
+    @Test
+    fun exchangingKeysDisplaysOrbitalRingBadgeAndStatusWithoutRingingPulse() {
+        composeRule.setContent {
+            BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                ActiveCallOverlay(
+                    call = ActiveCallUi(
+                        callId = 616,
+                        peerUserId = 9003L,
+                        peerName = "Rafiq Ahmed",
+                        isOutgoing = false,
+                        isVideo = false,
+                        phase = TelegramCallPhase.EXCHANGING_KEYS
+                    ),
+                    onAccept = {},
+                    onEndOrDecline = {},
+                    onToggleMute = {},
+                    onToggleSpeaker = {},
+                    onToggleCamera = {},
+                    onSwitchCamera = {},
+                    onAttachVideoSinks = { _, _ -> },
+                    onSubmitRating = { _, _, _ -> },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_key_exchange_ring").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_key_exchange_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_encryption_badge").assertTextContains("EXCHANGING KEYS")
+        composeRule.onNodeWithTag("call_status_timer").assertTextContains("Exchanging encryption keys...")
+        composeRule.onNodeWithTag("call_ringing_pulse_rings").assertDoesNotExist()
+    }
+
+    @Test
+    fun callPhaseTransitionFromRingingToKeyExchangeToActiveUpdatesRingsAndRevealsEmojis() {
+        var callState by mutableStateOf(
+            ActiveCallUi(
+                callId = 617,
+                peerUserId = 9004L,
+                peerName = "Sadia Noor",
+                isOutgoing = false,
+                isVideo = false,
+                phase = TelegramCallPhase.RINGING_INCOMING
+            )
+        )
+
+        composeRule.setContent {
+            BlackMessengerTheme(themePreference = ThemePreference.DARK) {
+                ActiveCallOverlay(
+                    call = callState,
+                    onAccept = {},
+                    onEndOrDecline = {},
+                    onToggleMute = {},
+                    onToggleSpeaker = {},
+                    onToggleCamera = {},
+                    onSwitchCamera = {},
+                    onAttachVideoSinks = { _, _ -> },
+                    onSubmitRating = { _, _, _ -> },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("call_ringing_pulse_rings").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_emoji_verification").assertDoesNotExist()
+
+        // Transition: RINGING_INCOMING -> EXCHANGING_KEYS
+        composeRule.runOnIdle {
+            callState = callState.copy(phase = TelegramCallPhase.EXCHANGING_KEYS)
+        }
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("call_key_exchange_ring").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_key_exchange_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_ringing_pulse_rings").assertDoesNotExist()
+        composeRule.onNodeWithTag("call_end_slider").assertIsDisplayed()
+
+        // Transition: EXCHANGING_KEYS -> ACTIVE with 4 verification emojis
+        composeRule.runOnIdle {
+            callState = callState.copy(
+                phase = TelegramCallPhase.ACTIVE,
+                emojis = listOf("🔥", "🚀", "🎧", "🛡"),
+                connectedAtEpochMs = System.currentTimeMillis()
+            )
+        }
+        composeRule.mainClock.advanceTimeBy(700L)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("call_emoji_verification").assertIsDisplayed()
+        composeRule.onNodeWithTag("call_key_exchange_ring").assertDoesNotExist()
+        composeRule.onNodeWithTag("call_key_exchange_badge").assertDoesNotExist()
+        composeRule.onNodeWithTag("call_encryption_badge").assertTextContains("TELEGRAM E2E VOIP")
+    }
+
+    @Test
+    fun ringAnimationMathHelpersFadeSmoothlyAndRestBetweenBursts() {
+        assertEquals(0f, incomingRingWaveAlpha(0f), 0.0001f)
+        assertEquals(0f, incomingRingWaveAlpha(1f), 0.0001f)
+        val peak = incomingRingWaveAlpha(0.14f)
+        assertTrue("Expected positive peak wave alpha, got $peak", peak > 0.35f)
+        assertTrue(
+            "Expected wave alpha to decay monotonically after peak",
+            incomingRingWaveAlpha(0.35f) > incomingRingWaveAlpha(0.70f)
+        )
+
+        val midBurstSamples = listOf(0.08f, 0.16f, 0.24f, 0.32f).map { incomingRingTiltDeg(it) }
+        assertTrue(
+            "Expected non-zero handset ring tilt during active burst",
+            midBurstSamples.any { kotlin.math.abs(it) > 2f }
+        )
+        assertEquals(0f, incomingRingTiltDeg(0.55f), 0.0001f)
+        assertEquals(0f, incomingRingTiltDeg(0.95f), 0.0001f)
     }
 }

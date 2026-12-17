@@ -12,6 +12,12 @@ data object OnboardingRoute
 data object HomeRoute
 
 @Serializable
+data object TelegramRoute
+
+@Serializable
+data object BlackRoute
+
+@Serializable
 data object ChatsRoute
 
 @Serializable

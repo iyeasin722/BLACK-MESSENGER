@@ -4,8 +4,12 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Looper
@@ -19,12 +23,18 @@ import com.example.voip.CallAudioOutputRoute
 import com.example.voip.CallAudioRouter
 import com.example.voip.CallPermissionsHelper
 import com.example.voip.NoOpTelegramVoipEngine
+import com.example.voip.NtgCallsEglGuard
 import com.example.voip.NtgCallsVoipEngine
 import com.example.voip.TelegramCallActionReceiver
 import com.example.voip.TelegramCallCoordinator
 import com.example.voip.TelegramCallForegroundService
 import com.example.voip.TelegramCallNotificationHelper
+import io.github.pytgcalls.ConnectionKind
 import io.github.pytgcalls.media.DeviceInfo
+import io.github.pytgcalls.media.MediaDevices
+import io.github.pytgcalls.media.MediaSource
+import io.github.pytgcalls.media.StreamDevice
+import io.github.pytgcalls.media.StreamMode
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.Call
 import dev.g000sha256.tdl.dto.CallDiscardReasonHungUp
@@ -595,5 +605,279 @@ class BackgroundCallingOptionATest {
         } finally {
             largeFile.delete()
         }
+    }
+
+    @Test
+    fun normalizeCustomParametersRejectsBlankAndMalformedJsonWhilePreservingValidJson() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        assertNull(engine.normalizeCustomParameters(null))
+        assertNull(engine.normalizeCustomParameters(""))
+        assertNull(engine.normalizeCustomParameters("   \n\t "))
+        assertNull(engine.normalizeCustomParameters("not-json"))
+        assertNull(engine.normalizeCustomParameters("{invalid"))
+        assertNull(engine.normalizeCustomParameters("[1, 2"))
+
+        assertEquals("{}", engine.normalizeCustomParameters(" {} "))
+        assertEquals("""{"allow_tcp":true}""", engine.normalizeCustomParameters("""  {"allow_tcp":true}  """))
+        assertEquals("[1,2,3]", engine.normalizeCustomParameters("[1,2,3]"))
+    }
+
+    @Test
+    fun buildStreamDescriptionsRoutesRemoteAudioToMicrophoneSlotAndRemoteVideoToExternal() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+        val devices = MediaDevices(
+            listOf(DeviceInfo("mic", """{"is_microphone":true}""")),
+            listOf(DeviceInfo("spk", """{"is_microphone":false}""")),
+            listOf(DeviceInfo("1", """{"id":"1","is_front":true}""")),
+            emptyList()
+        )
+
+        // Voice-only call
+        val (voiceCap, voicePlay) = engine.buildStreamDescriptions(
+            devices = devices,
+            videoEnabled = false,
+            receiveRemoteVideo = false,
+            useFrontCamera = true
+        )
+        assertNotNull(voiceCap.microphone)
+        assertTrue(org.json.JSONObject(voiceCap.microphone.input).getBoolean("is_microphone"))
+        assertNull(voiceCap.camera)
+
+        // NTgCalls 3.0.5 P2PCall routes remote peer audio through (PLAYBACK, MICROPHONE), NOT speaker.
+        assertNotNull(voicePlay.microphone)
+        assertEquals(MediaSource.DEVICE, voicePlay.microphone.media_source)
+        assertFalse(org.json.JSONObject(voicePlay.microphone.input).getBoolean("is_microphone"))
+        assertNull(voicePlay.speaker)
+        assertNull(voicePlay.camera)
+
+        // Video call with local camera muted: still receives remote video via MediaSource.EXTERNAL.
+        val (rxOnlyCap, rxOnlyPlay) = engine.buildStreamDescriptions(
+            devices = devices,
+            videoEnabled = false,
+            receiveRemoteVideo = true,
+            useFrontCamera = true
+        )
+        assertNull(rxOnlyCap.camera)
+        assertNotNull(rxOnlyPlay.camera)
+        assertEquals(MediaSource.EXTERNAL, rxOnlyPlay.camera.media_source)
+
+        // Full two-way video call
+        val (vidCap, vidPlay) = engine.buildStreamDescriptions(
+            devices = devices,
+            videoEnabled = true,
+            receiveRemoteVideo = true,
+            useFrontCamera = true
+        )
+        assertNotNull(vidCap.camera)
+        assertEquals(MediaSource.DEVICE, vidCap.camera.media_source)
+        assertEquals("""{"id":"1","is_front":true}""", vidCap.camera.input)
+        assertNotNull(vidPlay.camera)
+        assertEquals(MediaSource.EXTERNAL, vidPlay.camera.media_source)
+    }
+
+    @Test
+    fun shouldForwardConnectionEventFiltersPresentationAndMismatchedCallIds() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        assertTrue(engine.shouldForwardConnectionEvent(activeCallId = 100L, eventCallId = 100L, kind = ConnectionKind.NORMAL))
+        assertFalse(engine.shouldForwardConnectionEvent(activeCallId = 100L, eventCallId = 100L, kind = ConnectionKind.PRESENTATION))
+        assertFalse(engine.shouldForwardConnectionEvent(activeCallId = 100L, eventCallId = 99L, kind = ConnectionKind.NORMAL))
+        assertFalse(engine.shouldForwardConnectionEvent(activeCallId = null, eventCallId = 100L, kind = ConnectionKind.NORMAL))
+    }
+
+    @Test
+    fun coordinatorDeduplicatesRapidInFlightForegroundServiceStartsForSameCall() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        val driver = FakeTdLibSessionDriver()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repo = createReadyRepo(driver, scope)
+        val coordinator = TelegramCallCoordinator(
+            context = app,
+            telegramRepository = repo,
+            notificationHelper = TelegramCallNotificationHelper(app),
+            voiceAudioHelper = VoiceAudioHelper(app)
+        )
+
+        val base = ActiveCallUi(
+            callId = 940,
+            peerUserId = 404L,
+            peerName = "Amina Rahman",
+            isOutgoing = false,
+            isVideo = false,
+            phase = TelegramCallPhase.EXCHANGING_KEYS,
+            statusSubtitle = "Accepting call..."
+        )
+        TelegramCallForegroundService.isServiceActive = false
+        try {
+            coordinator.syncCallState(base)
+            val first = shadowApp.nextStartedService
+            assertNotNull(first)
+            assertTrue(first.getBooleanExtra(TelegramCallForegroundService.EXTRA_STARTED_FOREGROUND, false))
+
+            // Rapid transitions while FGS creation is still in flight must NOT stack new FGS starts.
+            coordinator.syncCallState(base.copy(phase = TelegramCallPhase.CONNECTING, statusSubtitle = "Connecting..."))
+            coordinator.syncCallState(base.copy(phase = TelegramCallPhase.ACTIVE, statusSubtitle = "End-to-End Encrypted"))
+            assertNull(shadowApp.nextStartedService)
+
+            // Once the service is active, subsequent updates use regular startService (non-FGS flag).
+            TelegramCallForegroundService.isServiceActive = true
+            coordinator.syncCallState(base.copy(phase = TelegramCallPhase.ACTIVE, isMicMuted = true, statusSubtitle = "End-to-End Encrypted"))
+            val updateIntent = shadowApp.nextStartedService
+            assertNotNull(updateIntent)
+            assertFalse(updateIntent.getBooleanExtra(TelegramCallForegroundService.EXTRA_STARTED_FOREGROUND, true))
+        } finally {
+            TelegramCallForegroundService.isServiceActive = false
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun createAndConnectP2pCallRejectsInvalidEncryptionKeyLengthsBeforeNativeInit() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        for (badLen in listOf(0, 1, 32, 255, 257)) {
+            val res = engine.createAndConnectP2pCall(
+                callId = 950L + badLen,
+                isOutgoing = false,
+                isVideo = false,
+                encryptionKey = ByteArray(badLen) { 0x07 },
+                servers = emptyList(),
+                libraryVersions = listOf("13.0.0"),
+                allowP2p = true,
+                customParameters = "",
+                useFrontCamera = true
+            )
+            assertTrue("Expected failure for key length $badLen", res.isFailure)
+            assertTrue(
+                "Expected IllegalArgumentException for key length $badLen but got ${res.exceptionOrNull()}",
+                res.exceptionOrNull() is IllegalArgumentException
+            )
+        }
+
+        // Valid 256-byte key passes length validation and proceeds to native engine loading.
+        val validRes = engine.createAndConnectP2pCall(
+            callId = 999L,
+            isOutgoing = false,
+            isVideo = false,
+            encryptionKey = ByteArray(256) { 0x09 },
+            servers = emptyList(),
+            libraryVersions = listOf("13.0.0"),
+            allowP2p = true,
+            customParameters = "",
+            useFrontCamera = true
+        )
+        assertTrue(validRes.isFailure)
+        assertFalse(validRes.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun voiceOnlyBuildStreamDescriptionsWithNullDevicesBuildsValidOboeJsonAndNoCamera() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        val (cap, play) = engine.buildStreamDescriptions(
+            devices = null,
+            videoEnabled = false,
+            receiveRemoteVideo = false,
+            useFrontCamera = true
+        )
+        assertTrue(org.json.JSONObject(cap.microphone.input).getBoolean("is_microphone"))
+        assertNull(cap.camera)
+        assertFalse(org.json.JSONObject(play.microphone.input).getBoolean("is_microphone"))
+        assertNull(play.camera)
+    }
+
+    @Test
+    fun enumerateCameraDevicesSafelyHandlesNullThrowingAndMissingLensFacing() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        val nullServiceCtx = object : ContextWrapper(app) {
+            override fun getSystemService(name: String): Any? =
+                if (name == Context.CAMERA_SERVICE) null else super.getSystemService(name)
+        }
+        assertTrue(engine.enumerateCameraDevicesSafely(nullServiceCtx).isEmpty())
+
+        val throwingServiceCtx = object : ContextWrapper(app) {
+            override fun getSystemService(name: String): Any? =
+                if (name == Context.CAMERA_SERVICE) throw SecurityException("denied") else super.getSystemService(name)
+        }
+        assertTrue(engine.enumerateCameraDevicesSafely(throwingServiceCtx).isEmpty())
+
+        val cm = app.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val shadowCm = Shadows.shadowOf(cm)
+        val backNoLens = org.robolectric.shadows.ShadowCameraCharacteristics.newCameraCharacteristics()
+        val front = org.robolectric.shadows.ShadowCameraCharacteristics.newCameraCharacteristics()
+        Shadows.shadowOf(front).set(CameraCharacteristics.LENS_FACING, CameraCharacteristics.LENS_FACING_FRONT)
+        shadowCm.addCamera("cam_back", backNoLens)
+        shadowCm.addCamera("cam_front", front)
+
+        val devices = engine.enumerateCameraDevicesSafely(app)
+        val byId = devices.associateBy { it.name }
+        assertTrue(byId.containsKey("cam_back"))
+        assertTrue(byId.containsKey("cam_front"))
+        val backJson = org.json.JSONObject(byId.getValue("cam_back").metadata)
+        assertEquals("cam_back", backJson.getString("id"))
+        assertFalse(backJson.getBoolean("is_front"))
+        val frontJson = org.json.JSONObject(byId.getValue("cam_front").metadata)
+        assertEquals("cam_front", frontJson.getString("id"))
+        assertTrue(frontJson.getBoolean("is_front"))
+    }
+
+    @Test
+    fun sendSignalingDataIgnoresEmptyPacketAndQueryTransportReturnsNullBeforeConnect() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val engine = NtgCallsVoipEngine(app, CallAudioRouter(app))
+
+        engine.sendSignalingData(960L, ByteArray(0))
+        assertNull(engine.queryCallTransportSummary(960L))
+        // Shared EGL guard must return a Result cleanly without throwing uncaught exceptions.
+        assertNotNull(NtgCallsEglGuard.ensureSharedEglContext(app))
+    }
+
+    @Test
+    fun isValidI420FrameRejectsOverflowOversizedAndTruncatedDimensions() {
+        assertTrue(NtgCallsVoipEngine.isValidI420Frame(1280, 720, 1280 * 720 * 3 / 2))
+        // Odd dimensions: 3*3 + 2*(2*2) = 17 bytes
+        assertTrue(NtgCallsVoipEngine.isValidI420Frame(3, 3, 17))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(3, 3, 16))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(0, 720, 1024))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(1280, -1, 1024))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(4, 4, 0))
+        // 32-bit Int overflow cases that would otherwise wrap negative and bypass buffer checks
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(50_000, 50_000, 1024))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(Int.MAX_VALUE, 2, 1024))
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE))
+        // Exceeds MAX_VIDEO_DIMENSION
+        assertFalse(NtgCallsVoipEngine.isValidI420Frame(20_000, 20_000, Int.MAX_VALUE))
+    }
+
+    @Test
+    fun shouldDispatchFramesFiltersMismatchedCallIdAndNonVideoDevices() {
+        assertTrue(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, StreamMode.PLAYBACK, StreamDevice.CAMERA))
+        assertTrue(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, StreamMode.CAPTURE, StreamDevice.SCREEN))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(100L, 99L, StreamMode.PLAYBACK, StreamDevice.CAMERA))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(null, 100L, StreamMode.PLAYBACK, StreamDevice.CAMERA))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, null, StreamDevice.CAMERA))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, StreamMode.PLAYBACK, null))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, StreamMode.PLAYBACK, StreamDevice.MICROPHONE))
+        assertFalse(NtgCallsVoipEngine.shouldDispatchFrames(100L, 100L, StreamMode.PLAYBACK, StreamDevice.SPEAKER))
+    }
+
+    @Test
+    fun ensureSharedEglContextHandlesNullApplicationContextWithoutThrowing() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val wrapperWithNullAppContext = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context? = null
+        }
+        val result = NtgCallsEglGuard.ensureSharedEglContext(wrapperWithNullAppContext)
+        assertNotNull(result)
     }
 }
