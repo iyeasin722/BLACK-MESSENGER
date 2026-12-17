@@ -7,8 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -67,14 +67,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -85,6 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.ui.theme.LocalBlackExtendedColors
@@ -93,57 +92,32 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Custom geometric BLACK MESSENGER brand mark drawn directly via Canvas.
+ * BLACK MESSENGER brand mark rendered from the official launcher emblem asset.
  */
 @Composable
 fun BlackMonolithMark(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
+    @Suppress("UNUSED_PARAMETER")
     accent: Color = LocalBlackExtendedColors.current.cyanAccent
 ) {
-    val surface = LocalBlackExtendedColors.current.elevatedSurface
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val w = this.size.width
-            val h = this.size.height
-            val hexPath = Path().apply {
-                moveTo(w * 0.5f, h * 0.06f)
-                lineTo(w * 0.90f, h * 0.28f)
-                lineTo(w * 0.90f, h * 0.72f)
-                lineTo(w * 0.5f, h * 0.94f)
-                lineTo(w * 0.10f, h * 0.72f)
-                lineTo(w * 0.10f, h * 0.28f)
-                close()
-            }
-            drawPath(path = hexPath, color = surface)
-            drawPath(
-                path = hexPath,
-                color = accent,
-                style = Stroke(width = w * 0.06f, join = StrokeJoin.Round)
-            )
-            val sigilPath = Path().apply {
-                moveTo(w * 0.36f, h * 0.28f)
-                lineTo(w * 0.36f, h * 0.72f)
-                moveTo(w * 0.36f, h * 0.28f)
-                lineTo(w * 0.60f, h * 0.38f)
-                lineTo(w * 0.42f, h * 0.50f)
-                lineTo(w * 0.64f, h * 0.62f)
-                lineTo(w * 0.36f, h * 0.72f)
-            }
-            drawPath(
-                path = sigilPath,
-                color = accent,
-                style = Stroke(width = w * 0.07f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-            drawCircle(
-                color = accent,
-                radius = w * 0.065f,
-                center = Offset(w * 0.72f, h * 0.26f)
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.img_launcher_fg_source),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    scaleX = 1.09f
+                    scaleY = 1.09f
+                }
+        )
     }
 }
 
