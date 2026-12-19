@@ -220,6 +220,64 @@ internal object TdLibDtoMappers {
         is AuthenticationCodeTypeFirebaseIos -> "Firebase iOS Verification"
     }
 
+    fun mapCodeLength(type: AuthenticationCodeType): Int = when (type) {
+        is AuthenticationCodeTypeTelegramMessage -> type.length
+        is AuthenticationCodeTypeSms -> type.length
+        is AuthenticationCodeTypeCall -> type.length
+        is AuthenticationCodeTypeMissedCall -> type.length
+        is AuthenticationCodeTypeFragment -> type.length
+        is AuthenticationCodeTypeFirebaseAndroid -> type.length
+        is AuthenticationCodeTypeFirebaseIos -> type.length
+        is AuthenticationCodeTypeSmsWord,
+        is AuthenticationCodeTypeSmsPhrase,
+        is AuthenticationCodeTypeFlashCall -> 0
+    }
+
+    fun mapIsTextCode(type: AuthenticationCodeType): Boolean = when (type) {
+        is AuthenticationCodeTypeSmsWord,
+        is AuthenticationCodeTypeSmsPhrase -> true
+        else -> false
+    }
+
+    fun mapCodeDeliveryInstruction(
+        type: AuthenticationCodeType,
+        phoneMasked: String
+    ): String = when (type) {
+        is AuthenticationCodeTypeTelegramMessage ->
+            "Telegram sent a ${type.length}-digit code as a message inside the official Telegram app for $phoneMasked."
+        is AuthenticationCodeTypeSms ->
+            "Telegram sent a ${type.length}-digit code by SMS to $phoneMasked."
+        is AuthenticationCodeTypeSmsWord -> {
+            val hint = type.firstLetter.takeIf { it.isNotBlank() }?.let { " starting with \"$it\"" }.orEmpty()
+            "Telegram sent a secret word by SMS to $phoneMasked$hint. Enter that word below."
+        }
+        is AuthenticationCodeTypeSmsPhrase -> {
+            val hint = type.firstWord.takeIf { it.isNotBlank() }?.let { " starting with \"$it\"" }.orEmpty()
+            "Telegram sent a secret phrase by SMS to $phoneMasked$hint. Enter that phrase below."
+        }
+        is AuthenticationCodeTypeCall ->
+            "Telegram is placing a phone call to $phoneMasked to dictate a ${type.length}-digit code."
+        is AuthenticationCodeTypeFlashCall -> {
+            val pattern = type.pattern.takeIf { it.isNotBlank() }?.let { " matching pattern $it" }.orEmpty()
+            "Telegram is placing a flash call to $phoneMasked$pattern. Enter the incoming phone number as the code."
+        }
+        is AuthenticationCodeTypeMissedCall -> {
+            val prefix = type.phoneNumberPrefix.takeIf { it.isNotBlank() }?.let { " starting with $it" }.orEmpty()
+            "Telegram is placing a missed call to $phoneMasked$prefix. Enter the last ${type.length} digits of the calling number."
+        }
+        is AuthenticationCodeTypeFragment -> {
+            val urlNote = type.url.takeIf { it.isNotBlank() }?.let { " Open $it to retrieve it." }.orEmpty()
+            "Telegram sent a ${type.length}-digit code via Fragment for $phoneMasked.$urlNote"
+        }
+        is AuthenticationCodeTypeFirebaseAndroid ->
+            "Telegram sent a ${type.length}-digit verification code via Firebase Android for $phoneMasked."
+        is AuthenticationCodeTypeFirebaseIos ->
+            "Telegram sent a ${type.length}-digit verification code via Firebase iOS for $phoneMasked."
+    }
+
+    fun formatNoResendExplanation(deliveryMethod: String): String =
+        "Delivered via $deliveryMethod. Telegram does not offer another resend option for this login attempt."
+
     fun mapChat(
         chat: Chat,
         usersById: Map<Long, User>,

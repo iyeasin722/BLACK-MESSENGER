@@ -307,11 +307,16 @@ class TelegramClient private constructor(
                         } else {
                             rawPhone
                         }
+                        val codeType = state.codeInfo.type
                         _authState.value = TdLibAuthState.WaitCode(
                             phoneNumberMasked = masked,
-                            deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(state.codeInfo.type),
-                            timeoutSec = state.codeInfo.timeout,
-                            canResend = state.codeInfo.nextType != null
+                            deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(codeType),
+                            timeoutSec = state.codeInfo.timeout.coerceAtLeast(0),
+                            canResend = state.codeInfo.nextType != null,
+                            codeLength = TdLibDtoMappers.mapCodeLength(codeType),
+                            deliveryInstruction = TdLibDtoMappers.mapCodeDeliveryInstruction(codeType, masked),
+                            nextDeliveryMethod = state.codeInfo.nextType?.let { TdLibDtoMappers.mapCodeDeliveryMethod(it) },
+                            isTextCode = TdLibDtoMappers.mapIsTextCode(codeType)
                         )
                     }
 
@@ -333,7 +338,9 @@ class TelegramClient private constructor(
 
                     is AuthorizationStateWaitRegistration -> {
                         _authState.value = TdLibAuthState.WaitRegistration(
-                            termsOfServiceText = state.termsOfService.text.text
+                            termsOfServiceText = state.termsOfService.text.text,
+                            minUserAge = state.termsOfService.minUserAge,
+                            showTermsPopup = state.termsOfService.showPopup
                         )
                     }
 

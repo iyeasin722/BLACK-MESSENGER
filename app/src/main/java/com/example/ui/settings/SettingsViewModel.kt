@@ -13,6 +13,7 @@ import com.example.tdlib.CountryCodeCatalog
 import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibDtoMappers
 import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TdLibProfilePostsUi
 import com.example.tdlib.TdLibProfileStoryUi
@@ -172,7 +173,7 @@ class SettingsViewModel @Inject constructor(
         val tdSummary = when (tdState) {
             is TdLibAuthState.Ready -> "${tdState.userDisplayName} (${tdState.phoneMasked}) · ${tdConn.label}"
             is TdLibAuthState.WaitPhoneNumber -> "Enter Telegram phone number to sign in"
-            is TdLibAuthState.WaitCode -> "Awaiting Telegram OTP (${tdState.phoneNumberMasked})"
+            is TdLibAuthState.WaitCode -> "Awaiting verification code via ${tdState.deliveryMethod} (${tdState.phoneNumberMasked})"
             is TdLibAuthState.WaitEmailAddress -> "Awaiting Telegram account email address"
             is TdLibAuthState.WaitEmailCode -> "Awaiting email verification code"
             is TdLibAuthState.WaitRegistration -> "Complete Telegram account registration"
@@ -237,8 +238,7 @@ class SettingsViewModel @Inject constructor(
             var lastLoadedUserId = 0L
             telegramRepository.authState.collect { auth ->
                 if (auth is TdLibAuthState.WaitCode) {
-                    val timeout = if (auth.timeoutSec > 0) auth.timeoutSec else 60
-                    startResendCountdown(timeout)
+                    startResendCountdown(auth.timeoutSec.coerceAtLeast(0))
                 } else {
                     otpCountdownJob?.cancel()
                     resendCountdown.value = 0
@@ -419,7 +419,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun updateAuthOtp(value: String) {
-        otpInput.value = value.filter { it.isDigit() }.take(8)
+        val waitCode = telegramRepository.authState.value as? TdLibAuthState.WaitCode
+        otpInput.value = if (waitCode?.isTextCode == true) {
+            value.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.take(64)
+        } else if (waitCode != null && waitCode.codeLength == 0) {
+            value.filter { it.isDigit() }.take(20)
+        } else {
+            val maxLen = waitCode?.codeLength?.takeIf { it in 4..8 } ?: 8
+            value.filter { it.isDigit() }.take(maxLen)
+        }
         authErrorMessage.value = null
     }
 
@@ -524,7 +532,7 @@ class SettingsViewModel @Inject constructor(
     fun resendTelegramOtp() {
         val waitCode = telegramRepository.authState.value as? TdLibAuthState.WaitCode
         if (waitCode != null && !waitCode.canResend) {
-            authErrorMessage.value = "Telegram delivered this code in your Telegram app or call, so SMS resend isn't available."
+            authErrorMessage.value = TdLibDtoMappers.formatNoResendExplanation(waitCode.deliveryMethod)
             return
         }
         if (resendCountdown.value > 0) return
@@ -534,8 +542,12 @@ class SettingsViewModel @Inject constructor(
             val res = telegramRepository.resendAuthenticationCode()
             isAuthSubmitting.value = false
             res.onSuccess {
-                statusMessage.value = "Requested a new Telegram verification code."
-                startResendCountdown(60)
+                val nextMethod = waitCode?.nextDeliveryMethod
+                statusMessage.value = if (!nextMethod.isNullOrBlank()) {
+                    "Requested a new verification code via $nextMethod."
+                } else {
+                    "Requested a new Telegram verification code."
+                }
             }.onFailure { applyAuthError(it) }
         }
     }

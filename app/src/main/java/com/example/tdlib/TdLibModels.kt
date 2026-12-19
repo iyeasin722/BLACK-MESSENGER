@@ -54,9 +54,13 @@ sealed interface TdLibAuthState {
 
     data class WaitCode(
         val phoneNumberMasked: String,
-        val deliveryMethod: String = "Telegram / SMS",
+        val deliveryMethod: String = "Telegram",
         val timeoutSec: Int = 0,
-        val canResend: Boolean = true
+        val canResend: Boolean = false,
+        val codeLength: Int = 5,
+        val deliveryInstruction: String = "",
+        val nextDeliveryMethod: String? = null,
+        val isTextCode: Boolean = false
     ) : TdLibAuthState
 
     data class WaitEmailAddress(
@@ -72,7 +76,9 @@ sealed interface TdLibAuthState {
     ) : TdLibAuthState
 
     data class WaitRegistration(
-        val termsOfServiceText: String
+        val termsOfServiceText: String,
+        val minUserAge: Int = 0,
+        val showTermsPopup: Boolean = false
     ) : TdLibAuthState
 
     data class WaitPassword(
@@ -180,7 +186,7 @@ fun parseTdLibAuthError(rawMessage: String?): TdLibAuthError {
         )
         upper.contains("CAN'T BE RESEND") || upper.contains("CANNOT BE RESEND") || upper.contains("CODE_RESEND") -> TdLibAuthError(
             TdLibAuthErrorKind.RATE_LIMIT,
-            "Telegram delivered this code directly in your Telegram app or call, so SMS resend isn't available."
+            "Telegram does not allow resending a code for this login attempt right now. Use the delivery method shown above or wait for the timer to expire."
         )
         upper.contains("EMAIL_INVALID") || upper.contains("EMAIL_NOT_ALLOWED") || upper.contains("EMAIL_ADDRESS_NOT_ALLOWED") || upper.contains("EMAIL_NOT_SETUP") -> TdLibAuthError(
             TdLibAuthErrorKind.INVALID_PHONE,
@@ -416,6 +422,107 @@ enum class TdLibMessageSendState {
     SENDING,
     SENT,
     FAILED
+}
+
+enum class MessageMediaSearchFilter(val label: String) {
+    ALL("All"),
+    LINKS("Links"),
+    DOCUMENTS("Files"),
+    PHOTOS("Photos"),
+    VIDEOS("Videos"),
+    VOICE("Voice")
+}
+
+enum class MessageDateRangeFilter(val label: String) {
+    ANY("Any Time"),
+    TODAY("Today"),
+    LAST_7_DAYS("7 Days"),
+    LAST_30_DAYS("30 Days"),
+    CUSTOM("Custom")
+}
+
+enum class MessageArchiveScope(val label: String) {
+    ALL("All Chats"),
+    MAIN("Inbox"),
+    ARCHIVED("Archived")
+}
+
+enum class PublicChatTypeFilter(val label: String) {
+    ALL("All"),
+    GROUPS("Groups"),
+    CHANNELS("Channels")
+}
+
+data class MessageSearchRequest(
+    val query: String,
+    val mediaFilter: MessageMediaSearchFilter = MessageMediaSearchFilter.ALL,
+    val dateRange: MessageDateRangeFilter = MessageDateRangeFilter.ANY,
+    val minDateSec: Int = 0,
+    val maxDateSec: Int = 0,
+    val archiveScope: MessageArchiveScope = MessageArchiveScope.ALL,
+    val targetChatId: Long? = null,
+    val senderFilter: String = "",
+    val offset: String = "",
+    val fromMessageId: Long = 0L,
+    val limit: Int = 25
+) {
+    fun signatureKey(): String = buildString {
+        append(query.trim().lowercase())
+        append('|').append(mediaFilter.name)
+        append('|').append(dateRange.name)
+        append('|').append(minDateSec)
+        append('|').append(maxDateSec)
+        append('|').append(archiveScope.name)
+        append('|').append(targetChatId ?: "any")
+        append('|').append(senderFilter.trim().lowercase())
+        append('|').append(offset)
+        append('|').append(fromMessageId)
+        append('|').append(limit)
+    }
+
+    fun hasActiveFilters(): Boolean =
+        mediaFilter != MessageMediaSearchFilter.ALL ||
+            dateRange != MessageDateRangeFilter.ANY ||
+            archiveScope != MessageArchiveScope.ALL ||
+            targetChatId != null ||
+            senderFilter.isNotBlank()
+}
+
+data class MessageSearchPageResult(
+    val hits: List<ChatMessageSearchHit>,
+    val totalCount: Int = hits.size,
+    val nextOffset: String = "",
+    val nextFromMessageId: Long = 0L,
+    val hasMore: Boolean = false,
+    val isPartialOfflineFallback: Boolean = false,
+    val warningMessage: String? = null
+)
+
+data class ChatMessageSearchHit(
+    val chatId: Long,
+    val chatTitle: String,
+    val chatType: ChatType,
+    val chatAvatarPath: String? = null,
+    val messageId: Long,
+    val senderName: String,
+    val snippet: String,
+    val dateSec: Int,
+    val timestampLabel: String,
+    val isOutgoing: Boolean = false,
+    val mediaKind: com.example.core.model.AttachmentKind? = null,
+    val isArchivedChat: Boolean = false,
+    val hasLink: Boolean = false
+) {
+    fun toFallbackChatSummary(): ChatSummary = ChatSummary(
+        id = chatId.toString(),
+        title = chatTitle.ifBlank { "Telegram Chat #$chatId" },
+        handleOrSubtitle = chatType.label,
+        chatType = chatType,
+        lastMessagePreview = snippet,
+        timestampLabel = timestampLabel,
+        photoPath = chatAvatarPath,
+        isArchived = isArchivedChat
+    )
 }
 
 data class TdLibMessage(

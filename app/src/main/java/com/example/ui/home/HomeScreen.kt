@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +66,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -72,17 +74,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -98,9 +104,15 @@ import com.example.core.designsystem.BlackMonogramTile
 import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
+import com.example.core.designsystem.animateChatListItem
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
+import com.example.tdlib.ChatMessageSearchHit
+import com.example.tdlib.MessageArchiveScope
+import com.example.tdlib.MessageDateRangeFilter
+import com.example.tdlib.MessageMediaSearchFilter
+import com.example.tdlib.PublicChatTypeFilter
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChatFolderUi
 import com.example.tdlib.TdLibChatStoryCircleUi
@@ -109,14 +121,15 @@ import com.example.ui.chatdetail.TelegramWebAppDialog
 import com.example.ui.stories.TelegramStoryViewerDialog
 import com.example.ui.theme.BlackMessengerTheme
 import com.example.ui.theme.LocalBlackExtendedColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun HomeScreen(
     hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onOpenChats: () -> Unit,
-    onOpenTelegramSection: () -> Unit = onOpenChats,
-    onOpenBlackSection: () -> Unit = {},
     onOpenTelegramAuth: () -> Unit,
     onOpenUploadManager: () -> Unit,
     onOpenArchitecture: () -> Unit,
@@ -135,10 +148,20 @@ fun HomeScreen(
         state = state,
         hasFloatingBottomBar = hasFloatingBottomBar,
         onOpenDrawer = onOpenDrawer,
-        onSelectWorkspaceMode = viewModel::selectWorkspaceMode,
-        onOpenTelegramSection = onOpenTelegramSection,
-        onOpenBlackSection = onOpenBlackSection,
         onSearchQueryChange = viewModel::updateSearchQuery,
+        onSelectSearchScope = viewModel::selectSearchScope,
+        onSelectMediaFilter = viewModel::setMediaFilter,
+        onClearArchiveScope = { viewModel.setArchiveScope(MessageArchiveScope.ALL) },
+        onClearTargetChat = { viewModel.setTargetChatFilter(null, null) },
+        onClearSenderFilter = { viewModel.setSenderFilter("") },
+        onClearDateRange = { viewModel.setDateRangeFilter(MessageDateRangeFilter.ANY) },
+        onClearPublicType = { viewModel.setPublicTypeFilter(PublicChatTypeFilter.ALL) },
+        onApplyAdvancedFilters = viewModel::applyAdvancedFilters,
+        onResetAdvancedFilters = viewModel::resetAdvancedFilters,
+        onClearSearchAndFilters = viewModel::clearSearchAndFilters,
+        onRetrySearch = viewModel::retryActiveSearch,
+        onLoadMoreMessages = viewModel::loadMoreMessages,
+        onOpenMessageHit = { hit -> viewModel.openChatFromMessageHit(hit, onOpenChat) },
         onSelectFilter = viewModel::selectFilter,
         onSelectCloudFolder = viewModel::selectCloudFolder,
         onRefreshChats = viewModel::refreshChats,
@@ -176,10 +199,20 @@ fun HomeContent(
     state: HomeUiState,
     hasFloatingBottomBar: Boolean = false,
     onOpenDrawer: () -> Unit = {},
-    onSelectWorkspaceMode: (HomeWorkspaceMode) -> Unit = {},
-    onOpenTelegramSection: () -> Unit = {},
-    onOpenBlackSection: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
+    onSelectSearchScope: (ChatSearchScope) -> Unit = {},
+    onSelectMediaFilter: (MessageMediaSearchFilter) -> Unit = {},
+    onClearArchiveScope: () -> Unit = {},
+    onClearTargetChat: () -> Unit = {},
+    onClearSenderFilter: () -> Unit = {},
+    onClearDateRange: () -> Unit = {},
+    onClearPublicType: () -> Unit = {},
+    onApplyAdvancedFilters: (AdvancedSearchFilterState) -> Unit = {},
+    onResetAdvancedFilters: () -> Unit = {},
+    onClearSearchAndFilters: (() -> Unit)? = null,
+    onRetrySearch: () -> Unit = {},
+    onLoadMoreMessages: () -> Unit = {},
+    onOpenMessageHit: (ChatMessageSearchHit) -> Unit = {},
     onSelectFilter: (ChatFeedFilter) -> Unit,
     onSelectCloudFolder: (Int?) -> Unit = {},
     onRefreshChats: () -> Unit,
@@ -211,19 +244,46 @@ fun HomeContent(
 ) {
     val ext = LocalBlackExtendedColors.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var showFiltersSheet by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showOpenLinkDialog by remember { mutableStateOf(false) }
-    var isSearchActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<ChatSummary?>(null) }
     var leaveConfirmChat by remember { mutableStateOf<ChatSummary?>(null) }
     var activeStoryCircleChatId by remember { mutableStateOf<Long?>(null) }
 
-    BackHandler(enabled = isSearchActive) {
-        isSearchActive = false
-        onSearchQueryChange("")
+    val isSearchOrFilterActive = state.searchQuery.isNotBlank() || state.advancedFilters.hasMessageFilters
+    val clearAllAction: () -> Unit = {
+        if (onClearSearchAndFilters != null) {
+            onClearSearchAndFilters()
+        } else {
+            onSearchQueryChange("")
+            onResetAdvancedFilters()
+        }
+        focusManager.clearFocus()
+    }
+
+    BackHandler(enabled = isSearchOrFilterActive) {
+        clearAllAction()
+    }
+
+    // Trigger TDLib message pagination when scrolling near the end of loaded results
+    LaunchedEffect(listState, state.hasMoreMessages, state.isLoadingMoreMessages, state.isSearchingMessages, state.messageSearchResults.size) {
+        if (!state.hasMoreMessages || state.isLoadingMoreMessages || state.isSearchingMessages) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to layout.totalItemsCount
+        }
+            .map { (lastVisible, total) -> total > 0 && lastVisible >= total - 4 }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { onLoadMoreMessages() }
     }
 
     val totalPendingUploads = state.activeUploadCount + state.queuedUploadCount
@@ -241,21 +301,16 @@ fun HomeContent(
     Scaffold(
         containerColor = ext.voidBackground,
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ext.topBarSurface)
+            ) {
                 BlackMastheadBar(
                     title = stringResource(R.string.app_name),
                     subtitle = headerSubtitle,
                     showMenu = true,
                     onMenuClick = onOpenDrawer,
-                    isSearchActive = isSearchActive,
-                    searchQuery = state.searchQuery,
-                    searchPlaceholder = "Search",
-                    searchTestTag = "home_search_input",
-                    onSearchQueryChange = onSearchQueryChange,
-                    onCloseSearch = {
-                        isSearchActive = false
-                        onSearchQueryChange("")
-                    },
                     actions = {
                         if (totalPendingUploads > 0) {
                             IconButton(
@@ -274,18 +329,6 @@ fun HomeContent(
                                     Icon(Icons.Filled.CloudUpload, contentDescription = "Transfer Queue", tint = ext.cyanAccent)
                                 }
                             }
-                        }
-                        IconButton(
-                            onClick = { isSearchActive = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("home_search_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Search chats",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
                         }
                         Box {
                             IconButton(
@@ -352,12 +395,27 @@ fun HomeContent(
                     }
                 )
 
-                HomeModeSelectorBar(
-                    selectedMode = state.selectedMode,
-                    unreadCount = state.totalUnreadCount,
-                    secretChatCount = state.secretChatCount,
-                    onSelectMode = onSelectWorkspaceMode
+                HomeSearchFilterBar(
+                    query = state.searchQuery,
+                    selectedScope = state.searchScope,
+                    advancedFilters = state.advancedFilters,
+                    chatsCount = state.recentChats.size,
+                    messagesCount = state.messageSearchResults.size,
+                    publicCount = state.publicSearchResults.size,
+                    isSearching = state.isSearchingMessages || state.isSearchingPublic,
+                    onQueryChange = onSearchQueryChange,
+                    onClear = clearAllAction,
+                    onSelectScope = onSelectSearchScope,
+                    onSelectMediaFilter = onSelectMediaFilter,
+                    onClearArchiveScope = onClearArchiveScope,
+                    onClearTargetChat = onClearTargetChat,
+                    onClearSenderFilter = onClearSenderFilter,
+                    onClearDateRange = onClearDateRange,
+                    onClearPublicType = onClearPublicType,
+                    onOpenFilters = { showFiltersSheet = true },
+                    focusRequester = searchFocusRequester
                 )
+
                 HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
             }
         },
@@ -385,6 +443,7 @@ fun HomeContent(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
@@ -453,32 +512,16 @@ fun HomeContent(
 
                 if (tgReady &&
                     state.activeStoryCircles.isNotEmpty() &&
-                    state.searchQuery.isBlank() &&
-                    state.selectedMode != HomeWorkspaceMode.BLACK
+                    !isSearchOrFilterActive
                 ) {
                     item(key = "home_stories_rail") {
-                        TelegramStoriesRail(
-                            circles = state.activeStoryCircles,
-                            onSelectCircle = { circle -> activeStoryCircleChatId = circle.chatId }
-                        )
-                        HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
-                    }
-                }
-
-                if (state.searchQuery.isBlank()) {
-                    item(key = "home_dual_mode_spotlight") {
-                        HomeDualModeSpotlightRow(
-                            selectedMode = state.selectedMode,
-                            unreadCount = state.totalUnreadCount,
-                            activeUploadCount = totalPendingUploads,
-                            secretChatCount = state.secretChatCount,
-                            connectionLabel = state.tdLibConnectionState.label,
-                            isTelegramReady = tgReady,
-                            onSelectTelegramMode = { onSelectWorkspaceMode(HomeWorkspaceMode.TELEGRAM) },
-                            onSelectBlackMode = { onSelectWorkspaceMode(HomeWorkspaceMode.BLACK) },
-                            onOpenTelegramSection = onOpenTelegramSection,
-                            onOpenBlackSection = onOpenBlackSection
-                        )
+                        Column(modifier = animateChatListItem(Modifier.fillMaxWidth(), animatePlacement = !listState.isScrollInProgress)) {
+                            TelegramStoriesRail(
+                                circles = state.activeStoryCircles,
+                                onSelectCircle = { circle -> activeStoryCircleChatId = circle.chatId }
+                            )
+                            HorizontalDivider(thickness = 0.6.dp, color = ext.divider)
+                        }
                     }
                 }
 
@@ -532,147 +575,267 @@ fun HomeContent(
                     }
                 }
 
-                if (state.selectedMode == HomeWorkspaceMode.BLACK) {
-                    item(key = "home_black_console") {
-                        HomeBlackModeConsole(
-                            activeUploadCount = totalPendingUploads,
-                            secretChatCount = state.secretChatCount,
-                            onOpenBlackSection = onOpenBlackSection,
-                            onOpenSecretContacts = onOpenSecretContacts,
-                            onOpenVideoPlayer = onOpenVideoPlayer,
-                            onOpenCalls = onOpenCalls,
-                            onOpenSavedMessages = onOpenSavedMessages,
-                            onOpenUploadManager = onOpenUploadManager,
-                            onOpenArchitecture = onOpenArchitecture
-                        )
-                    }
-                    if (state.secretChats.isEmpty()) {
-                        item(key = "home_black_secret_empty") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "No secret chats yet",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Secret chats use device-only MTProto encryption and stay off Telegram cloud servers.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ext.subtleText
-                                )
-                                Button(
-                                    onClick = onOpenSecretContacts,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ext.cyanAccent,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier.testTag("home_black_start_secret_btn")
-                                ) {
-                                    Text("Start Secret Chat", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    } else {
-                        items(state.secretChats, key = { "secret_${it.id}" }) { chat ->
-                            BlackSignalCard(
-                                chat = chat,
-                                showTypeTag = true,
-                                onClick = { onOpenChat(chat) },
-                                onLongClick = { actionTargetChat = chat },
-                                onActionsClick = { actionTargetChat = chat },
-                                actionsTestTag = "home_secret_chat_actions_btn_${chat.id}",
-                                modifier = Modifier.testTag("home_secret_chat_${chat.id}")
+                val isSearching = trimmedSearch.isNotEmpty() || state.advancedFilters.hasMessageFilters
+                val showChatsSection = !isSearching || state.searchScope == ChatSearchScope.ALL || state.searchScope == ChatSearchScope.CHATS
+                val showMessagesSection = isSearching && (state.searchScope == ChatSearchScope.ALL || state.searchScope == ChatSearchScope.MESSAGES)
+                val showPublicSection = isSearching && (state.searchScope == ChatSearchScope.ALL || state.searchScope == ChatSearchScope.PUBLIC)
+                val animateRowPlacement = !listState.isScrollInProgress
+
+                if (!isSearching || state.searchScope == ChatSearchScope.ALL || state.searchScope == ChatSearchScope.CHATS) {
+                    item(key = "home_folder_tabs") {
+                        Box(modifier = animateChatListItem(Modifier.fillMaxWidth(), animatePlacement = animateRowPlacement)) {
+                            TelegramFolderTabStrip(
+                                selectedFilter = state.selectedFilter,
+                                totalUnreadCount = state.totalUnreadCount,
+                                cloudFolders = state.chatFolders,
+                                selectedCloudFolderId = state.selectedFolderId,
+                                onSelectFilter = onSelectFilter,
+                                onSelectCloudFolder = onSelectCloudFolder
                             )
                         }
                     }
-                } else {
-                    if (state.selectedMode == HomeWorkspaceMode.TELEGRAM && state.searchQuery.isBlank()) {
-                        item(key = "home_telegram_shortcut") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.telegram_mode_subtitle),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ext.telegramAccent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                }
+
+                if (showMessagesSection && state.isOfflineSearchFallback) {
+                    item(key = "home_search_offline_banner") {
+                        SearchStatusBanner(
+                            message = state.messageSearchWarning ?: "Offline or disconnected from Telegram.",
+                            isOffline = true,
+                            onRetry = onRetrySearch,
+                            retryTestTag = "home_search_offline_retry_btn",
+                            modifier = Modifier.testTag("home_search_offline_banner")
+                        )
+                    }
+                }
+
+                if (showMessagesSection && state.messageSearchError != null) {
+                    item(key = "home_search_error_banner") {
+                        SearchStatusBanner(
+                            message = state.messageSearchError,
+                            isOffline = false,
+                            onRetry = onRetrySearch,
+                            retryTestTag = "home_search_error_retry_btn",
+                            modifier = Modifier.testTag("home_search_error_banner")
+                        )
+                    }
+                }
+
+                if (showChatsSection && state.recentChats.isNotEmpty()) {
+                    if (isSearching) {
+                        item(key = "home_search_chats_header") {
+                            Box(
+                                modifier = animateChatListItem(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    animatePlacement = animateRowPlacement
                                 )
-                                TextButton(
-                                    onClick = onOpenTelegramSection,
-                                    modifier = Modifier.testTag("home_open_telegram_section_btn")
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.home_open_telegram_section),
-                                        color = ext.telegramAccent,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            ) {
+                                SectionHeader(
+                                    title = stringResource(R.string.home_search_section_chats),
+                                    subtitle = "${state.recentChats.size} matching"
+                                )
                             }
                         }
                     }
-
-                    item(key = "home_folder_tabs") {
-                        TelegramFolderTabStrip(
-                            selectedFilter = state.selectedFilter,
-                            totalUnreadCount = state.totalUnreadCount,
-                            cloudFolders = state.chatFolders,
-                            selectedCloudFolderId = state.selectedFolderId,
-                            onSelectFilter = onSelectFilter,
-                            onSelectCloudFolder = onSelectCloudFolder
+                    items(state.recentChats, key = { it.id }) { chat ->
+                        BlackSignalCard(
+                            chat = chat,
+                            showTypeTag = false,
+                            onClick = { onOpenChat(chat) },
+                            onLongClick = { actionTargetChat = chat },
+                            onActionsClick = { actionTargetChat = chat },
+                            actionsTestTag = "home_chat_actions_btn_${chat.id}",
+                            modifier = animateChatListItem(
+                                Modifier.testTag("home_recent_chat_${chat.id}"),
+                                animatePlacement = animateRowPlacement
+                            )
                         )
                     }
+                }
 
-                    if (state.recentChats.isEmpty()) {
-                        item {
-                            Column(
-                                modifier = Modifier
+                if (showMessagesSection && (state.isSearchingMessages || state.messageSearchResults.isNotEmpty())) {
+                    item(key = "home_search_messages_header") {
+                        Box(
+                            modifier = animateChatListItem(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                animatePlacement = animateRowPlacement
+                            )
+                        ) {
+                            val totalLabel = if (state.messageSearchTotalCount > state.messageSearchResults.size) {
+                                "${state.messageSearchResults.size} of ${state.messageSearchTotalCount} matches"
+                            } else {
+                                "${state.messageSearchResults.size} matches"
+                            }
+                            SectionHeader(
+                                title = stringResource(R.string.home_search_section_messages),
+                                subtitle = if (state.isSearchingMessages && state.messageSearchResults.isEmpty()) {
+                                    stringResource(R.string.home_search_searching_messages)
+                                } else {
+                                    totalLabel
+                                }
+                            )
+                        }
+                    }
+                    items(
+                        items = state.messageSearchResults,
+                        key = { "msg_${it.chatId}_${it.messageId}" }
+                    ) { hit ->
+                        Column(modifier = animateChatListItem(Modifier.fillMaxWidth(), animatePlacement = animateRowPlacement)) {
+                            MessageSearchHitRow(
+                                hit = hit,
+                                query = trimmedSearch,
+                                onClick = { onOpenMessageHit(hit) },
+                                modifier = Modifier.testTag("home_message_hit_${hit.chatId}_${hit.messageId}")
+                            )
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = ext.divider,
+                                modifier = Modifier.padding(start = 74.dp)
+                            )
+                        }
+                    }
+                    if (state.isLoadingMoreMessages || state.hasMoreMessages || state.messagePaginationError != null) {
+                        item(key = "home_search_messages_footer") {
+                            MessageSearchPaginationFooter(
+                                isLoadingMore = state.isLoadingMoreMessages,
+                                hasMore = state.hasMoreMessages,
+                                paginationError = state.messagePaginationError,
+                                onLoadMore = onLoadMoreMessages
+                            )
+                        }
+                    }
+                }
+
+                if (showPublicSection && state.publicSearchError != null) {
+                    item(key = "home_search_public_error_banner") {
+                        SearchStatusBanner(
+                            message = state.publicSearchError,
+                            isOffline = false,
+                            onRetry = onRetrySearch,
+                            retryTestTag = "home_search_public_retry_btn",
+                            modifier = Modifier.testTag("home_search_public_error_banner")
+                        )
+                    }
+                }
+
+                if (showPublicSection && (state.isSearchingPublic || state.publicSearchResults.isNotEmpty())) {
+                    item(key = "home_search_public_header") {
+                        Box(
+                            modifier = animateChatListItem(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                animatePlacement = animateRowPlacement
+                            )
+                        ) {
+                            SectionHeader(
+                                title = stringResource(R.string.home_search_section_public),
+                                subtitle = if (state.isSearchingPublic) "Searching Telegram..." else "${state.publicSearchResults.size} public chats"
+                            )
+                        }
+                    }
+                    items(state.publicSearchResults, key = { "public_${it.id}" }) { chat ->
+                        BlackSignalCard(
+                            chat = chat,
+                            showTypeTag = true,
+                            onClick = { onOpenChat(chat) },
+                            modifier = animateChatListItem(
+                                Modifier.testTag("home_public_chat_${chat.id}"),
+                                animatePlacement = animateRowPlacement
+                            )
+                        )
+                    }
+                }
+
+                val hasVisibleSearchHits = (showChatsSection && state.recentChats.isNotEmpty()) ||
+                    (showMessagesSection && (state.messageSearchResults.isNotEmpty() || state.isSearchingMessages)) ||
+                    (showPublicSection && (state.publicSearchResults.isNotEmpty() || state.isSearchingPublic))
+                val hasSearchErrorBanner = (showMessagesSection && (state.messageSearchError != null || state.isOfflineSearchFallback)) ||
+                    (showPublicSection && state.publicSearchError != null)
+
+                if ((!isSearching && state.recentChats.isEmpty()) || (isSearching && !hasVisibleSearchHits && !hasSearchErrorBanner)) {
+                    item(key = "home_empty_state") {
+                        Column(
+                            modifier = animateChatListItem(
+                                Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 28.dp, vertical = 48.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                animatePlacement = animateRowPlacement
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(ext.cyanAccent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Forum,
-                                        contentDescription = null,
-                                        tint = ext.cyanAccent,
-                                        modifier = Modifier.size(34.dp)
-                                    )
+                                Icon(
+                                    imageVector = if (isSearching) Icons.Filled.Search else Icons.Filled.Forum,
+                                    contentDescription = null,
+                                    tint = ext.cyanAccent,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    !tgReady && !isSearching -> "Welcome to BLACK MESSENGER"
+                                    isSearching -> when (state.searchScope) {
+                                        ChatSearchScope.MESSAGES -> "No matching messages"
+                                        ChatSearchScope.CHATS -> "No matching chats"
+                                        ChatSearchScope.PUBLIC -> "No public chats found"
+                                        ChatSearchScope.ALL -> "No results found"
+                                    }
+                                    else -> "No chats yet"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    !tgReady && !isSearching -> "Sign in with your Telegram phone number to load your chats, groups, and channels."
+                                    isSearching && trimmedSearch.isNotEmpty() -> "No matches for \"$trimmedSearch\" in ${state.searchScope.label.lowercase()}."
+                                    isSearching -> "No messages match the selected filters."
+                                    else -> "Tap the pencil button below to message a contact or start a secret chat."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.subtleText
+                            )
+                            if (isSearching) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (state.advancedFilters.activeFilterCount > 0) {
+                                        OutlinedButton(
+                                            onClick = onResetAdvancedFilters,
+                                            shape = RoundedCornerShape(20.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("home_empty_reset_filters_btn")
+                                        ) {
+                                            Text(stringResource(R.string.home_search_filters_clear_all), color = ext.cyanAccent)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = clearAllAction,
+                                        shape = RoundedCornerShape(20.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ext.cyanAccent,
+                                            contentColor = if (ext.isDark) Color(0xFF061018) else Color.White
+                                        ),
+                                        modifier = Modifier.testTag("home_empty_clear_search_btn")
+                                    ) {
+                                        Text(stringResource(R.string.home_search_clear_action), fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Text(
-                                    text = if (!tgReady) "Welcome to BLACK MESSENGER" else "No chats yet",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = when {
-                                        !tgReady -> "Sign in with your Telegram phone number to load your chats, groups, and channels."
-                                        state.searchQuery.isNotBlank() -> "No chats matching \"${state.searchQuery}\"."
-                                        else -> "Tap the pencil button below to message a contact or start a secret chat."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ext.subtleText
-                                )
+                            } else {
                                 Button(
                                     onClick = if (!tgReady) onOpenTelegramAuth else onOpenContacts,
                                     shape = RoundedCornerShape(20.dp),
@@ -685,42 +848,6 @@ fun HomeContent(
                                 }
                             }
                         }
-                    } else {
-                        items(state.recentChats, key = { it.id }) { chat ->
-                            BlackSignalCard(
-                                chat = chat,
-                                showTypeTag = false,
-                                onClick = { onOpenChat(chat) },
-                                onLongClick = { actionTargetChat = chat },
-                                onActionsClick = { actionTargetChat = chat },
-                                actionsTestTag = "home_chat_actions_btn_${chat.id}",
-                                modifier = Modifier.testTag("home_recent_chat_${chat.id}")
-                            )
-                        }
-                    }
-                }
-
-                if (state.isSearchingPublic || state.publicSearchResults.isNotEmpty()) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(ext.elevatedSurface.copy(alpha = 0.5f))
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            SectionHeader(
-                                title = "Global Search",
-                                subtitle = if (state.isSearchingPublic) "Searching Telegram..." else "${state.publicSearchResults.size} public chats"
-                            )
-                        }
-                    }
-                    items(state.publicSearchResults, key = { "public_${it.id}" }) { chat ->
-                        BlackSignalCard(
-                            chat = chat,
-                            showTypeTag = true,
-                            onClick = { onOpenChat(chat) },
-                            modifier = Modifier.testTag("home_public_chat_${chat.id}")
-                        )
                     }
                 }
             }
@@ -904,7 +1031,8 @@ fun HomeContent(
                     testTag = "home_sheet_public_search_btn",
                     onClick = {
                         showNewChatSheet = false
-                        isSearchActive = true
+                        onSelectSearchScope(ChatSearchScope.PUBLIC)
+                        runCatching { searchFocusRequester.requestFocus() }
                     }
                 )
                 TelegramSheetOptionRow(
@@ -1126,6 +1254,16 @@ fun HomeContent(
             onStoryClosed = onStoryClosed,
             onOpenChat = onOpenStoryChat,
             onDismiss = { activeStoryCircleChatId = null }
+        )
+    }
+
+    if (showFiltersSheet) {
+        AdvancedSearchFiltersSheet(
+            current = state.advancedFilters,
+            availableChats = state.allChatsForPicker.ifEmpty { state.recentChats },
+            onApply = onApplyAdvancedFilters,
+            onReset = onResetAdvancedFilters,
+            onDismiss = { showFiltersSheet = false }
         )
     }
 }

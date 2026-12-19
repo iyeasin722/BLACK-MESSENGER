@@ -151,7 +151,7 @@ class ContactsAndProfileAuthTest {
     fun `parseTdLibAuthError translates TDLib resend and email errors into readable copy`() {
         val resendErr = parseTdLibAuthError("Telegram TDLib (400): Authentication code can't be resend")
         assertEquals(TdLibAuthErrorKind.RATE_LIMIT, resendErr.kind)
-        assertTrue(resendErr.userMessage.contains("SMS resend", ignoreCase = true))
+        assertTrue(resendErr.userMessage.contains("does not allow resending", ignoreCase = true))
 
         val emailErr = parseTdLibAuthError("TDLib (400): EMAIL_INVALID")
         assertTrue(emailErr.userMessage.contains("valid email", ignoreCase = true))

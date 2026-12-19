@@ -65,7 +65,7 @@ val LocalBlackExtendedColors = staticCompositionLocalOf {
 
 private val BlackOriginalDarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
-    onPrimary = BlackVoid,
+    onPrimary = PureSignalWhite,
     primaryContainer = CyanDeepTint,
     onPrimaryContainer = CyanSoft,
     secondary = TelegramIceBlue,
@@ -179,7 +179,7 @@ fun BlackMessengerTheme(
             danger = SignalCrimson,
             subtleText = DaylightMuted,
             topBarSurface = DaylightSurface,
-            drawerHeaderBackground = Color(0xFF517DA2),
+            drawerHeaderBackground = Color(0xFF1D4ED8),
             isDark = false
         )
     }

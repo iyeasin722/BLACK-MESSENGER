@@ -109,8 +109,11 @@ import com.example.core.designsystem.OtpCountdownBadge
 import com.example.core.designsystem.OtpCountdownResendButton
 import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.core.model.ThemePreference
+import com.example.tdlib.CountryCodeCatalog
 import com.example.tdlib.CountryDialEntry
+import com.example.tdlib.TdLibAuthErrorKind
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibDtoMappers
 import com.example.tdlib.TdLibConnectionState
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.theme.BlackMessengerTheme
@@ -281,9 +284,9 @@ fun LoginContent(
     val ext = LocalBlackExtendedColors.current
     val loginBg = if (ext.isDark) Color(0xFF050505) else ext.voidBackground
     val loginCardSurface = if (ext.isDark) Color(0xFF121212) else ext.cardSurface
-    val accent = if (ext.isDark) Color(0xFF06B6D4) else ext.cyanAccent
+    val accent = ext.cyanAccent
     val loginTextColor = if (ext.isDark) Color.White else MaterialTheme.colorScheme.onBackground
-    val onAccent = if (ext.isDark) Color(0xFF050505) else Color.White
+    val onAccent = Color.White
 
     Scaffold(
         containerColor = loginBg,
@@ -388,10 +391,15 @@ fun LoginContent(
                 }
 
                 if (state.feedbackMessage != null) {
+                    val isInfoBanner = state.lastAuthError == null && (
+                        state.feedbackMessage.startsWith("Requested", ignoreCase = true) ||
+                            state.feedbackMessage.startsWith("Photo selected", ignoreCase = true) ||
+                            state.feedbackMessage.startsWith("Recovery code sent", ignoreCase = true)
+                        )
                     IntegrationBanner(
-                        title = "Telegram Authentication",
+                        title = if (isInfoBanner) "Telegram Update" else "Telegram Authentication",
                         body = state.feedbackMessage,
-                        tone = BannerTone.WARNING
+                        tone = if (isInfoBanner) BannerTone.INFO else BannerTone.WARNING
                     )
                 }
 
@@ -470,11 +478,18 @@ fun LoginContent(
                         }
 
                         is TdLibAuthState.WaitCode -> {
+                            val isOtpError = state.lastAuthError?.kind == TdLibAuthErrorKind.INVALID_CODE ||
+                                state.lastAuthError?.kind == TdLibAuthErrorKind.EXPIRED_CODE
                             VerificationCodeStep(
                                 phoneMasked = auth.phoneNumberMasked,
                                 deliveryMethod = auth.deliveryMethod,
+                                deliveryInstruction = auth.deliveryInstruction,
+                                nextDeliveryMethod = auth.nextDeliveryMethod,
+                                codeLength = auth.codeLength,
+                                isTextCode = auth.isTextCode,
                                 canResend = auth.canResend,
                                 otpInput = state.otpInput,
+                                isOtpError = isOtpError,
                                 resendCountdownSec = state.resendCountdownSec,
                                 isSubmitting = state.isSubmitting,
                                 accent = accent,
@@ -517,6 +532,8 @@ fun LoginContent(
                                 firstName = state.firstNameInput,
                                 lastName = state.lastNameInput,
                                 termsOfService = auth.termsOfServiceText,
+                                minUserAge = auth.minUserAge,
+                                showTermsPopup = auth.showTermsPopup,
                                 hasSelectedPhoto = state.pendingRegistrationPhotoUri != null,
                                 isSubmitting = state.isSubmitting,
                                 accent = accent,
@@ -741,14 +758,15 @@ private fun PhoneNumberStep(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top
         ) {
+            val isUnknownDialCode = dialCodeDigits.isNotEmpty() &&
+                CountryCodeCatalog.findByDialCode(dialCodeDigits, selectedCountry) == null
             OutlinedTextField(
                 value = dialCodeDigits,
                 onValueChange = { raw ->
                     val cleaned = raw.filter { it.isDigit() }.take(4)
                     dialCodeDigits = cleaned
-                    val matched = com.example.tdlib.CountryCodeCatalog.countries
-                        .firstOrNull { it.dialCode == "+$cleaned" }
-                    if (matched != null) {
+                    val matched = CountryCodeCatalog.findByDialCode(cleaned, selectedCountry)
+                    if (matched != null && matched.iso2 != selectedCountry.iso2) {
                         onSelectCountry(matched)
                     }
                 },
@@ -756,15 +774,16 @@ private fun PhoneNumberStep(
                 prefix = {
                     Text(
                         text = "+",
-                        color = accent,
+                        color = if (isUnknownDialCode) ext.danger else accent,
                         fontWeight = FontWeight.Bold
                     )
                 },
+                isError = isUnknownDialCode,
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = accent
+                    color = if (isUnknownDialCode) ext.danger else accent
                 ),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
@@ -864,8 +883,13 @@ private fun PhoneNumberStep(
 private fun VerificationCodeStep(
     phoneMasked: String,
     deliveryMethod: String,
+    deliveryInstruction: String,
+    nextDeliveryMethod: String?,
+    codeLength: Int,
+    isTextCode: Boolean,
     canResend: Boolean,
     otpInput: String,
+    isOtpError: Boolean,
     resendCountdownSec: Int,
     isSubmitting: Boolean,
     accent: Color,
@@ -877,14 +901,22 @@ private fun VerificationCodeStep(
 ) {
     val ext = LocalBlackExtendedColors.current
     val focusRequester = remember { FocusRequester() }
-    val digitBoxCount = 5
+    val useDigitBoxes = !isTextCode && codeLength in 4..8
+    val digitBoxCount = codeLength.takeIf { it in 4..8 } ?: 5
+    val instructionText = deliveryInstruction.ifBlank {
+        "Telegram sent a verification code to $phoneMasked via $deliveryMethod."
+    }
+
+    LaunchedEffect(useDigitBoxes, digitBoxCount) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        LoginStepEmblem(icon = Icons.Filled.Sms, accent = accent)
+        LoginStepEmblem(icon = Icons.Filled.Sms, accent = if (isOtpError) ext.danger else accent)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -896,72 +928,120 @@ private fun VerificationCodeStep(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "We've sent a verification code to $phoneMasked via $deliveryMethod.",
+                text = instructionText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = ext.subtleText,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("login_otp_delivery_info")
             )
         }
 
-        // Official Telegram 5-box OTP digit display backed by BasicTextField for IME & testTag input
-        BasicTextField(
-            value = otpInput,
-            onValueChange = { raw -> onOtpChange(raw.filter { it.isDigit() }.take(8)) },
-            singleLine = true,
-            cursorBrush = SolidColor(Color.Transparent),
-            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { if (!isSubmitting) onSubmitOtp() }
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(focusRequester)
-                .clickable { focusRequester.requestFocus() }
-                .testTag("login_otp_input"),
-            decorationBox = { innerTextField ->
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    innerTextField()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (index in 0 until digitBoxCount) {
-                            val charAt = otpInput.getOrNull(index)
-                            val isActive = index == otpInput.length.coerceAtMost(digitBoxCount - 1)
-                            Surface(
-                                modifier = Modifier
-                                    .size(width = 50.dp, height = 58.dp)
-                                    .clickable { focusRequester.requestFocus() },
-                                shape = RoundedCornerShape(12.dp),
-                                color = ext.cardSurface,
-                                border = BorderStroke(
-                                    width = if (isActive) 2.dp else 1.2.dp,
-                                    color = if (isActive || charAt != null) accent else ext.cardBorder
-                                )
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = charAt?.toString() ?: "",
-                                        style = TextStyle(
-                                            fontSize = 22.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
+        if (useDigitBoxes) {
+            // Dynamic Telegram OTP digit boxes backed by BasicTextField for IME & testTag input
+            BasicTextField(
+                value = otpInput,
+                onValueChange = { raw -> onOtpChange(raw.filter { it.isDigit() }.take(digitBoxCount)) },
+                singleLine = true,
+                cursorBrush = SolidColor(Color.Transparent),
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (!isSubmitting && otpInput.isNotEmpty()) onSubmitOtp() }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .clickable { runCatching { focusRequester.requestFocus() } }
+                    .testTag("login_otp_input"),
+                decorationBox = { innerTextField ->
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        innerTextField()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 360.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (index in 0 until digitBoxCount) {
+                                val charAt = otpInput.getOrNull(index)
+                                val isActive = index == otpInput.length.coerceAtMost(digitBoxCount - 1)
+                                val borderColor = when {
+                                    isOtpError -> ext.danger
+                                    isActive || charAt != null -> accent
+                                    else -> ext.cardBorder
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .widthIn(max = 56.dp)
+                                        .height(58.dp)
+                                        .clickable { runCatching { focusRequester.requestFocus() } },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ext.cardSurface,
+                                    border = BorderStroke(
+                                        width = if (isActive || isOtpError) 2.dp else 1.2.dp,
+                                        color = borderColor
                                     )
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (charAt != null) {
+                                            Text(
+                                                text = charAt.toString(),
+                                                style = TextStyle(
+                                                    fontSize = 22.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            )
+                                        } else if (isActive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(2.dp)
+                                                    .height(22.dp)
+                                                    .background(borderColor, RoundedCornerShape(1.dp))
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        )
+            )
+        } else {
+            OutlinedTextField(
+                value = otpInput,
+                onValueChange = onOtpChange,
+                label = {
+                    Text(if (isTextCode) "Verification word or phrase" else "Verification code")
+                },
+                singleLine = true,
+                isError = isOtpError,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isTextCode) KeyboardType.Text else KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (!isSubmitting && otpInput.isNotEmpty()) onSubmitOtp() }
+                ),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = ext.cardBorder,
+                    focusedLabelColor = accent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("login_otp_input")
+            )
+        }
 
-        if (otpInput.length > digitBoxCount) {
+        if (useDigitBoxes && otpInput.length > digitBoxCount) {
             Text(
                 text = "Code entered: $otpInput",
                 style = MaterialTheme.typography.labelMedium,
@@ -972,9 +1052,9 @@ private fun VerificationCodeStep(
         OtpVerifyPulseButton(
             text = if (isSubmitting) "Verifying..." else "Verify Code",
             onClick = onSubmitOtp,
-            enabled = !isSubmitting,
+            enabled = !isSubmitting && otpInput.isNotEmpty(),
             isSubmitting = isSubmitting,
-            isCodeReady = otpInput.length >= digitBoxCount,
+            isCodeReady = if (useDigitBoxes) otpInput.length >= digitBoxCount else otpInput.isNotBlank(),
             accent = accent,
             onAccent = onAccent,
             buttonHeight = 52.dp,
@@ -985,10 +1065,11 @@ private fun VerificationCodeStep(
 
         if (!canResend) {
             Text(
-                text = "Delivered directly via $deliveryMethod. Check your Telegram app or call.",
+                text = TdLibDtoMappers.formatNoResendExplanation(deliveryMethod),
                 style = MaterialTheme.typography.labelMedium,
                 color = ext.subtleText,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("login_otp_no_resend_notice")
             )
             if (resendCountdownSec > 0) {
                 OtpCountdownBadge(
@@ -996,6 +1077,14 @@ private fun VerificationCodeStep(
                     accent = accent
                 )
             }
+        } else if (!nextDeliveryMethod.isNullOrBlank()) {
+            Text(
+                text = "Resend option: $nextDeliveryMethod",
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("login_otp_next_method")
+            )
         }
 
         Row(
@@ -1220,6 +1309,8 @@ private fun RegistrationStep(
     firstName: String,
     lastName: String,
     termsOfService: String,
+    minUserAge: Int,
+    showTermsPopup: Boolean,
     hasSelectedPhoto: Boolean,
     isSubmitting: Boolean,
     accent: Color,
@@ -1231,6 +1322,7 @@ private fun RegistrationStep(
     onEditPhone: () -> Unit
 ) {
     val ext = LocalBlackExtendedColors.current
+    var showTermsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1304,17 +1396,34 @@ private fun RegistrationStep(
                 .testTag("login_reg_last_input")
         )
 
+        if (minUserAge > 0) {
+            Text(
+                text = "Minimum age requirement: $minUserAge+",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.subtleText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("login_reg_min_age")
+            )
+        }
+
         if (termsOfService.isNotBlank()) {
             Text(
                 text = termsOfService,
                 style = MaterialTheme.typography.bodySmall,
                 color = ext.subtleText,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("login_reg_terms")
             )
         }
 
         Button(
-            onClick = onSubmitRegistration,
+            onClick = {
+                if (showTermsPopup && termsOfService.isNotBlank() && firstName.trim().isNotEmpty()) {
+                    showTermsDialog = true
+                } else {
+                    onSubmitRegistration()
+                }
+            },
             enabled = !isSubmitting,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
@@ -1341,6 +1450,52 @@ private fun RegistrationStep(
         ) {
             Text("Wrong Number?")
         }
+    }
+
+    if (showTermsDialog) {
+        AlertDialog(
+            onDismissRequest = { showTermsDialog = false },
+            title = { Text("Terms of Service") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (minUserAge > 0) {
+                        Text(
+                            text = "You must be at least $minUserAge years old to register.",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = termsOfService,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showTermsDialog = false
+                        onSubmitRegistration()
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("login_reg_terms_accept_btn")
+                ) {
+                    Text("Accept & Sign Up", color = accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showTermsDialog = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -75,6 +75,42 @@ object CountryCodeCatalog {
     }
 
     /**
+     * Looks up a country matching an exact dial code while preserving [preferred] for shared codes (e.g. +1 US/Canada).
+     */
+    fun findByDialCode(dialDigits: String, preferred: CountryDialEntry): CountryDialEntry? {
+        val normalized = dialDigits.filter { it.isDigit() }
+        if (normalized.isEmpty()) return null
+        val target = "+$normalized"
+        if (preferred.dialCode == target) return preferred
+        return countries.firstOrNull { it.dialCode == target }
+    }
+
+    /**
+     * Detects a matching country when a user pastes a full international E.164 number (e.g. +919876543210).
+     * Returns null when the input doesn't start with '+' or doesn't include subscriber digits after the dial code.
+     */
+    fun resolveCountryFromPastedE164(
+        rawInput: String,
+        preferred: CountryDialEntry
+    ): Pair<CountryDialEntry, String>? {
+        val trimmed = rawInput.trim()
+        if (!trimmed.startsWith("+")) return null
+        val digits = trimmed.drop(1).filter { it.isDigit() }
+        if (digits.length < 7) return null
+
+        val match = countries
+            .sortedByDescending { it.dialCode.length }
+            .firstOrNull { entry ->
+                val codeDigits = entry.dialCode.removePrefix("+")
+                digits.startsWith(codeDigits) && digits.length > codeDigits.length + 5
+            } ?: return null
+
+        val effectiveCountry = if (match.dialCode == preferred.dialCode) preferred else match
+        val nationalPart = digits.removePrefix(effectiveCountry.dialCode.removePrefix("+"))
+        return effectiveCountry to nationalPart
+    }
+
+    /**
      * Validates and formats an entered subscriber number with the chosen country code into Telegram-ready E.164.
      * Supports stripping a leading trunk '0' when users enter national format (e.g. 017XXXXXXXX -> +88017XXXXXXXX).
      */

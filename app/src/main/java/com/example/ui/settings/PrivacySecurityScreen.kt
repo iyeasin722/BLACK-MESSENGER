@@ -31,13 +31,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +60,10 @@ import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
+import com.example.core.security.AppLockManager
+import com.example.core.security.AppLockUiState
 import com.example.core.security.KeystoreCryptoManager
+import com.example.ui.security.AppLockScreen
 import com.example.tdlib.TdLibActiveSessionUi
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibContact
@@ -79,13 +87,15 @@ data class PrivacySecurityUiState(
     val privacyRules: Map<TdLibPrivacyKey, TdLibPrivacyRuleLevel> = emptyMap(),
     val activeSessions: List<TdLibActiveSessionUi> = emptyList(),
     val blockedContacts: List<TdLibContact> = emptyList(),
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val appLockState: AppLockUiState = AppLockUiState()
 )
 
 @HiltViewModel
 class PrivacySecurityViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository,
-    private val keystoreCryptoManager: KeystoreCryptoManager
+    private val keystoreCryptoManager: KeystoreCryptoManager,
+    private val appLockManager: AppLockManager
 ) : ViewModel() {
 
     private val isLoading = MutableStateFlow(false)
@@ -99,7 +109,8 @@ class PrivacySecurityViewModel @Inject constructor(
         privacyRules,
         activeSessions,
         telegramRepository.blockedContacts,
-        statusBanner
+        statusBanner,
+        appLockManager.state
     ) { values ->
         val auth = values[0] as TdLibAuthState
         val loading = values[1] as Boolean
@@ -110,6 +121,7 @@ class PrivacySecurityViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val blocked = values[4] as List<TdLibContact>
         val banner = values[5] as String?
+        val lockState = values[6] as AppLockUiState
 
         PrivacySecurityUiState(
             isSignedIn = auth is TdLibAuthState.Ready,
@@ -118,7 +130,8 @@ class PrivacySecurityViewModel @Inject constructor(
             privacyRules = rules,
             activeSessions = sessions,
             blockedContacts = blocked,
-            statusBanner = banner
+            statusBanner = banner,
+            appLockState = lockState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -186,6 +199,42 @@ class PrivacySecurityViewModel @Inject constructor(
                 .onFailure { err -> statusBanner.value = err.message ?: "Failed to unblock user." }
         }
     }
+
+    suspend fun saveNewPasscode(pin: String): Boolean {
+        val ok = appLockManager.setPasscode(pin).isSuccess
+        if (ok) {
+            statusBanner.value = "Passcode App Lock enabled."
+        }
+        return ok
+    }
+
+    suspend fun verifyCurrentPasscode(pin: String): Boolean = appLockManager.verifyPasscode(pin)
+
+    suspend fun disablePasscode(currentPin: String): Boolean {
+        val res = appLockManager.disablePasscode(currentPin)
+        if (res.isSuccess) {
+            statusBanner.value = "Passcode App Lock disabled."
+        }
+        return res.isSuccess
+    }
+
+    fun setAutoLockOnBackground(enabled: Boolean) {
+        viewModelScope.launch {
+            appLockManager.setAutoLockOnBackground(enabled)
+        }
+    }
+
+    fun lockNow() {
+        appLockManager.lockNow()
+    }
+}
+
+private enum class PasscodeModalMode {
+    NONE,
+    CREATE_FIRST,
+    CREATE_CONFIRM,
+    VERIFY_FOR_CHANGE,
+    VERIFY_FOR_DISABLE
 }
 
 @Composable
@@ -196,6 +245,9 @@ fun PrivacySecurityScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val ext = LocalBlackExtendedColors.current
+    var modalMode by remember { mutableStateOf(PasscodeModalMode.NONE) }
+    var pendingNewPin by remember { mutableStateOf("") }
+    var modalError by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         containerColor = ext.voidBackground,
@@ -284,6 +336,151 @@ fun PrivacySecurityScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ext.subtleText
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Passcode App Lock Card
+                item {
+                    val lock = state.appLockState
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("privacy_app_lock_card"),
+                        shape = MaterialTheme.shapes.large,
+                        color = ext.cardSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (lock.isEnabled) ext.cyanAccent.copy(alpha = 0.45f) else ext.cardBorder
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(ext.cyanAccent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Lock, contentDescription = "Passcode App Lock", tint = ext.cyanAccent)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Passcode App Lock",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        HonestStatusChip(
+                                            label = if (lock.isEnabled) "ENABLED" else "OFF",
+                                            accentColor = if (lock.isEnabled) ext.success else ext.subtleText
+                                        )
+                                    }
+                                    Text(
+                                        text = if (lock.isEnabled) {
+                                            "Protected by a 4-digit passcode hashed with PBKDF2 and sealed in Android Keystore."
+                                        } else {
+                                            "Require a 4-digit passcode whenever you open or return to the app."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.subtleText
+                                    )
+                                }
+                            }
+
+                            if (lock.isEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Auto-lock in background",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Switch(
+                                        checked = lock.autoLockOnBackground,
+                                        onCheckedChange = viewModel::setAutoLockOnBackground,
+                                        modifier = Modifier.testTag("app_lock_auto_bg_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            modalError = null
+                                            modalMode = PasscodeModalMode.VERIFY_FOR_CHANGE
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("app_lock_change_btn")
+                                    ) {
+                                        Text("Change")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            modalError = null
+                                            modalMode = PasscodeModalMode.VERIFY_FOR_DISABLE
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("app_lock_disable_btn")
+                                    ) {
+                                        Text("Turn Off", color = ext.danger)
+                                    }
+                                    Button(
+                                        onClick = viewModel::lockNow,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ext.cyanAccent,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("app_lock_now_btn")
+                                    ) {
+                                        Text("Lock")
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        pendingNewPin = ""
+                                        modalError = null
+                                        modalMode = PasscodeModalMode.CREATE_FIRST
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ext.cyanAccent,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("app_lock_enable_btn")
+                                ) {
+                                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Enable Passcode Lock", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -538,5 +735,74 @@ fun PrivacySecurityScreen(
                 }
             }
         }
+    }
+
+    if (modalMode != PasscodeModalMode.NONE) {
+        val (title, subtitle) = when (modalMode) {
+            PasscodeModalMode.CREATE_FIRST -> "Create Passcode" to "Enter a new 4-digit passcode"
+            PasscodeModalMode.CREATE_CONFIRM -> "Confirm Passcode" to "Re-enter your 4-digit passcode"
+            PasscodeModalMode.VERIFY_FOR_CHANGE -> "Current Passcode" to "Verify to set a new passcode"
+            PasscodeModalMode.VERIFY_FOR_DISABLE -> "Current Passcode" to "Verify to turn off App Lock"
+            PasscodeModalMode.NONE -> "" to ""
+        }
+        AppLockScreen(
+            title = title,
+            subtitle = subtitle,
+            errorMessage = modalError,
+            showDismissButton = true,
+            onDismiss = {
+                modalMode = PasscodeModalMode.NONE
+                pendingNewPin = ""
+                modalError = null
+            },
+            onPinComplete = { pin ->
+                when (modalMode) {
+                    PasscodeModalMode.CREATE_FIRST -> {
+                        pendingNewPin = pin
+                        modalError = null
+                        modalMode = PasscodeModalMode.CREATE_CONFIRM
+                        true
+                    }
+                    PasscodeModalMode.CREATE_CONFIRM -> {
+                        if (pin == pendingNewPin) {
+                            val saved = viewModel.saveNewPasscode(pin)
+                            if (saved) {
+                                modalMode = PasscodeModalMode.NONE
+                                pendingNewPin = ""
+                                modalError = null
+                            }
+                            saved
+                        } else {
+                            modalError = "Passcodes didn't match. Try again."
+                            pendingNewPin = ""
+                            modalMode = PasscodeModalMode.CREATE_FIRST
+                            false
+                        }
+                    }
+                    PasscodeModalMode.VERIFY_FOR_CHANGE -> {
+                        val ok = viewModel.verifyCurrentPasscode(pin)
+                        if (ok) {
+                            pendingNewPin = ""
+                            modalError = null
+                            modalMode = PasscodeModalMode.CREATE_FIRST
+                        } else {
+                            modalError = "Incorrect current passcode."
+                        }
+                        ok
+                    }
+                    PasscodeModalMode.VERIFY_FOR_DISABLE -> {
+                        val ok = viewModel.disablePasscode(pin)
+                        if (ok) {
+                            modalMode = PasscodeModalMode.NONE
+                            modalError = null
+                        } else {
+                            modalError = "Incorrect current passcode."
+                        }
+                        ok
+                    }
+                    PasscodeModalMode.NONE -> true
+                }
+            }
+        )
     }
 }

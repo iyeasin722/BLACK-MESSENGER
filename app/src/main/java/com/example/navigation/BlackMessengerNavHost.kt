@@ -118,8 +118,6 @@ import com.example.firebase.FirebaseCloudSyncRouteScreen
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramAccountSummary
 import com.example.ui.auth.LoginScreen
-import com.example.ui.auth.TelegramAuthScreen
-import com.example.ui.black.BlackHubScreen
 import com.example.ui.calls.ActiveCallOverlay
 import com.example.ui.calls.CallsScreen
 import com.example.ui.chatdetail.ChatDetailScreen
@@ -131,6 +129,7 @@ import com.example.ui.home.HomeScreen
 import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.onboarding.SplashScreen
 import com.example.ui.profile.BlackProfileScreen
+import com.example.ui.security.AppLockScreen
 import com.example.ui.settings.NotificationSettingsScreen
 import com.example.ui.settings.PrivacySecurityScreen
 import com.example.ui.settings.SettingsScreen
@@ -146,8 +145,6 @@ import kotlin.reflect.KClass
 
 val MAIN_SECTION_ROUTES: List<KClass<*>> = listOf(
     HomeRoute::class,
-    TelegramRoute::class,
-    BlackRoute::class,
     ContactsRoute::class,
     SettingsRoute::class
 )
@@ -155,7 +152,6 @@ val MAIN_SECTION_ROUTES: List<KClass<*>> = listOf(
 private val TOP_LEVEL_DRAWER_ROUTES: List<KClass<*>> = listOf(
     HomeRoute::class,
     TelegramRoute::class,
-    BlackRoute::class,
     ChatsRoute::class,
     ContactsRoute::class,
     SettingsRoute::class,
@@ -203,8 +199,7 @@ private data class RailItem(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String,
-    val badgeCount: Int = 0,
-    val useBrandMark: Boolean = false
+    val badgeCount: Int = 0
 )
 
 @Composable
@@ -239,6 +234,8 @@ fun BlackMessengerNavHost(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 appUpdateViewModel.refreshInstallPermission()
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                drawerViewModel.onAppBackgrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -322,7 +319,7 @@ fun BlackMessengerNavHost(
             }
             return
         }
-        if (route is HomeRoute || route is TelegramRoute || route is BlackRoute) {
+        if (route is HomeRoute || route is TelegramRoute) {
             navigateTopLevel(route)
         } else {
             navController.navigate(route) { launchSingleTop = true }
@@ -358,29 +355,11 @@ fun BlackMessengerNavHost(
         RailItem(
             route = HomeRoute,
             routeClass = HomeRoute::class,
-            label = stringResource(R.string.nav_home),
-            selectedIcon = Icons.Filled.Home,
-            unselectedIcon = Icons.Outlined.Home,
-            testTag = "nav_home"
-        ),
-        RailItem(
-            route = TelegramRoute,
-            routeClass = TelegramRoute::class,
-            label = stringResource(R.string.nav_telegram),
+            label = stringResource(R.string.nav_chats),
             selectedIcon = Icons.Filled.Forum,
             unselectedIcon = Icons.Outlined.Forum,
-            testTag = "nav_telegram",
+            testTag = "nav_home",
             badgeCount = drawerTelemetry.totalUnreadCount
-        ),
-        RailItem(
-            route = BlackRoute,
-            routeClass = BlackRoute::class,
-            label = stringResource(R.string.nav_black),
-            selectedIcon = Icons.Filled.Lock,
-            unselectedIcon = Icons.Filled.Lock,
-            testTag = "nav_black",
-            badgeCount = drawerTelemetry.activeUploads,
-            useBrandMark = true
         ),
         RailItem(
             route = ContactsRoute(),
@@ -511,9 +490,7 @@ fun BlackMessengerNavHost(
                                 HomeScreen(
                                     hasFloatingBottomBar = !isWideScreen,
                                     onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                    onOpenChats = { navigateTopLevel(TelegramRoute) },
-                                    onOpenTelegramSection = { navigateTopLevel(TelegramRoute) },
-                                    onOpenBlackSection = { navigateTopLevel(BlackRoute) },
+                                    onOpenChats = { navController.navigate(ChatsRoute) { launchSingleTop = true } },
                                     onOpenTelegramAuth = { navController.navigate(LoginRoute) },
                                     onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
                                     onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
@@ -529,44 +506,20 @@ fun BlackMessengerNavHost(
                         }
                         composable<TelegramRoute> {
                             RequireTelegramAuth(authState = drawerTelemetry.authState) {
-                                ChatListScreen(
-                                    title = stringResource(R.string.nav_telegram),
-                                    subtitleOverride = stringResource(R.string.telegram_mode_subtitle),
-                                    showBackButton = false,
-                                    showMenuButton = true,
+                                HomeScreen(
                                     hasFloatingBottomBar = !isWideScreen,
                                     onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                    onBack = { navController.popBackStack() },
-                                    onOpenChat = { chat -> openChatDetail(chat) },
-                                    onOpenAuth = { navController.navigate(LoginRoute) },
-                                    onOpenUploads = { navController.navigate(UploadManagerRoute) },
-                                    onOpenContacts = { navigateTopLevel(ContactsRoute()) }
-                                )
-                            }
-                        }
-                        composable<BlackRoute> {
-                            RequireTelegramAuth(authState = drawerTelemetry.authState) {
-                                BlackHubScreen(
-                                    state = drawerTelemetry,
-                                    hasFloatingBottomBar = !isWideScreen,
-                                    onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                    onOpenProfile = { navController.navigate(ProfileRoute) { launchSingleTop = true } },
+                                    onOpenChats = { navController.navigate(ChatsRoute) { launchSingleTop = true } },
                                     onOpenTelegramAuth = { navController.navigate(LoginRoute) },
-                                    onOpenTelegramSection = { navigateTopLevel(TelegramRoute) },
-                                    onOpenSecretContacts = { navController.navigate(ContactsRoute(secretChatMode = true)) },
-                                    onOpenVideoPlayer = { navController.navigate(VideoPlayerRoute()) { launchSingleTop = true } },
-                                    onOpenCalls = { navController.navigate(CallsRoute) },
-                                    onOpenSavedMessages = {
-                                        drawerViewModel.openSavedMessages(
-                                            onChatReady = { openChatDetail(it) },
-                                            onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-                                        )
-                                    },
                                     onOpenUploadManager = { navController.navigate(UploadManagerRoute) },
-                                    onOpenCloudSync = { navController.navigate(CloudSyncRoute) { launchSingleTop = true } },
-                                    onOpenPrivacySecurity = { navController.navigate(PrivacySecurityRoute) },
                                     onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
-                                    onOpenSettings = { navigateTopLevel(SettingsRoute) }
+                                    onOpenContacts = { navigateTopLevel(ContactsRoute()) },
+                                    onOpenSecretContacts = { navController.navigate(ContactsRoute(secretChatMode = true)) },
+                                    onOpenSettings = { navigateTopLevel(SettingsRoute) },
+                                    onOpenProfile = { navController.navigate(ProfileRoute) { launchSingleTop = true } },
+                                    onOpenCalls = { navController.navigate(CallsRoute) },
+                                    onOpenVideoPlayer = { navController.navigate(VideoPlayerRoute()) { launchSingleTop = true } },
+                                    onOpenChat = { chat -> openChatDetail(chat) }
                                 )
                             }
                         }
@@ -727,7 +680,11 @@ fun BlackMessengerNavHost(
                         }
                         composable<TelegramAuthRoute> {
                             RequireTelegramAuth(authState = drawerTelemetry.authState) {
-                                TelegramAuthScreen(onBack = { navController.popBackStack() })
+                                LoginScreen(
+                                    canNavigateBack = true,
+                                    onBack = { navController.popBackStack() },
+                                    onLoginSuccess = { navController.popBackStack() }
+                                )
                             }
                         }
                         composable<ArchitectureRoute> {
@@ -768,7 +725,7 @@ fun BlackMessengerNavHost(
             val showFloatingBottomBar = isAuthenticated &&
                 !isWideScreen &&
                 !isSecretContactsScreen &&
-                MAIN_SECTION_ROUTES.any { isSelected(it) }
+                (MAIN_SECTION_ROUTES.any { isSelected(it) } || isSelected(TelegramRoute::class))
 
             if (showFloatingBottomBar) {
                 Box(
@@ -780,16 +737,11 @@ fun BlackMessengerNavHost(
                     contentAlignment = Alignment.Center
                 ) {
                     TelegramFloatingBottomNavBar(
-                        isHomeSelected = isSelected(HomeRoute::class),
-                        isTelegramSelected = isSelected(TelegramRoute::class),
-                        isBlackSelected = isSelected(BlackRoute::class),
+                        isHomeSelected = isSelected(HomeRoute::class) || isSelected(TelegramRoute::class),
                         isContactsSelected = isSelected(ContactsRoute::class),
                         isSettingsSelected = isSelected(SettingsRoute::class),
                         unreadCount = drawerTelemetry.totalUnreadCount,
-                        activeUploads = drawerTelemetry.activeUploads,
                         onSelectHome = { navigateTopLevel(HomeRoute) },
-                        onSelectTelegram = { navigateTopLevel(TelegramRoute) },
-                        onSelectBlack = { navigateTopLevel(BlackRoute) },
                         onSelectContacts = { navigateTopLevel(ContactsRoute()) },
                         onSelectSettings = { navigateTopLevel(SettingsRoute) }
                     )
@@ -873,6 +825,12 @@ fun BlackMessengerNavHost(
                     )
                 }
             }
+
+            if (drawerTelemetry.appLockState.isLocked) {
+                AppLockScreen(
+                    onPinComplete = { pin -> drawerViewModel.verifyAndUnlockApp(pin) }
+                )
+            }
         }
     }
 }
@@ -904,9 +862,9 @@ fun RequireTelegramAuth(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.padding(24.dp)
             ) {
-                BlackMonolithMark(size = 64.dp, accent = Color(0xFF06B6D4))
+                BlackMonolithMark(size = 64.dp, accent = LocalBlackExtendedColors.current.cyanAccent)
                 CircularProgressIndicator(
-                    color = Color(0xFF06B6D4),
+                    color = LocalBlackExtendedColors.current.cyanAccent,
                     modifier = Modifier.size(32.dp)
                 )
                 Text(
@@ -923,15 +881,10 @@ fun RequireTelegramAuth(
 @Composable
 fun TelegramFloatingBottomNavBar(
     isHomeSelected: Boolean,
-    isTelegramSelected: Boolean,
-    isBlackSelected: Boolean,
     isContactsSelected: Boolean,
     isSettingsSelected: Boolean,
     unreadCount: Int,
-    activeUploads: Int = 0,
     onSelectHome: () -> Unit,
-    onSelectTelegram: () -> Unit,
-    onSelectBlack: () -> Unit,
     onSelectContacts: () -> Unit,
     onSelectSettings: () -> Unit
 ) {
@@ -960,7 +913,7 @@ fun TelegramFloatingBottomNavBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             FloatingBottomNavItem(
-                label = stringResource(R.string.nav_home),
+                label = stringResource(R.string.nav_chats),
                 selected = isHomeSelected,
                 activeAccent = activeAccent,
                 activePillBg = activePillBg,
@@ -968,34 +921,17 @@ fun TelegramFloatingBottomNavBar(
                 onClick = onSelectHome,
                 modifier = Modifier.weight(1f),
                 iconContent = {
-                    Icon(
-                        imageVector = if (isHomeSelected) Icons.Filled.Home else Icons.Outlined.Home,
-                        contentDescription = stringResource(R.string.nav_home),
-                        tint = if (isHomeSelected) activeAccent else inactiveTint,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            )
-            FloatingBottomNavItem(
-                label = stringResource(R.string.nav_telegram),
-                selected = isTelegramSelected,
-                activeAccent = ext.telegramAccent,
-                activePillBg = ext.telegramAccent.copy(alpha = if (ext.isDark) 0.16f else 0.12f),
-                testTag = "bottom_nav_telegram",
-                onClick = onSelectTelegram,
-                modifier = Modifier.weight(1f),
-                iconContent = {
                     Box(contentAlignment = Alignment.TopEnd) {
                         Icon(
-                            imageVector = if (isTelegramSelected) Icons.Filled.Forum else Icons.Outlined.Forum,
-                            contentDescription = stringResource(R.string.nav_telegram),
-                            tint = if (isTelegramSelected) ext.telegramAccent else inactiveTint,
+                            imageVector = if (isHomeSelected) Icons.Filled.Forum else Icons.Outlined.Forum,
+                            contentDescription = stringResource(R.string.nav_chats),
+                            tint = if (isHomeSelected) activeAccent else inactiveTint,
                             modifier = Modifier.size(21.dp)
                         )
                         if (unreadCount > 0) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = ext.telegramAccent,
+                                color = activeAccent,
                                 modifier = Modifier.padding(start = 12.dp)
                             ) {
                                 Text(
@@ -1006,31 +942,6 @@ fun TelegramFloatingBottomNavBar(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
                                 )
                             }
-                        }
-                    }
-                }
-            )
-            FloatingBottomNavItem(
-                label = stringResource(R.string.nav_black),
-                selected = isBlackSelected,
-                activeAccent = activeAccent,
-                activePillBg = activePillBg,
-                testTag = "bottom_nav_black",
-                onClick = onSelectBlack,
-                modifier = Modifier.weight(1f),
-                iconContent = {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        BlackMonolithMark(
-                            size = 22.dp,
-                            accent = if (isBlackSelected) activeAccent else inactiveTint
-                        )
-                        if (activeUploads > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(activeAccent)
-                            )
                         }
                     }
                 }
@@ -1423,23 +1334,11 @@ private fun TelegramNavigationDrawerSheet(
             Spacer(modifier = Modifier.height(6.dp))
 
             DrawerMenuRow(
-                icon = Icons.Filled.Home,
-                label = stringResource(R.string.nav_home),
+                icon = Icons.Filled.Forum,
+                label = stringResource(R.string.nav_chats),
+                badgeText = drawerTelemetry.totalUnreadCount.takeIf { it > 0 }?.toString(),
                 onClick = { onNavigate(HomeRoute) },
                 testTag = "drawer_home_btn"
-            )
-            DrawerMenuRow(
-                icon = Icons.Filled.Forum,
-                label = stringResource(R.string.nav_telegram),
-                badgeText = drawerTelemetry.totalUnreadCount.takeIf { it > 0 }?.toString(),
-                onClick = { onNavigate(TelegramRoute) },
-                testTag = "drawer_telegram_btn"
-            )
-            DrawerMenuRow(
-                icon = Icons.Filled.Lock,
-                label = stringResource(R.string.black_hub_title),
-                onClick = { onNavigate(BlackRoute) },
-                testTag = "drawer_black_btn"
             )
             DrawerMenuRow(
                 icon = Icons.Filled.AccountCircle,
@@ -1676,19 +1575,12 @@ private fun TelegramNavigationRail(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
-                            if (item.useBrandMark) {
-                                BlackMonolithMark(
-                                    size = 22.dp,
-                                    accent = if (selected) accent else ext.subtleText
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label,
-                                    tint = if (selected) accent else ext.subtleText,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label,
+                                tint = if (selected) accent else ext.subtleText,
+                                modifier = Modifier.size(22.dp)
+                            )
                             if (item.badgeCount > 0) {
                                 Box(
                                     modifier = Modifier

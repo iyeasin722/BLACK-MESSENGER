@@ -93,9 +93,10 @@ import com.example.core.designsystem.OtpCountdownResendButton
 import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibDtoMappers
 import com.example.ui.auth.CountryPickerBottomSheet
+import com.example.ui.auth.LoginViewModel
 import com.example.ui.auth.TelegramAuthUiState
-import com.example.ui.auth.TelegramAuthViewModel
 import com.example.ui.theme.LocalBlackExtendedColors
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.launch
@@ -128,7 +129,7 @@ fun OnboardingScreen(
     onFinished: () -> Unit,
     onStartMessaging: (() -> Unit)? = null,
     viewModel: OnboardingViewModel = hiltViewModel(),
-    authViewModel: TelegramAuthViewModel = hiltViewModel()
+    authViewModel: LoginViewModel = hiltViewModel()
 ) {
     val ext = LocalBlackExtendedColors.current
     val onAccent = if (ext.isDark) Color(0xFF05070A) else Color.White
@@ -393,7 +394,7 @@ private fun WelcomeStepContent(
 @Composable
 private fun TelegramOnboardingAuthStep(
     authUiState: TelegramAuthUiState,
-    authViewModel: TelegramAuthViewModel,
+    authViewModel: LoginViewModel,
     onBack: () -> Unit,
     onOpenCountryPicker: () -> Unit,
     onAuthenticatedContinue: () -> Unit
@@ -589,6 +590,8 @@ private fun TelegramOnboardingAuthStep(
             }
 
             is TdLibAuthState.WaitCode -> {
+                val isVariableCode = auth.isTextCode || auth.codeLength == 0
+                val expectedLen = auth.codeLength.takeIf { it in 4..8 } ?: 5
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -605,7 +608,9 @@ private fun TelegramOnboardingAuthStep(
                     }
                     Text("Enter code", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Telegram sent a code to ${auth.phoneNumberMasked} via ${auth.deliveryMethod}.",
+                        text = auth.deliveryInstruction.ifBlank {
+                            "Telegram sent a verification code to ${auth.phoneNumberMasked} via ${auth.deliveryMethod}."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.subtleText,
                         textAlign = TextAlign.Center
@@ -613,9 +618,13 @@ private fun TelegramOnboardingAuthStep(
                     OutlinedTextField(
                         value = authUiState.otpInput,
                         onValueChange = authViewModel::updateOtp,
-                        label = { Text("Verification Code") },
+                        label = {
+                            Text(if (auth.isTextCode) "Verification Word or Phrase" else "Verification Code")
+                        },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (auth.isTextCode) KeyboardType.Text else KeyboardType.Number
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -624,9 +633,13 @@ private fun TelegramOnboardingAuthStep(
                     OtpVerifyPulseButton(
                         text = if (authUiState.isSubmitting) "Verifying..." else "Verify Code",
                         onClick = authViewModel::submitOtp,
-                        enabled = !authUiState.isSubmitting,
+                        enabled = !authUiState.isSubmitting && authUiState.otpInput.isNotBlank(),
                         isSubmitting = authUiState.isSubmitting,
-                        isCodeReady = authUiState.otpInput.length >= 5,
+                        isCodeReady = if (isVariableCode) {
+                            authUiState.otpInput.isNotBlank()
+                        } else {
+                            authUiState.otpInput.length >= expectedLen
+                        },
                         accent = ext.cyanAccent,
                         onAccent = onAccent,
                         buttonHeight = 52.dp,
@@ -634,10 +647,25 @@ private fun TelegramOnboardingAuthStep(
                         modifier = Modifier.fillMaxWidth(),
                         buttonTestTag = "onboarding_submit_otp_btn"
                     )
-                    if (!auth.canResend && authUiState.resendCountdownSec > 0) {
-                        OtpCountdownBadge(
-                            countdownSec = authUiState.resendCountdownSec,
-                            accent = ext.cyanAccent
+                    if (!auth.canResend) {
+                        Text(
+                            text = TdLibDtoMappers.formatNoResendExplanation(auth.deliveryMethod),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.subtleText,
+                            textAlign = TextAlign.Center
+                        )
+                        if (authUiState.resendCountdownSec > 0) {
+                            OtpCountdownBadge(
+                                countdownSec = authUiState.resendCountdownSec,
+                                accent = ext.cyanAccent
+                            )
+                        }
+                    } else if (!auth.nextDeliveryMethod.isNullOrBlank()) {
+                        Text(
+                            text = "Resend option: ${auth.nextDeliveryMethod}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.subtleText,
+                            textAlign = TextAlign.Center
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -652,7 +680,7 @@ private fun TelegramOnboardingAuthStep(
                             )
                         }
                         OutlinedButton(
-                            onClick = authViewModel::recheckEnvironment,
+                            onClick = authViewModel::editPhoneNumber,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -825,6 +853,7 @@ private fun TelegramOnboardingAuthStep(
             }
 
             is TdLibAuthState.WaitRegistration -> {
+                var showTermsDialog by remember { mutableStateOf(false) }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -871,8 +900,33 @@ private fun TelegramOnboardingAuthStep(
                             }
                         )
                     }
+                    if (auth.minUserAge > 0) {
+                        Text(
+                            text = "Minimum age requirement: ${auth.minUserAge}+",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.subtleText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (auth.termsOfServiceText.isNotBlank()) {
+                        Text(
+                            text = auth.termsOfServiceText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.subtleText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Button(
-                        onClick = authViewModel::submitRegistration,
+                        onClick = {
+                            if (auth.showTermsPopup &&
+                                auth.termsOfServiceText.isNotBlank() &&
+                                authUiState.firstNameInput.trim().isNotEmpty()
+                            ) {
+                                showTermsDialog = true
+                            } else {
+                                authViewModel.submitRegistration()
+                            }
+                        },
                         enabled = !authUiState.isSubmitting,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -888,6 +942,46 @@ private fun TelegramOnboardingAuthStep(
                     ) {
                         Text("Wrong Number?")
                     }
+                }
+                if (showTermsDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showTermsDialog = false },
+                        title = { Text("Terms of Service") },
+                        text = {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (auth.minUserAge > 0) {
+                                    Text(
+                                        text = "You must be at least ${auth.minUserAge} years old to register.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(text = auth.termsOfServiceText, style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showTermsDialog = false
+                                    authViewModel.submitRegistration()
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Accept & Create", color = ext.cyanAccent, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showTermsDialog = false },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
 

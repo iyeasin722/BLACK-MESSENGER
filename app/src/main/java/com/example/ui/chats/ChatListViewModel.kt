@@ -111,7 +111,9 @@ class ChatListViewModel @Inject constructor(
         val desc = when (tdState) {
             is TdLibAuthState.EnvironmentIncomplete -> tdState.detail
             is TdLibAuthState.Ready -> "${tdConn.label} · Signed in as ${tdState.userDisplayName} (${tdState.phoneMasked})"
-            is TdLibAuthState.WaitCode -> "Awaiting OTP code sent to ${tdState.phoneNumberMasked} via ${tdState.deliveryMethod}."
+            is TdLibAuthState.WaitCode -> tdState.deliveryInstruction.ifBlank {
+                "Awaiting verification code for ${tdState.phoneNumberMasked} via ${tdState.deliveryMethod}."
+            }
             is TdLibAuthState.WaitEmailAddress -> "Enter your email address to protect your Telegram account."
             is TdLibAuthState.WaitEmailCode -> "Enter email verification code sent to ${tdState.emailPattern.ifBlank { "your email" }}."
             is TdLibAuthState.WaitPassword -> "Awaiting Telegram two-step verification password."

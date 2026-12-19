@@ -90,4 +90,53 @@ class LoginViewModelTest {
             repoScope.cancel()
         }
     }
+
+    @Test
+    fun `pasted E164 auto-selects country, preserves shared +1 selection, and respects dynamic TDLib codeLength`() = runTest {
+        val driver = FakeTdLibSessionDriver()
+        val repoScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val repo = TelegramRepository.createForTest(
+            FakeTdLibEnvironmentProvider(),
+            FakeTdLibSessionDriverFactory { driver },
+            FakeTdLibEncryptionKeyProvider(),
+            FakeTelegramMediaStaging(),
+            repoScope
+        )
+
+        val canada = CountryCodeCatalog.countries.first { it.iso2 == "CA" }
+        assertEquals("CA", CountryCodeCatalog.findByDialCode("1", canada)?.iso2)
+        assertEquals("IN", CountryCodeCatalog.findByDialCode("91", canada)?.iso2)
+
+        val vm = LoginViewModel(repo)
+        val collector = launch(mainDispatcher) { vm.uiState.collect {} }
+
+        try {
+            driver.emitAuthState(AuthorizationStateWaitTdlibParameters())
+            driver.emitAuthState(AuthorizationStateWaitPhoneNumber())
+
+            vm.updatePhone("+919876543210")
+            assertEquals("IN", vm.uiState.value.selectedCountry.iso2)
+            assertEquals("9876543210", vm.uiState.value.phoneInput)
+            vm.onNextClicked()
+            assertEquals("+919876543210", driver.submittedPhone)
+
+            driver.emitAuthState(
+                AuthorizationStateWaitCode(
+                    AuthenticationCodeInfo(
+                        "+919876543210",
+                        AuthenticationCodeTypeTelegramMessage(6),
+                        null,
+                        60
+                    )
+                )
+            )
+            val waitCode = vm.uiState.value.authState as TdLibAuthState.WaitCode
+            assertEquals(6, waitCode.codeLength)
+            vm.updateOtp("12345678")
+            assertEquals("123456", vm.uiState.value.otpInput)
+        } finally {
+            collector.cancel()
+            repoScope.cancel()
+        }
+    }
 }

@@ -3,7 +3,7 @@ package com.example
 import com.example.tdlib.CountryCodeCatalog
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramRepository
-import com.example.ui.auth.TelegramAuthViewModel
+import com.example.ui.auth.LoginViewModel
 import dev.g000sha256.tdl.dto.AuthenticationCodeInfo
 import dev.g000sha256.tdl.dto.AuthenticationCodeTypeTelegramMessage
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
@@ -55,7 +55,7 @@ class TelegramAuthViewModelTest {
             repoScope
         )
 
-        val vm = TelegramAuthViewModel(repo)
+        val vm = LoginViewModel(repo)
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
         try {

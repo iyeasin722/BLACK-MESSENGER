@@ -1,5 +1,7 @@
 package com.example.ui.home
 
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.ChatSummary
@@ -7,6 +9,12 @@ import com.example.core.model.ChatType
 import com.example.core.model.UserProfilePrefs
 import com.example.core.security.KeystoreCryptoManager
 import com.example.core.security.SecureTokenStore
+import com.example.tdlib.ChatMessageSearchHit
+import com.example.tdlib.MessageArchiveScope
+import com.example.tdlib.MessageDateRangeFilter
+import com.example.tdlib.MessageMediaSearchFilter
+import com.example.tdlib.MessageSearchRequest
+import com.example.tdlib.PublicChatTypeFilter
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibChat
 import com.example.tdlib.TdLibChatFolderUi
@@ -21,14 +29,18 @@ import com.example.upload.UploadEngine
 import com.example.upload.UploadState
 import com.example.upload.UploadTaskUi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 enum class ChatFeedFilter(val label: String) {
@@ -42,15 +54,76 @@ enum class ChatFeedFilter(val label: String) {
     UNREAD("Unread")
 }
 
+enum class ChatSearchScope(val label: String) {
+    ALL("All"),
+    CHATS("Chats"),
+    MESSAGES("Messages"),
+    PUBLIC("Public")
+}
+
+@Immutable
+data class AdvancedSearchFilterState(
+    val mediaFilter: MessageMediaSearchFilter = MessageMediaSearchFilter.ALL,
+    val dateRange: MessageDateRangeFilter = MessageDateRangeFilter.ANY,
+    val customMinDateSec: Int = 0,
+    val customMaxDateSec: Int = 0,
+    val archiveScope: MessageArchiveScope = MessageArchiveScope.ALL,
+    val targetChatId: Long? = null,
+    val targetChatTitle: String? = null,
+    val senderFilter: String = "",
+    val publicTypeFilter: PublicChatTypeFilter = PublicChatTypeFilter.ALL
+) {
+    val activeFilterCount: Int
+        get() = listOf(
+            mediaFilter != MessageMediaSearchFilter.ALL,
+            dateRange != MessageDateRangeFilter.ANY,
+            archiveScope != MessageArchiveScope.ALL,
+            targetChatId != null,
+            senderFilter.isNotBlank(),
+            publicTypeFilter != PublicChatTypeFilter.ALL
+        ).count { it }
+
+    val hasMessageFilters: Boolean
+        get() = mediaFilter != MessageMediaSearchFilter.ALL ||
+            dateRange != MessageDateRangeFilter.ANY ||
+            archiveScope != MessageArchiveScope.ALL ||
+            targetChatId != null ||
+            senderFilter.isNotBlank()
+}
+
+@Immutable
+data class MessageSearchState(
+    val results: List<ChatMessageSearchHit> = emptyList(),
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val totalCount: Int = 0,
+    val error: String? = null,
+    val paginationError: String? = null,
+    val isOfflineFallback: Boolean = false,
+    val warningMessage: String? = null
+)
+
+@Immutable
 data class HomeUiState(
     val searchQuery: String = "",
-    val selectedMode: HomeWorkspaceMode = HomeWorkspaceMode.ALL,
+    val searchScope: ChatSearchScope = ChatSearchScope.ALL,
+    val advancedFilters: AdvancedSearchFilterState = AdvancedSearchFilterState(),
     val selectedFilter: ChatFeedFilter = ChatFeedFilter.ALL,
+    val allChatsForPicker: List<ChatSummary> = emptyList(),
     val recentChats: List<ChatSummary> = emptyList(),
-    val secretChats: List<ChatSummary> = emptyList(),
-    val secretChatCount: Int = 0,
+    val messageSearchResults: List<ChatMessageSearchHit> = emptyList(),
+    val isSearchingMessages: Boolean = false,
+    val isLoadingMoreMessages: Boolean = false,
+    val hasMoreMessages: Boolean = false,
+    val messageSearchTotalCount: Int = 0,
+    val messageSearchError: String? = null,
+    val messagePaginationError: String? = null,
+    val isOfflineSearchFallback: Boolean = false,
+    val messageSearchWarning: String? = null,
     val publicSearchResults: List<ChatSummary> = emptyList(),
     val isSearchingPublic: Boolean = false,
+    val publicSearchError: String? = null,
     val totalUnreadCount: Int = 0,
     val tdLibAuthState: TdLibAuthState = TdLibAuthState.Uninitialized,
     val tdLibConnectionState: TdLibConnectionState = TdLibConnectionState.UNKNOWN,
@@ -73,24 +146,85 @@ class HomeViewModel @Inject constructor(
     private val telegramRepository: TelegramRepository,
     private val tokenStore: SecureTokenStore,
     private val uploadEngine: UploadEngine,
-    private val keystoreCryptoManager: KeystoreCryptoManager
+    private val keystoreCryptoManager: KeystoreCryptoManager,
+    private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
-    private val searchQuery = MutableStateFlow("")
-    private val selectedMode = MutableStateFlow(HomeWorkspaceMode.ALL)
+    private val searchQuery = MutableStateFlow(savedStateHandle.get<String>(KEY_SEARCH_QUERY).orEmpty())
+    private val searchScope = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_SEARCH_SCOPE)
+            ?.let { raw -> runCatching { ChatSearchScope.valueOf(raw) }.getOrNull() }
+            ?: ChatSearchScope.ALL
+    )
+    private val advancedFilters = MutableStateFlow(readSavedFilters())
     private val selectedFilter = MutableStateFlow(ChatFeedFilter.ALL)
     private val selectedFolderId = MutableStateFlow<Int?>(null)
+
+    private val messageSearchState = MutableStateFlow(MessageSearchState())
     private val publicResults = MutableStateFlow<List<ChatSummary>>(emptyList())
     private val isSearchingPublic = MutableStateFlow(false)
+    private val publicSearchError = MutableStateFlow<String?>(null)
+
     private val isRefreshing = MutableStateFlow(false)
     private val actionBanner = MutableStateFlow<String?>(null)
     private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
-    private var publicSearchJob: Job? = null
 
-    val uiState: StateFlow<HomeUiState> = combine<Any?, HomeUiState>(
-        searchQuery,
-        selectedFilter,
+    private var messageSearchJob: Job? = null
+    private var messageLoadMoreJob: Job? = null
+    private var publicSearchJob: Job? = null
+    private val messageGeneration = AtomicLong(0L)
+    private val publicGeneration = AtomicLong(0L)
+
+    private var nextMessageOffset: String = ""
+    private var nextMessageFromId: Long = 0L
+    private var activeInFlightMessageKey: String? = null
+    private var lastCompletedMessageKey: String? = null
+    private var activeInFlightPublicKey: String? = null
+    private var lastCompletedPublicKey: String? = null
+    private var lastConnectionState: TdLibConnectionState = telegramRepository.connectionState.value
+
+    private val mappedChatsFlow = combine(
         telegramRepository.chats,
+        telegramRepository.authState
+    ) { tdChats, tdState ->
+        if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
+            tdChats.map { it.toChatSummary() }
+        } else {
+            emptyList()
+        }
+    }.distinctUntilChanged()
+
+    private val searchBundleFlow = combine(
+        searchQuery,
+        searchScope,
+        advancedFilters,
+        messageSearchState,
+        combine(publicResults, isSearchingPublic, publicSearchError) { list, loading, err ->
+            Triple(list, loading, err)
+        }
+    ) { query, scope, adv, msgState, pubTriple ->
+        SearchUiBundle(
+            query = query,
+            scope = scope,
+            filters = adv,
+            msgState = msgState,
+            publicResults = pubTriple.first,
+            isSearchingPublic = pubTriple.second,
+            publicError = pubTriple.third
+        )
+    }
+
+    private val chatHeaderBundleFlow = combine(
+        selectedFilter,
+        selectedFolderId,
+        telegramRepository.chatFolders,
+        telegramRepository.folderChatIds,
+        telegramRepository.activeStoryCircles
+    ) { filter, folderId, folders, folderIdsMap, stories ->
+        ChatHeaderBundle(filter, folderId, folders, folderIdsMap, stories)
+    }
+
+    private val systemTelemetryFlow = combine(
         telegramRepository.authState,
         telegramRepository.connectionState,
         telegramRepository.environmentReport,
@@ -98,55 +232,43 @@ class HomeViewModel @Inject constructor(
         uploadEngine.uploadsFlow,
         uploadEngine.isNetworkAvailable,
         tokenStore.userProfilePrefsFlow,
-        publicResults,
-        isSearchingPublic,
         isRefreshing,
         actionBanner,
-        activeWebApp,
-        telegramRepository.chatFolders,
-        telegramRepository.folderChatIds,
-        selectedFolderId,
-        telegramRepository.activeStoryCircles
+        activeWebApp
     ) { values ->
-        val query = values[0] as String
-        val filter = values[1] as ChatFeedFilter
         @Suppress("UNCHECKED_CAST")
-        val tdChats = values[2] as List<TdLibChat>
-        val tdState = values[3] as TdLibAuthState
-        val tdConn = values[4] as TdLibConnectionState
-        val tdReport = values[5] as TdLibEnvironmentReport
+        val tdTransfers = values[3] as List<TdLibFileTransfer>
         @Suppress("UNCHECKED_CAST")
-        val tdTransfers = values[6] as List<TdLibFileTransfer>
-        @Suppress("UNCHECKED_CAST")
-        val uploads = values[7] as List<UploadTaskUi>
-        val networkOnline = values[8] as Boolean
-        val profile = values[9] as UserProfilePrefs
-        @Suppress("UNCHECKED_CAST")
-        val publicChats = values[10] as List<ChatSummary>
-        val searchingPub = values[11] as Boolean
-        val refreshing = values[12] as Boolean
-        val banner = values[13] as String?
-        val webApp = values[14] as TelegramWebAppLaunch?
-        @Suppress("UNCHECKED_CAST")
-        val folders = values[15] as List<TdLibChatFolderUi>
-        @Suppress("UNCHECKED_CAST")
-        val folderChatIdsMap = values[16] as Map<Int, Set<Long>>
-        val folderId = values[17] as Int?
-        @Suppress("UNCHECKED_CAST")
-        val storyCircles = values[18] as List<TdLibChatStoryCircleUi>
+        val uploads = values[4] as List<UploadTaskUi>
+        SystemTelemetryBundle(
+            authState = values[0] as TdLibAuthState,
+            connectionState = values[1] as TdLibConnectionState,
+            report = values[2] as TdLibEnvironmentReport,
+            activeUploads = uploads.count { it.state == UploadState.UPLOADING } + tdTransfers.count { it.isActive },
+            queuedUploads = uploads.count { it.state == UploadState.QUEUED || it.state == UploadState.PAUSED },
+            networkOnline = values[5] as Boolean,
+            profile = values[6] as UserProfilePrefs,
+            isRefreshing = values[7] as Boolean,
+            banner = values[8] as String?,
+            webApp = values[9] as TelegramWebAppLaunch?
+        )
+    }
 
-        val allChats = if (tdState is TdLibAuthState.Ready || tdChats.isNotEmpty()) {
-            tdChats.map { it.toChatSummary() }
-        } else {
-            emptyList()
-        }
-
+    val uiState: StateFlow<HomeUiState> = combine(
+        mappedChatsFlow,
+        searchBundleFlow,
+        chatHeaderBundleFlow,
+        systemTelemetryFlow
+    ) { allChats, search, header, sys ->
+        val trimmedQuery = search.query.trim()
+        val handleQuery = trimmedQuery.removePrefix("@")
         val filteredChats = allChats.filter { chat ->
-            val matchesFilter = if (folderId != null) {
+            val matchesFilter = if (header.selectedFolderId != null) {
                 val numericId = chat.id.toLongOrNull()
-                folderId in chat.folderIds || (numericId != null && folderChatIdsMap[folderId]?.contains(numericId) == true)
+                header.selectedFolderId in chat.folderIds ||
+                    (numericId != null && header.folderChatIdsMap[header.selectedFolderId]?.contains(numericId) == true)
             } else {
-                when (filter) {
+                when (header.selectedFilter) {
                     ChatFeedFilter.ALL -> !chat.isArchived
                     ChatFeedFilter.PRIVATE -> !chat.isArchived && chat.chatType == ChatType.PRIVATE
                     ChatFeedFilter.GROUP -> !chat.isArchived && chat.chatType == ChatType.GROUP
@@ -157,83 +279,522 @@ class HomeViewModel @Inject constructor(
                     ChatFeedFilter.UNREAD -> !chat.isArchived && chat.unreadCount > 0
                 }
             }
-            val matchesQuery = query.isBlank() ||
-                chat.title.contains(query, ignoreCase = true) ||
-                chat.lastMessagePreview.contains(query, ignoreCase = true) ||
-                chat.handleOrSubtitle.contains(query, ignoreCase = true)
-            matchesFilter && matchesQuery
+            val matchesArchiveOverride = if (trimmedQuery.isNotEmpty() || search.filters.hasMessageFilters) {
+                when (search.filters.archiveScope) {
+                    MessageArchiveScope.ALL -> true
+                    MessageArchiveScope.MAIN -> !chat.isArchived
+                    MessageArchiveScope.ARCHIVED -> chat.isArchived
+                }
+            } else {
+                true
+            }
+            val matchesTargetChat = search.filters.targetChatId == null ||
+                chat.id.toLongOrNull() == search.filters.targetChatId
+            val matchesQuery = trimmedQuery.isEmpty() ||
+                chat.title.contains(trimmedQuery, ignoreCase = true) ||
+                chat.lastMessagePreview.contains(trimmedQuery, ignoreCase = true) ||
+                chat.handleOrSubtitle.contains(trimmedQuery, ignoreCase = true) ||
+                (handleQuery.isNotEmpty() && chat.handleOrSubtitle.contains(handleQuery, ignoreCase = true))
+            val matchesEffectiveFolder = if (trimmedQuery.isNotEmpty() && search.filters.archiveScope == MessageArchiveScope.ALL && header.selectedFolderId == null && header.selectedFilter == ChatFeedFilter.ALL) {
+                true // Search across both archived and unarchived chats by default
+            } else {
+                matchesFilter
+            }
+            matchesEffectiveFolder && matchesArchiveOverride && matchesTargetChat && matchesQuery
         }
 
-        val existingIds = allChats.map { it.id }.toSet()
-        val dedupedPublic = publicChats.filterNot { it.id in existingIds }
-
-        val activeTdCount = tdTransfers.count { it.isActive }
-        val secretList = allChats.filter { chat ->
-            !chat.isArchived && (chat.chatType == ChatType.SECRET || chat.isSecret) &&
-                (query.isBlank() ||
-                    chat.title.contains(query, ignoreCase = true) ||
-                    chat.lastMessagePreview.contains(query, ignoreCase = true))
-        }
+        val existingIds = allChats.mapTo(HashSet()) { it.id }
+        val dedupedPublic = search.publicResults.filterNot { it.id in existingIds }
+        val isSearchActive = trimmedQuery.isNotEmpty() || search.filters.hasMessageFilters
 
         HomeUiState(
-            searchQuery = query,
-            selectedFilter = filter,
+            searchQuery = search.query,
+            searchScope = search.scope,
+            advancedFilters = search.filters,
+            selectedFilter = header.selectedFilter,
+            allChatsForPicker = allChats,
             recentChats = filteredChats,
-            secretChats = secretList,
-            secretChatCount = allChats.count { !it.isArchived && (it.chatType == ChatType.SECRET || it.isSecret) },
+            messageSearchResults = if (isSearchActive) search.msgState.results else emptyList(),
+            isSearchingMessages = if (isSearchActive) search.msgState.isLoading else false,
+            isLoadingMoreMessages = if (isSearchActive) search.msgState.isLoadingMore else false,
+            hasMoreMessages = if (isSearchActive) search.msgState.hasMore else false,
+            messageSearchTotalCount = if (isSearchActive) search.msgState.totalCount else 0,
+            messageSearchError = if (isSearchActive) search.msgState.error else null,
+            messagePaginationError = if (isSearchActive) search.msgState.paginationError else null,
+            isOfflineSearchFallback = if (isSearchActive) search.msgState.isOfflineFallback else false,
+            messageSearchWarning = if (isSearchActive) search.msgState.warningMessage else null,
             publicSearchResults = dedupedPublic,
-            isSearchingPublic = searchingPub,
+            isSearchingPublic = search.isSearchingPublic,
+            publicSearchError = search.publicError,
             totalUnreadCount = allChats.filterNot { it.isArchived }.sumOf { it.unreadCount },
-            tdLibAuthState = tdState,
-            tdLibConnectionState = tdConn,
-            tdLibReport = tdReport,
-            activeUploadCount = uploads.count { it.state == UploadState.UPLOADING } + activeTdCount,
-            queuedUploadCount = uploads.count { it.state == UploadState.QUEUED || it.state == UploadState.PAUSED },
-            isNetworkOnline = networkOnline,
+            tdLibAuthState = sys.authState,
+            tdLibConnectionState = sys.connectionState,
+            tdLibReport = sys.report,
+            activeUploadCount = sys.activeUploads,
+            queuedUploadCount = sys.queuedUploads,
+            isNetworkOnline = sys.networkOnline,
             isKeystoreReady = keystoreCryptoManager.isKeystoreReady(),
-            isRefreshing = refreshing,
-            actionBanner = banner,
-            userProfile = profile,
-            activeWebApp = webApp,
-            chatFolders = folders,
-            selectedFolderId = folderId,
-            activeStoryCircles = storyCircles
+            isRefreshing = sys.isRefreshing,
+            actionBanner = sys.banner,
+            userProfile = sys.profile,
+            activeWebApp = sys.webApp,
+            chatFolders = header.chatFolders,
+            selectedFolderId = header.selectedFolderId,
+            activeStoryCircles = header.storyCircles
         )
-    }.combine(selectedMode) { base, mode ->
-        base.copy(selectedMode = mode)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = HomeUiState(isKeystoreReady = keystoreCryptoManager.isKeystoreReady())
+        initialValue = HomeUiState(
+            searchQuery = searchQuery.value,
+            searchScope = searchScope.value,
+            advancedFilters = advancedFilters.value,
+            isKeystoreReady = keystoreCryptoManager.isKeystoreReady()
+        )
     )
 
     init {
         viewModelScope.launch {
             telegramRepository.initializeClient()
         }
+        viewModelScope.launch {
+            telegramRepository.deletedMessageEvents.collect { (chatId, deletedIds) ->
+                if (deletedIds.isEmpty()) return@collect
+                val current = messageSearchState.value
+                if (current.results.isEmpty()) return@collect
+                val pruned = current.results.filterNot { it.chatId == chatId && it.messageId in deletedIds }
+                if (pruned.size != current.results.size) {
+                    messageSearchState.value = current.copy(
+                        results = pruned,
+                        totalCount = (current.totalCount - (current.results.size - pruned.size)).coerceAtLeast(pruned.size)
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            telegramRepository.connectionState
+                .collect { conn ->
+                    val recovered = lastConnectionState != TdLibConnectionState.READY &&
+                        conn == TdLibConnectionState.READY
+                    lastConnectionState = conn
+                    if (recovered && shouldRetryOnReconnect()) {
+                        retryActiveSearch()
+                    }
+                }
+        }
+        // Restore search results if ViewModel was recreated with persisted SavedStateHandle query/filters
+        if (searchQuery.value.trim().isNotEmpty() || advancedFilters.value.hasMessageFilters) {
+            triggerMessageSearch(debounceMs = 0L, forceRefresh = true)
+            triggerPublicSearch(debounceMs = 0L, forceRefresh = true)
+        }
     }
 
     fun updateSearchQuery(query: String) {
+        if (query == searchQuery.value) return
         searchQuery.value = query
-        publicSearchJob?.cancel()
-        val cleaned = query.trim().removePrefix("@")
-        if (cleaned.length < 3 || telegramRepository.authState.value !is TdLibAuthState.Ready) {
+        savedStateHandle[KEY_SEARCH_QUERY] = query
+
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() && !advancedFilters.value.hasMessageFilters) {
+            cancelAllSearches()
+            searchScope.value = ChatSearchScope.ALL
+            savedStateHandle[KEY_SEARCH_SCOPE] = ChatSearchScope.ALL.name
+            messageSearchState.value = MessageSearchState()
             publicResults.value = emptyList()
             isSearchingPublic.value = false
+            publicSearchError.value = null
+            lastCompletedMessageKey = null
+            lastCompletedPublicKey = null
             return
         }
-        publicSearchJob = viewModelScope.launch {
-            isSearchingPublic.value = true
-            delay(320L)
-            telegramRepository.searchPublicChats(query)
-                .onSuccess { list -> publicResults.value = list.map { it.toChatSummary() } }
-                .onFailure { publicResults.value = emptyList() }
+
+        triggerMessageSearch(debounceMs = MESSAGE_SEARCH_DEBOUNCE_MS, forceRefresh = false)
+        triggerPublicSearch(debounceMs = PUBLIC_SEARCH_DEBOUNCE_MS, forceRefresh = false)
+    }
+
+    fun selectSearchScope(scope: ChatSearchScope) {
+        searchScope.value = scope
+        savedStateHandle[KEY_SEARCH_SCOPE] = scope.name
+    }
+
+    fun setMediaFilter(filter: MessageMediaSearchFilter) {
+        if (advancedFilters.value.mediaFilter == filter) return
+        updateAdvancedFilters(advancedFilters.value.copy(mediaFilter = filter))
+    }
+
+    fun setDateRangeFilter(
+        range: MessageDateRangeFilter,
+        customMinDateSec: Int = advancedFilters.value.customMinDateSec,
+        customMaxDateSec: Int = advancedFilters.value.customMaxDateSec
+    ) {
+        updateAdvancedFilters(
+            advancedFilters.value.copy(
+                dateRange = range,
+                customMinDateSec = if (range == MessageDateRangeFilter.CUSTOM) customMinDateSec else 0,
+                customMaxDateSec = if (range == MessageDateRangeFilter.CUSTOM) customMaxDateSec else 0
+            )
+        )
+    }
+
+    fun setArchiveScope(scope: MessageArchiveScope) {
+        if (advancedFilters.value.archiveScope == scope) return
+        updateAdvancedFilters(advancedFilters.value.copy(archiveScope = scope))
+    }
+
+    fun setTargetChatFilter(chatId: Long?, chatTitle: String?) {
+        if (advancedFilters.value.targetChatId == chatId) return
+        updateAdvancedFilters(
+            advancedFilters.value.copy(
+                targetChatId = chatId,
+                targetChatTitle = if (chatId != null) chatTitle else null
+            )
+        )
+    }
+
+    fun setSenderFilter(sender: String) {
+        if (advancedFilters.value.senderFilter == sender) return
+        updateAdvancedFilters(advancedFilters.value.copy(senderFilter = sender))
+    }
+
+    fun setPublicTypeFilter(typeFilter: PublicChatTypeFilter) {
+        if (advancedFilters.value.publicTypeFilter == typeFilter) return
+        val next = advancedFilters.value.copy(publicTypeFilter = typeFilter)
+        advancedFilters.value = next
+        persistFilters(next)
+        lastCompletedPublicKey = null
+        triggerPublicSearch(debounceMs = 0L, forceRefresh = true)
+    }
+
+    fun applyAdvancedFilters(next: AdvancedSearchFilterState) {
+        updateAdvancedFilters(next)
+    }
+
+    fun resetAdvancedFilters() {
+        val cleared = AdvancedSearchFilterState()
+        advancedFilters.value = cleared
+        persistFilters(cleared)
+        lastCompletedMessageKey = null
+        lastCompletedPublicKey = null
+        if (searchQuery.value.trim().isEmpty()) {
+            cancelAllSearches()
+            messageSearchState.value = MessageSearchState()
+            publicResults.value = emptyList()
             isSearchingPublic.value = false
+            publicSearchError.value = null
+        } else {
+            triggerMessageSearch(debounceMs = 0L, forceRefresh = true)
+            triggerPublicSearch(debounceMs = 0L, forceRefresh = true)
         }
     }
 
-    fun selectWorkspaceMode(mode: HomeWorkspaceMode) {
-        selectedMode.value = mode
+    fun clearSearchAndFilters() {
+        cancelAllSearches()
+        searchQuery.value = ""
+        savedStateHandle[KEY_SEARCH_QUERY] = ""
+        searchScope.value = ChatSearchScope.ALL
+        savedStateHandle[KEY_SEARCH_SCOPE] = ChatSearchScope.ALL.name
+        val cleared = AdvancedSearchFilterState()
+        advancedFilters.value = cleared
+        persistFilters(cleared)
+        messageSearchState.value = MessageSearchState()
+        publicResults.value = emptyList()
+        isSearchingPublic.value = false
+        publicSearchError.value = null
+        lastCompletedMessageKey = null
+        lastCompletedPublicKey = null
+        nextMessageOffset = ""
+        nextMessageFromId = 0L
+    }
+
+    fun retryActiveSearch() {
+        lastCompletedMessageKey = null
+        lastCompletedPublicKey = null
+        triggerMessageSearch(debounceMs = 0L, forceRefresh = true)
+        triggerPublicSearch(debounceMs = 0L, forceRefresh = true)
+    }
+
+    fun loadMoreMessages() {
+        val current = messageSearchState.value
+        if (current.isLoading || current.isLoadingMore || !current.hasMore) return
+        if (telegramRepository.authState.value !is TdLibAuthState.Ready) return
+        val request = buildCurrentMessageRequest(
+            offset = nextMessageOffset,
+            fromMessageId = nextMessageFromId
+        )
+        val reqKey = request.signatureKey()
+        if (reqKey == activeInFlightMessageKey) return
+
+        val gen = messageGeneration.get()
+        activeInFlightMessageKey = reqKey
+        messageLoadMoreJob?.cancel()
+        messageSearchState.value = current.copy(isLoadingMore = true, paginationError = null)
+
+        messageLoadMoreJob = viewModelScope.launch {
+            try {
+                val res = telegramRepository.searchMessagesAdvanced(request)
+                if (gen != messageGeneration.get()) return@launch
+                res.onSuccess { page ->
+                    val existing = messageSearchState.value.results
+                    val merged = LinkedHashMap<Pair<Long, Long>, ChatMessageSearchHit>()
+                    existing.forEach { merged[it.chatId to it.messageId] = it }
+                    page.hits.forEach { merged.putIfAbsent(it.chatId to it.messageId, it) }
+                    nextMessageOffset = page.nextOffset
+                    nextMessageFromId = page.nextFromMessageId
+                    messageSearchState.value = messageSearchState.value.copy(
+                        results = merged.values.sortedByDescending { it.dateSec },
+                        isLoadingMore = false,
+                        hasMore = page.hasMore,
+                        totalCount = maxOf(page.totalCount, merged.size),
+                        paginationError = null
+                    )
+                }.onFailure { err ->
+                    messageSearchState.value = messageSearchState.value.copy(
+                        isLoadingMore = false,
+                        paginationError = err.message ?: "Failed to load more messages."
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (activeInFlightMessageKey == reqKey) {
+                    activeInFlightMessageKey = null
+                }
+            }
+        }
+    }
+
+    private fun updateAdvancedFilters(next: AdvancedSearchFilterState) {
+        val publicChanged = next.publicTypeFilter != advancedFilters.value.publicTypeFilter
+        advancedFilters.value = next
+        persistFilters(next)
+        lastCompletedMessageKey = null
+        if (searchQuery.value.trim().isEmpty() && !next.hasMessageFilters) {
+            messageSearchJob?.cancel()
+            messageLoadMoreJob?.cancel()
+            messageSearchState.value = MessageSearchState()
+        } else {
+            triggerMessageSearch(debounceMs = 0L, forceRefresh = true)
+        }
+        if (publicChanged) {
+            lastCompletedPublicKey = null
+            triggerPublicSearch(debounceMs = 0L, forceRefresh = true)
+        }
+    }
+
+    private fun triggerMessageSearch(debounceMs: Long, forceRefresh: Boolean) {
+        val trimmed = searchQuery.value.trim()
+        val filters = advancedFilters.value
+        if (trimmed.isEmpty() && !filters.hasMessageFilters) {
+            messageSearchJob?.cancel()
+            messageLoadMoreJob?.cancel()
+            messageSearchState.value = MessageSearchState()
+            nextMessageOffset = ""
+            nextMessageFromId = 0L
+            return
+        }
+
+        val request = buildCurrentMessageRequest(offset = "", fromMessageId = 0L)
+        val reqKey = request.signatureKey()
+        if (!forceRefresh && (reqKey == activeInFlightMessageKey || reqKey == lastCompletedMessageKey)) {
+            return
+        }
+
+        messageSearchJob?.cancel()
+        messageLoadMoreJob?.cancel()
+        val gen = messageGeneration.incrementAndGet()
+        nextMessageOffset = ""
+        nextMessageFromId = 0L
+        activeInFlightMessageKey = reqKey
+
+        val ready = telegramRepository.authState.value is TdLibAuthState.Ready
+        val shouldQueryLiveTdLib = ready && (trimmed.length >= 2 || filters.hasMessageFilters)
+
+        messageSearchJob = viewModelScope.launch {
+            try {
+                // Fast cached/in-memory results appear immediately
+                val localHits = runCatching {
+                    telegramRepository.searchCachedMessages(request)
+                }.getOrDefault(emptyList())
+                if (gen != messageGeneration.get()) return@launch
+
+                messageSearchState.value = MessageSearchState(
+                    results = localHits,
+                    isLoading = shouldQueryLiveTdLib,
+                    totalCount = localHits.size,
+                    hasMore = false
+                )
+
+                if (!shouldQueryLiveTdLib) {
+                    lastCompletedMessageKey = reqKey
+                    return@launch
+                }
+
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                    if (gen != messageGeneration.get()) return@launch
+                }
+
+                val res = telegramRepository.searchMessagesAdvanced(request)
+                if (gen != messageGeneration.get()) return@launch
+
+                res.onSuccess { page ->
+                    nextMessageOffset = page.nextOffset
+                    nextMessageFromId = page.nextFromMessageId
+                    lastCompletedMessageKey = reqKey
+                    messageSearchState.value = MessageSearchState(
+                        results = page.hits,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        hasMore = page.hasMore,
+                        totalCount = page.totalCount,
+                        error = null,
+                        isOfflineFallback = page.isPartialOfflineFallback,
+                        warningMessage = page.warningMessage
+                    )
+                }.onFailure { err ->
+                    lastCompletedMessageKey = null
+                    messageSearchState.value = MessageSearchState(
+                        results = localHits,
+                        isLoading = false,
+                        hasMore = false,
+                        totalCount = localHits.size,
+                        error = err.message ?: "Unable to search messages."
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (activeInFlightMessageKey == reqKey) {
+                    activeInFlightMessageKey = null
+                }
+            }
+        }
+    }
+
+    private fun triggerPublicSearch(debounceMs: Long, forceRefresh: Boolean) {
+        val cleaned = searchQuery.value.trim().removePrefix("@")
+        val ready = telegramRepository.authState.value is TdLibAuthState.Ready
+        if (cleaned.length < 3 || !ready) {
+            publicSearchJob?.cancel()
+            publicResults.value = emptyList()
+            isSearchingPublic.value = false
+            publicSearchError.value = null
+            activeInFlightPublicKey = null
+            lastCompletedPublicKey = null
+            return
+        }
+
+        val typeFilter = advancedFilters.value.publicTypeFilter
+        val pubKey = "${cleaned.lowercase()}|${typeFilter.name}"
+        if (!forceRefresh && (pubKey == activeInFlightPublicKey || pubKey == lastCompletedPublicKey)) {
+            return
+        }
+
+        publicSearchJob?.cancel()
+        val gen = publicGeneration.incrementAndGet()
+        activeInFlightPublicKey = pubKey
+        isSearchingPublic.value = true
+        publicSearchError.value = null
+
+        publicSearchJob = viewModelScope.launch {
+            try {
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                    if (gen != publicGeneration.get()) return@launch
+                }
+                val res = telegramRepository.searchPublicChatsFiltered(searchQuery.value, typeFilter)
+                if (gen != publicGeneration.get()) return@launch
+                res.onSuccess { list ->
+                    lastCompletedPublicKey = pubKey
+                    publicResults.value = list.map { it.toChatSummary() }
+                    publicSearchError.value = null
+                }.onFailure { err ->
+                    lastCompletedPublicKey = null
+                    publicSearchError.value = err.message ?: "Global search failed."
+                }
+                isSearchingPublic.value = false
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (activeInFlightPublicKey == pubKey) {
+                    activeInFlightPublicKey = null
+                }
+            }
+        }
+    }
+
+    private fun shouldRetryOnReconnect(): Boolean {
+        val msg = messageSearchState.value
+        val hasQueryOrFilter = searchQuery.value.trim().isNotEmpty() || advancedFilters.value.hasMessageFilters
+        return hasQueryOrFilter && (msg.error != null || msg.isOfflineFallback || publicSearchError.value != null)
+    }
+
+    private fun cancelAllSearches() {
+        messageGeneration.incrementAndGet()
+        publicGeneration.incrementAndGet()
+        messageSearchJob?.cancel()
+        messageLoadMoreJob?.cancel()
+        publicSearchJob?.cancel()
+        activeInFlightMessageKey = null
+        activeInFlightPublicKey = null
+    }
+
+    private fun buildCurrentMessageRequest(offset: String, fromMessageId: Long): MessageSearchRequest {
+        val f = advancedFilters.value
+        return MessageSearchRequest(
+            query = searchQuery.value,
+            mediaFilter = f.mediaFilter,
+            dateRange = f.dateRange,
+            minDateSec = f.customMinDateSec,
+            maxDateSec = f.customMaxDateSec,
+            archiveScope = f.archiveScope,
+            targetChatId = f.targetChatId,
+            senderFilter = f.senderFilter,
+            offset = offset,
+            fromMessageId = fromMessageId,
+            limit = SEARCH_PAGE_SIZE
+        )
+    }
+
+    private fun readSavedFilters(): AdvancedSearchFilterState = AdvancedSearchFilterState(
+        mediaFilter = savedStateHandle.get<String>(KEY_MEDIA_FILTER)
+            ?.let { runCatching { MessageMediaSearchFilter.valueOf(it) }.getOrNull() }
+            ?: MessageMediaSearchFilter.ALL,
+        dateRange = savedStateHandle.get<String>(KEY_DATE_RANGE)
+            ?.let { runCatching { MessageDateRangeFilter.valueOf(it) }.getOrNull() }
+            ?: MessageDateRangeFilter.ANY,
+        customMinDateSec = savedStateHandle.get<Int>(KEY_MIN_DATE_SEC) ?: 0,
+        customMaxDateSec = savedStateHandle.get<Int>(KEY_MAX_DATE_SEC) ?: 0,
+        archiveScope = savedStateHandle.get<String>(KEY_ARCHIVE_SCOPE)
+            ?.let { runCatching { MessageArchiveScope.valueOf(it) }.getOrNull() }
+            ?: MessageArchiveScope.ALL,
+        targetChatId = savedStateHandle.get<Long>(KEY_TARGET_CHAT_ID)?.takeIf { it != 0L },
+        targetChatTitle = savedStateHandle.get<String>(KEY_TARGET_CHAT_TITLE),
+        senderFilter = savedStateHandle.get<String>(KEY_SENDER_FILTER).orEmpty(),
+        publicTypeFilter = savedStateHandle.get<String>(KEY_PUBLIC_TYPE_FILTER)
+            ?.let { runCatching { PublicChatTypeFilter.valueOf(it) }.getOrNull() }
+            ?: PublicChatTypeFilter.ALL
+    )
+
+    private fun persistFilters(f: AdvancedSearchFilterState) {
+        savedStateHandle[KEY_MEDIA_FILTER] = f.mediaFilter.name
+        savedStateHandle[KEY_DATE_RANGE] = f.dateRange.name
+        savedStateHandle[KEY_MIN_DATE_SEC] = f.customMinDateSec
+        savedStateHandle[KEY_MAX_DATE_SEC] = f.customMaxDateSec
+        savedStateHandle[KEY_ARCHIVE_SCOPE] = f.archiveScope.name
+        savedStateHandle[KEY_TARGET_CHAT_ID] = f.targetChatId ?: 0L
+        savedStateHandle[KEY_TARGET_CHAT_TITLE] = f.targetChatTitle
+        savedStateHandle[KEY_SENDER_FILTER] = f.senderFilter
+        savedStateHandle[KEY_PUBLIC_TYPE_FILTER] = f.publicTypeFilter.name
+    }
+
+    fun openChatFromMessageHit(hit: ChatMessageSearchHit, onReady: (ChatSummary) -> Unit) {
+        val existing = telegramRepository.chats.value.firstOrNull { it.id == hit.chatId }
+        if (existing != null) {
+            onReady(existing.toChatSummary())
+        } else {
+            onReady(hit.toFallbackChatSummary())
+        }
     }
 
     fun selectFilter(filter: ChatFeedFilter) {
@@ -425,5 +986,54 @@ class HomeViewModel @Inject constructor(
 
     fun dismissBanner() {
         actionBanner.value = null
+    }
+
+    private data class SearchUiBundle(
+        val query: String,
+        val scope: ChatSearchScope,
+        val filters: AdvancedSearchFilterState,
+        val msgState: MessageSearchState,
+        val publicResults: List<ChatSummary>,
+        val isSearchingPublic: Boolean,
+        val publicError: String?
+    )
+
+    private data class ChatHeaderBundle(
+        val selectedFilter: ChatFeedFilter,
+        val selectedFolderId: Int?,
+        val chatFolders: List<TdLibChatFolderUi>,
+        val folderChatIdsMap: Map<Int, Set<Long>>,
+        val storyCircles: List<TdLibChatStoryCircleUi>
+    )
+
+    private data class SystemTelemetryBundle(
+        val authState: TdLibAuthState,
+        val connectionState: TdLibConnectionState,
+        val report: TdLibEnvironmentReport,
+        val activeUploads: Int,
+        val queuedUploads: Int,
+        val networkOnline: Boolean,
+        val profile: UserProfilePrefs,
+        val isRefreshing: Boolean,
+        val banner: String?,
+        val webApp: TelegramWebAppLaunch?
+    )
+
+    companion object {
+        const val SEARCH_PAGE_SIZE = 25
+        const val MESSAGE_SEARCH_DEBOUNCE_MS = 260L
+        const val PUBLIC_SEARCH_DEBOUNCE_MS = 340L
+
+        const val KEY_SEARCH_QUERY = "home_search_query"
+        const val KEY_SEARCH_SCOPE = "home_search_scope"
+        const val KEY_MEDIA_FILTER = "home_search_media_filter"
+        const val KEY_DATE_RANGE = "home_search_date_range"
+        const val KEY_MIN_DATE_SEC = "home_search_min_date_sec"
+        const val KEY_MAX_DATE_SEC = "home_search_max_date_sec"
+        const val KEY_ARCHIVE_SCOPE = "home_search_archive_scope"
+        const val KEY_TARGET_CHAT_ID = "home_search_target_chat_id"
+        const val KEY_TARGET_CHAT_TITLE = "home_search_target_chat_title"
+        const val KEY_SENDER_FILTER = "home_search_sender_filter"
+        const val KEY_PUBLIC_TYPE_FILTER = "home_search_public_type_filter"
     }
 }

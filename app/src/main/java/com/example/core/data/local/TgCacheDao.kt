@@ -106,6 +106,46 @@ interface TgCacheDao {
         limit: Int = 50
     ): List<TgMessageCacheEntity>
 
+    @Query(
+        """
+        SELECT * FROM tg_messages
+        WHERE account_id = :accountId AND text_body LIKE '%' || :query || '%'
+        ORDER BY date_sec DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchMessagesAcrossChats(
+        accountId: String,
+        query: String,
+        limit: Int = 30
+    ): List<TgMessageCacheEntity>
+
+    @Query(
+        """
+        SELECT * FROM tg_messages
+        WHERE account_id = :accountId
+          AND (:chatId IS NULL OR chat_id = :chatId)
+          AND (:minDateSec <= 0 OR date_sec >= :minDateSec)
+          AND (:maxDateSec <= 0 OR date_sec <= :maxDateSec)
+          AND (
+              :query = ''
+              OR text_body LIKE '%' || :query || '%'
+              OR sender_name LIKE '%' || :query || '%'
+              OR media_file_name LIKE '%' || :query || '%'
+          )
+        ORDER BY date_sec DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchMessagesAdvanced(
+        accountId: String,
+        query: String,
+        chatId: Long?,
+        minDateSec: Int,
+        maxDateSec: Int,
+        limit: Int = 50
+    ): List<TgMessageCacheEntity> = searchMessagesAcrossChats(accountId, query, limit)
+
     @Upsert
     suspend fun upsertMessages(messages: List<TgMessageCacheEntity>)
 

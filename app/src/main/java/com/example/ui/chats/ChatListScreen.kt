@@ -73,6 +73,7 @@ import com.example.core.designsystem.BlackMastheadBar
 import com.example.core.designsystem.BlackSignalCard
 import com.example.core.designsystem.IntegrationBanner
 import com.example.core.designsystem.SectionHeader
+import com.example.core.designsystem.animateChatListItem
 import com.example.core.model.ChatSummary
 import com.example.core.model.ChatType
 import com.example.core.model.ThemePreference
@@ -363,11 +364,13 @@ fun ChatListContent(
                 }
 
                 if (state.chats.isEmpty()) {
-                    item {
+                    item(key = "chatlist_empty_state") {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 28.dp, vertical = 56.dp),
+                            modifier = animateChatListItem(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 56.dp)
+                            ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -415,18 +418,20 @@ fun ChatListContent(
                             onLongClick = { selectedChatForActions = chat },
                             onActionsClick = { selectedChatForActions = chat },
                             actionsTestTag = "chatlist_actions_btn_${chat.id}",
-                            modifier = Modifier.testTag("chat_item_${chat.id}")
+                            modifier = animateChatListItem(Modifier.testTag("chat_item_${chat.id}"))
                         )
                     }
                 }
 
                 if (state.isSearchingPublic || state.publicResults.isNotEmpty()) {
-                    item {
+                    item(key = "chatlist_public_header") {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(ext.elevatedSurface.copy(alpha = 0.5f))
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                            modifier = animateChatListItem(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(ext.elevatedSurface.copy(alpha = 0.5f))
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
                         ) {
                             SectionHeader(
                                 title = "Global Search",
@@ -439,7 +444,7 @@ fun ChatListContent(
                             chat = chat,
                             showTypeTag = true,
                             onClick = { onOpenChat(chat) },
-                            modifier = Modifier.testTag("chat_public_item_${chat.id}")
+                            modifier = animateChatListItem(Modifier.testTag("chat_public_item_${chat.id}"))
                         )
                     }
                 }

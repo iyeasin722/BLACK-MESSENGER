@@ -8,6 +8,7 @@ import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthError
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibConnectionState
+import com.example.tdlib.TdLibDtoMappers
 import com.example.tdlib.TdLibEnvironmentReport
 import com.example.tdlib.TelegramAccountSummary
 import com.example.tdlib.TelegramRepository
@@ -26,7 +27,40 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
- * ViewModel driving the Jetpack Compose LoginScreen for official Telegram TDLib authentication:
+ * Shared UI state backing the unified Telegram TDLib authentication flow (Login & Onboarding).
+ */
+data class TelegramAuthUiState(
+    val authState: TdLibAuthState = TdLibAuthState.Uninitialized,
+    val connectionState: TdLibConnectionState = TdLibConnectionState.UNKNOWN,
+    val environment: TdLibEnvironmentReport? = null,
+    val selectedCountry: CountryDialEntry = CountryCodeCatalog.defaultCountry,
+    val phoneInput: String = "",
+    val otpInput: String = "",
+    val resendCountdownSec: Int = 0,
+    val firstNameInput: String = "",
+    val lastNameInput: String = "",
+    val passwordInput: String = "",
+    val isRecoveryMode: Boolean = false,
+    val recoveryEmailPattern: String? = null,
+    val recoveryCodeInput: String = "",
+    val newRecoveryPasswordInput: String = "",
+    val newRecoveryHintInput: String = "",
+    val isSubmitting: Boolean = false,
+    val feedbackMessage: String? = null,
+    val lastAuthError: TdLibAuthError? = null,
+    val accounts: List<TelegramAccountSummary> = emptyList(),
+    val activeAccountId: String = com.example.tdlib.TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID,
+    val emailInput: String = "",
+    val emailCodeInput: String = "",
+    val pendingRegistrationPhotoUri: Uri? = null
+) {
+    val formattedPreviewE164: String
+        get() = CountryCodeCatalog.validateAndFormatE164(selectedCountry, phoneInput)
+            .getOrElse { "${selectedCountry.dialCode}${phoneInput.trim()}" }
+}
+
+/**
+ * Unified ViewModel driving Telegram TDLib authentication across LoginScreen and OnboardingScreen:
  * WaitTdlibParameters -> WaitPhoneNumber -> WaitCode -> WaitRegistration / WaitPassword -> Ready.
  */
 @HiltViewModel
@@ -127,8 +161,7 @@ class LoginViewModel @Inject constructor(
         viewModelScope.launch {
             telegramRepository.authState.collect { st ->
                 if (st is TdLibAuthState.WaitCode) {
-                    val timeout = if (st.timeoutSec > 0) st.timeoutSec else 60
-                    startResendCountdown(timeout)
+                    startResendCountdown(st.timeoutSec.coerceAtLeast(0))
                 } else {
                     countdownJob?.cancel()
                     resendCountdown.value = 0
@@ -164,13 +197,27 @@ class LoginViewModel @Inject constructor(
     }
 
     fun updatePhone(value: String) {
-        phoneInput.value = value
+        val resolved = CountryCodeCatalog.resolveCountryFromPastedE164(value, selectedCountry.value)
+        if (resolved != null) {
+            selectedCountry.value = resolved.first
+            phoneInput.value = resolved.second
+        } else {
+            phoneInput.value = value
+        }
         feedback.value = null
         lastAuthError.value = null
     }
 
     fun updateOtp(value: String) {
-        otpInput.value = value.filter { it.isDigit() }.take(8)
+        val waitCode = telegramRepository.authState.value as? TdLibAuthState.WaitCode
+        otpInput.value = if (waitCode?.isTextCode == true) {
+            value.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.take(64)
+        } else if (waitCode != null && waitCode.codeLength == 0) {
+            value.filter { it.isDigit() }.take(20)
+        } else {
+            val maxLen = waitCode?.codeLength?.takeIf { it in 4..8 } ?: 8
+            value.filter { it.isDigit() }.take(maxLen)
+        }
         feedback.value = null
         lastAuthError.value = null
     }
@@ -262,6 +309,11 @@ class LoginViewModel @Inject constructor(
     }
 
     /**
+     * Alias for callers (e.g. OnboardingScreen) that submit the phone number via TDLib.
+     */
+    fun submitPhone() = onNextClicked()
+
+    /**
      * Triggered by the 'Next' button on LoginScreen.
      * Validates the phone number, ensures TDLib parameters have been initialized,
      * and dispatches setAuthenticationPhoneNumber(e164) to TDLib.
@@ -346,7 +398,7 @@ class LoginViewModel @Inject constructor(
     fun resendCode() {
         val waitCode = telegramRepository.authState.value as? TdLibAuthState.WaitCode
         if (waitCode != null && !waitCode.canResend) {
-            feedback.value = "Telegram delivered this code directly in your Telegram app or call, so SMS resend isn't available."
+            feedback.value = TdLibDtoMappers.formatNoResendExplanation(waitCode.deliveryMethod)
             return
         }
         if (resendCountdown.value > 0) return
@@ -357,8 +409,12 @@ class LoginViewModel @Inject constructor(
             val res = telegramRepository.resendAuthenticationCode()
             isSubmitting.value = false
             res.onSuccess {
-                feedback.value = "Requested a new Telegram verification code."
-                startResendCountdown(60)
+                val nextMethod = waitCode?.nextDeliveryMethod
+                feedback.value = if (!nextMethod.isNullOrBlank()) {
+                    "Requested a new verification code via $nextMethod."
+                } else {
+                    "Requested a new Telegram verification code."
+                }
             }.onFailure { applyError(it) }
         }
     }

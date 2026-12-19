@@ -39,6 +39,7 @@ import dev.g000sha256.tdl.dto.FileType
 import dev.g000sha256.tdl.dto.FileTypeDocument
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.FoundChatMessages
+import dev.g000sha256.tdl.dto.FoundMessages
 import dev.g000sha256.tdl.dto.HttpUrl
 import dev.g000sha256.tdl.dto.InputMessageContent
 import dev.g000sha256.tdl.dto.LocalFile
@@ -152,6 +153,17 @@ import dev.g000sha256.tdl.dto.UpdateStoryDeleted
 import dev.g000sha256.tdl.dto.UserTypeBot
 import dev.g000sha256.tdl.dto.Video
 import dev.g000sha256.tdl.dto.WebAppInfo
+import dev.g000sha256.tdl.dto.MessageAudio
+import dev.g000sha256.tdl.dto.MessagePhoto
+import dev.g000sha256.tdl.dto.MessageVoiceNote
+import dev.g000sha256.tdl.dto.SearchMessagesChatTypeFilter
+import dev.g000sha256.tdl.dto.SearchMessagesFilter
+import dev.g000sha256.tdl.dto.SearchMessagesFilterAudio
+import dev.g000sha256.tdl.dto.SearchMessagesFilterDocument
+import dev.g000sha256.tdl.dto.SearchMessagesFilterPhoto
+import dev.g000sha256.tdl.dto.SearchMessagesFilterUrl
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVoiceNote
 import dev.g000sha256.tdl.dto.WebAppOpenModeFullSize
 import dev.g000sha256.tdl.dto.WebAppUrl
 import kotlinx.coroutines.flow.Flow
@@ -331,6 +343,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     var registeredLastName: String? = null
     var submittedPassword: String? = null
     var checkAuthCodeResultProvider: ((String) -> TdlResult<Ok>)? = null
+    var resendAuthCodeResultProvider: (() -> TdlResult<Ok>)? = null
+    var registerUserResultProvider: ((String, String) -> TdlResult<Ok>)? = null
     var checkPasswordResultProvider: ((String) -> TdlResult<Ok>)? = null
     var logOutResultProvider: (() -> TdlResult<Ok>)? = null
     val uploadedProfilePhotoPaths = mutableListOf<String>()
@@ -625,7 +639,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
 
     override suspend fun resendAuthenticationCode(): TdlResult<Ok> {
         resendCodeCount++
-        return tdlSuccess(Ok())
+        return resendAuthCodeResultProvider?.invoke() ?: tdlSuccess(Ok())
     }
 
     override suspend fun setAuthenticationEmailAddress(emailAddress: String): TdlResult<Ok> {
@@ -658,7 +672,7 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     override suspend fun registerUser(firstName: String, lastName: String): TdlResult<Ok> {
         registeredFirstName = firstName
         registeredLastName = lastName
-        return tdlSuccess(Ok())
+        return registerUserResultProvider?.invoke(firstName, lastName) ?: tdlSuccess(Ok())
     }
 
     override suspend fun setProfilePhoto(localPath: String, isPublic: Boolean): TdlResult<Ok> {
@@ -712,12 +726,138 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
         return tdlSuccess(Messages(msgs.size, msgs.toTypedArray()))
     }
 
-    override suspend fun searchChatMessages(chatId: Long, query: String, limit: Int): TdlResult<FoundChatMessages> {
-        val matches = historyByChatAndFromId.entries
+    data class RecordedGlobalSearchCall(
+        val query: String,
+        val limit: Int,
+        val chatList: ChatList?,
+        val offset: String,
+        val filter: SearchMessagesFilter?,
+        val chatTypeFilter: SearchMessagesChatTypeFilter?,
+        val minDate: Int,
+        val maxDate: Int
+    )
+
+    data class RecordedChatSearchCall(
+        val chatId: Long,
+        val query: String,
+        val limit: Int,
+        val fromMessageId: Long,
+        val filter: SearchMessagesFilter?,
+        val senderId: MessageSender?
+    )
+
+    val recordedSearchMessagesCalls = mutableListOf<RecordedGlobalSearchCall>()
+    val recordedSearchChatMessagesCalls = mutableListOf<RecordedChatSearchCall>()
+    val recordedSearchPublicChatsCalls = mutableListOf<String>()
+    var searchMessagesHandler: (suspend (RecordedGlobalSearchCall) -> TdlResult<FoundMessages>)? = null
+    var searchChatMessagesHandler: (suspend (RecordedChatSearchCall) -> TdlResult<FoundChatMessages>)? = null
+    var searchPublicChatsHandler: (suspend (String) -> TdlResult<Chats>)? = null
+
+    private fun messageMatchesSearchFilter(msg: Message, filter: SearchMessagesFilter?): Boolean {
+        if (filter == null) return true
+        val content = msg.content
+        return when (filter) {
+            is SearchMessagesFilterDocument -> content is MessageDocument
+            is SearchMessagesFilterPhoto -> content is MessagePhoto
+            is SearchMessagesFilterVideo -> content is MessageVideo
+            is SearchMessagesFilterVoiceNote -> content is MessageVoiceNote
+            is SearchMessagesFilterAudio -> content is MessageAudio
+            is SearchMessagesFilterUrl -> {
+                val text = when (content) {
+                    is MessageText -> content.text.text
+                    is MessageDocument -> content.caption.text
+                    is MessagePhoto -> content.caption.text
+                    is MessageVideo -> content.caption.text
+                    else -> ""
+                }
+                text.contains("http://", ignoreCase = true) ||
+                    text.contains("https://", ignoreCase = true) ||
+                    text.contains("t.me/", ignoreCase = true) ||
+                    text.contains("www.", ignoreCase = true)
+            }
+            else -> true
+        }
+    }
+
+    private fun messageMatchesQuery(msg: Message, query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        val content = msg.content
+        val text = when (content) {
+            is MessageText -> content.text.text
+            is MessageDocument -> "${content.document.fileName} ${content.caption.text}"
+            is MessagePhoto -> content.caption.text
+            is MessageVideo -> "${content.video.fileName} ${content.caption.text}"
+            is MessageVoiceNote -> content.caption.text
+            is MessageAudio -> "${content.audio.fileName} ${content.audio.title} ${content.caption.text}"
+            else -> ""
+        }
+        return text.contains(q, ignoreCase = true)
+    }
+
+    override suspend fun searchChatMessages(
+        chatId: Long,
+        query: String,
+        limit: Int,
+        fromMessageId: Long,
+        filter: SearchMessagesFilter?,
+        senderId: MessageSender?
+    ): TdlResult<FoundChatMessages> {
+        val call = RecordedChatSearchCall(chatId, query, limit, fromMessageId, filter, senderId)
+        recordedSearchChatMessagesCalls.add(call)
+        searchChatMessagesHandler?.let { return it(call) }
+
+        val targetSenderUid = (senderId as? MessageSenderUser)?.userId
+        val allMatches = historyByChatAndFromId.entries
             .filter { it.key.first == chatId }
             .flatMap { it.value }
-            .filter { (it.content as? MessageText)?.text?.text?.contains(query, ignoreCase = true) == true }
-        return tdlSuccess(FoundChatMessages(matches.size, matches.toTypedArray(), 0L))
+            .distinctBy { it.id }
+            .filter { msg ->
+                val senderOk = targetSenderUid == null || (msg.senderId as? MessageSenderUser)?.userId == targetSenderUid
+                senderOk && messageMatchesSearchFilter(msg, filter) && messageMatchesQuery(msg, query)
+            }
+            .sortedByDescending { it.id }
+
+        val afterCursor = if (fromMessageId > 0L) allMatches.filter { it.id < fromMessageId } else allMatches
+        val page = afterCursor.take(limit)
+        val hasMore = afterCursor.size > page.size
+        val nextFromId = if (hasMore) page.lastOrNull()?.id ?: 0L else 0L
+        return tdlSuccess(FoundChatMessages(allMatches.size, page.toTypedArray(), nextFromId))
+    }
+
+    override suspend fun searchMessages(
+        query: String,
+        limit: Int,
+        chatList: ChatList?,
+        offset: String,
+        filter: SearchMessagesFilter?,
+        chatTypeFilter: SearchMessagesChatTypeFilter?,
+        minDate: Int,
+        maxDate: Int
+    ): TdlResult<FoundMessages> {
+        val call = RecordedGlobalSearchCall(query, limit, chatList, offset, filter, chatTypeFilter, minDate, maxDate)
+        recordedSearchMessagesCalls.add(call)
+        searchMessagesHandler?.let { return it(call) }
+
+        val allMatches = historyByChatAndFromId.values
+            .flatten()
+            .distinctBy { it.chatId to it.id }
+            .filter { msg ->
+                val chatListOk = when (chatList) {
+                    is ChatListArchive -> archivedChatIds.contains(msg.chatId)
+                    is ChatListMain -> !archivedChatIds.contains(msg.chatId)
+                    else -> true
+                }
+                val dateOk = (minDate <= 0 || msg.date >= minDate) && (maxDate <= 0 || msg.date <= maxDate)
+                chatListOk && dateOk && messageMatchesSearchFilter(msg, filter) && messageMatchesQuery(msg, query)
+            }
+            .sortedByDescending { it.date }
+
+        val startIndex = offset.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val page = allMatches.drop(startIndex).take(limit)
+        val nextIndex = startIndex + page.size
+        val nextOffset = if (nextIndex < allMatches.size) nextIndex.toString() else ""
+        return tdlSuccess(FoundMessages(allMatches.size, page.toTypedArray(), nextOffset))
     }
 
     override suspend fun searchChatVideos(
@@ -738,6 +878,8 @@ internal class FakeTdLibSessionDriver : TdLibSessionDriver {
     }
 
     override suspend fun searchPublicChats(query: String): TdlResult<Chats> {
+        recordedSearchPublicChatsCalls.add(query)
+        searchPublicChatsHandler?.let { return it(query) }
         val matched = chatsById.values.filter { it.title.contains(query, ignoreCase = true) }.map { it.id }.toLongArray()
         return tdlSuccess(Chats(matched.size, matched))
     }
@@ -1677,10 +1819,11 @@ internal object TdLibTestFactories {
         unreadCount: Int = 0,
         lastReadOutboxId: Long = 0L,
         lastMessage: Message? = null,
-        photo: dev.g000sha256.tdl.dto.ChatPhotoInfo? = null
+        photo: dev.g000sha256.tdl.dto.ChatPhotoInfo? = null,
+        chatType: dev.g000sha256.tdl.dto.ChatType = ChatTypePrivate(privateUserId)
     ): Chat = Chat(
         id = id,
-        type = ChatTypePrivate(privateUserId),
+        type = chatType,
         title = title,
         photo = photo,
         accentColorId = 0,
@@ -1825,7 +1968,8 @@ internal object TdLibTestFactories {
         sendingState: MessageSendingState? = null,
         content: MessageContent = MessageText(FormattedText(text, emptyArray()), null, null),
         forwardOriginUserId: Long? = null,
-        replyMarkup: ReplyMarkup? = null
+        replyMarkup: ReplyMarkup? = null,
+        date: Int = 1_735_000_000
     ): Message = Message(
         id = id,
         senderId = MessageSenderUser(senderUserId),
@@ -1843,7 +1987,7 @@ internal object TdLibTestFactories {
         isPaidGramSuggestedPost = false,
         containsUnreadMention = false,
         containsUnreadPollVotes = false,
-        date = 1_735_000_000,
+        date = date,
         editDate = 0,
         forwardInfo = forwardOriginUserId?.let {
             MessageForwardInfo(MessageOriginUser(it), 1_735_000_000, null, "")

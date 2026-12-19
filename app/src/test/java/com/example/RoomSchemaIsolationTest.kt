@@ -394,6 +394,15 @@ class RoomSchemaIsolationTest {
             .filter { it.textBody.contains(query, ignoreCase = true) }
             .take(limit)
 
+        override suspend fun searchMessagesAcrossChats(
+            accountId: String,
+            query: String,
+            limit: Int
+        ): List<TgMessageCacheEntity> = messageRows.values
+            .filter { it.accountId == accountId && it.textBody.contains(query, ignoreCase = true) }
+            .sortedByDescending { it.dateSec }
+            .take(limit)
+
         override suspend fun upsertMessages(messages: List<TgMessageCacheEntity>) {
             messages.forEach { m ->
                 require(chatRows.containsKey(m.accountId to m.chatId)) {

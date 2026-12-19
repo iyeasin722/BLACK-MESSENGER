@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
 import com.example.core.designsystem.BannerTone
 import com.example.core.designsystem.HonestStatusChip
 import com.example.core.designsystem.IntegrationBanner
@@ -60,6 +64,7 @@ import com.example.core.designsystem.OtpCountdownResendButton
 import com.example.core.designsystem.OtpVerifyPulseButton
 import com.example.tdlib.CountryDialEntry
 import com.example.tdlib.TdLibAuthState
+import com.example.tdlib.TdLibDtoMappers
 import com.example.ui.auth.CountryPickerBottomSheet
 import com.example.ui.theme.LocalBlackExtendedColors
 
@@ -322,24 +327,30 @@ internal fun SettingsTelegramAuthSection(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Sent to ${auth.phoneNumberMasked} via ${auth.deliveryMethod}.",
+                            text = auth.deliveryInstruction.ifBlank {
+                                "Telegram sent a verification code to ${auth.phoneNumberMasked} via ${auth.deliveryMethod}."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.subtleText
                         )
                     }
                 }
 
+                val isVariableCode = auth.isTextCode || auth.codeLength == 0
+                val expectedLen = auth.codeLength.takeIf { it in 4..8 } ?: 5
                 OutlinedTextField(
                     value = state.otpInput,
                     onValueChange = onOtpChange,
-                    label = { Text("Verification Code (OTP)") },
+                    label = {
+                        Text(if (auth.isTextCode) "Verification Word or Phrase" else "Verification Code")
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
+                        keyboardType = if (auth.isTextCode) KeyboardType.Text else KeyboardType.Number,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(
-                        onDone = { if (!state.isAuthSubmitting) onSubmitOtp() }
+                        onDone = { if (!state.isAuthSubmitting && state.otpInput.isNotBlank()) onSubmitOtp() }
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -348,11 +359,15 @@ internal fun SettingsTelegramAuthSection(
                 )
 
                 OtpVerifyPulseButton(
-                    text = if (state.isAuthSubmitting) "Verifying OTP..." else "Verify OTP",
+                    text = if (state.isAuthSubmitting) "Verifying..." else "Verify Code",
                     onClick = onSubmitOtp,
-                    enabled = !state.isAuthSubmitting,
+                    enabled = !state.isAuthSubmitting && state.otpInput.isNotBlank(),
                     isSubmitting = state.isAuthSubmitting,
-                    isCodeReady = state.otpInput.length >= 5,
+                    isCodeReady = if (isVariableCode) {
+                        state.otpInput.isNotBlank()
+                    } else {
+                        state.otpInput.length >= expectedLen
+                    },
                     accent = accent,
                     onAccent = onAccent,
                     buttonHeight = 50.dp,
@@ -361,10 +376,27 @@ internal fun SettingsTelegramAuthSection(
                     buttonTestTag = "settings_auth_submit_otp_btn"
                 )
 
-                if (!auth.canResend && state.resendCountdownSec > 0) {
-                    OtpCountdownBadge(
-                        countdownSec = state.resendCountdownSec,
-                        accent = accent
+                if (!auth.canResend) {
+                    Text(
+                        text = TdLibDtoMappers.formatNoResendExplanation(auth.deliveryMethod),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (state.resendCountdownSec > 0) {
+                        OtpCountdownBadge(
+                            countdownSec = state.resendCountdownSec,
+                            accent = accent
+                        )
+                    }
+                } else if (!auth.nextDeliveryMethod.isNullOrBlank()) {
+                    Text(
+                        text = "Resend option: ${auth.nextDeliveryMethod}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.subtleText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
@@ -495,6 +527,7 @@ internal fun SettingsTelegramAuthSection(
             }
 
             is TdLibAuthState.WaitRegistration -> {
+                var showTermsDialog by remember { mutableStateOf(false) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -523,6 +556,20 @@ internal fun SettingsTelegramAuthSection(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (auth.minUserAge > 0) {
+                    Text(
+                        text = "Minimum age requirement: ${auth.minUserAge}+",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.subtleText
+                    )
+                }
+                if (auth.termsOfServiceText.isNotBlank()) {
+                    Text(
+                        text = auth.termsOfServiceText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.subtleText
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onEditPhone,
@@ -535,7 +582,16 @@ internal fun SettingsTelegramAuthSection(
                         Text("Change Phone")
                     }
                     Button(
-                        onClick = onSubmitRegistration,
+                        onClick = {
+                            if (auth.showTermsPopup &&
+                                auth.termsOfServiceText.isNotBlank() &&
+                                state.regFirstNameInput.trim().isNotEmpty()
+                            ) {
+                                showTermsDialog = true
+                            } else {
+                                onSubmitRegistration()
+                            }
+                        },
                         enabled = !state.isAuthSubmitting,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
@@ -546,6 +602,46 @@ internal fun SettingsTelegramAuthSection(
                     ) {
                         Text(if (state.isAuthSubmitting) "Creating..." else "Complete Sign-Up", fontWeight = FontWeight.Bold)
                     }
+                }
+                if (showTermsDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showTermsDialog = false },
+                        title = { Text("Terms of Service") },
+                        text = {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (auth.minUserAge > 0) {
+                                    Text(
+                                        text = "You must be at least ${auth.minUserAge} years old to register.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(text = auth.termsOfServiceText, style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showTermsDialog = false
+                                    onSubmitRegistration()
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Accept & Sign Up", color = accent, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showTermsDialog = false },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
 

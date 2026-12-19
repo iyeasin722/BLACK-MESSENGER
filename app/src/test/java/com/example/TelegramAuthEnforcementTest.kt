@@ -54,7 +54,6 @@ import com.example.ui.auth.LoginContent
 import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.LoginViewModel
 import com.example.ui.auth.TelegramAuthUiState
-import com.example.ui.auth.TelegramAuthViewModel
 import com.example.ui.onboarding.OnboardingScreen
 import com.example.ui.onboarding.OnboardingViewModel
 import com.example.ui.onboarding.SplashDestination
@@ -198,7 +197,7 @@ class TelegramAuthEnforcementTest {
             assertEquals(SplashDestination.Onboarding, splashVm.destination.value)
 
             val onboardingVm = OnboardingViewModel(tokenStore)
-            val authVm = TelegramAuthViewModel(repo)
+            val authVm = LoginViewModel(repo)
             var startedSignIn = false
             var finishedCount = 0
 
@@ -804,6 +803,14 @@ class TelegramAuthEnforcementTest {
             limit: Int
         ): List<TgMessageCacheEntity> = messages.values
             .filter { it.accountId == accountId && it.chatId == chatId && it.textBody.contains(query, ignoreCase = true) }
+            .take(limit)
+        override suspend fun searchMessagesAcrossChats(
+            accountId: String,
+            query: String,
+            limit: Int
+        ): List<TgMessageCacheEntity> = messages.values
+            .filter { it.accountId == accountId && it.textBody.contains(query, ignoreCase = true) }
+            .sortedByDescending { it.dateSec }
             .take(limit)
         override suspend fun upsertMessages(messages: List<TgMessageCacheEntity>) {
             messages.forEach { this.messages[Triple(it.accountId, it.chatId, it.messageId)] = it }

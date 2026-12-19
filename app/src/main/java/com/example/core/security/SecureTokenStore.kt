@@ -38,6 +38,15 @@ interface MultiAccountStore {
     suspend fun clearDbKeyForAccount(accountId: String)
 }
 
+interface AppLockPayloadStore {
+    val appLockHashEncFlow: Flow<String?>
+    val autoLockOnBackgroundFlow: Flow<Boolean>
+    suspend fun setAppLockPayload(plainSaltAndHash: String)
+    suspend fun getDecryptedAppLockPayload(): String?
+    suspend fun clearAppLockPayload()
+    suspend fun setAutoLockOnBackground(enabled: Boolean)
+}
+
 internal class InMemoryMultiAccountStore(
     private val keyProvider: TdLibEncryptionKeyProvider
 ) : MultiAccountStore {
@@ -82,7 +91,7 @@ internal class InMemoryMultiAccountStore(
 class SecureTokenStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
     private val cryptoManager: KeystoreCryptoManager
-) : TdLibEncryptionKeyProvider, MultiAccountStore {
+) : TdLibEncryptionKeyProvider, MultiAccountStore, AppLockPayloadStore {
 
     private val accountJson = Json { ignoreUnknownKeys = true }
     private val keyMutex = Mutex()
@@ -98,6 +107,14 @@ class SecureTokenStore @Inject constructor(
     val themePreferenceFlow: Flow<ThemePreference> = dataStore.data.map { prefs ->
         val raw = prefs[KEY_THEME] ?: ThemePreference.DARK.name
         runCatching { ThemePreference.valueOf(raw) }.getOrDefault(ThemePreference.DARK)
+    }
+
+    override val appLockHashEncFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_APP_LOCK_HASH_ENC]?.takeIf { it.isNotBlank() }
+    }
+
+    override val autoLockOnBackgroundFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_AUTO_LOCK_BG] ?: true
     }
 
     val userProfilePrefsFlow: Flow<UserProfilePrefs> = dataStore.data.map { prefs ->
@@ -135,6 +152,24 @@ class SecureTokenStore @Inject constructor(
 
     suspend fun setThemePreference(preference: ThemePreference) {
         dataStore.edit { it[KEY_THEME] = preference.name }
+    }
+
+    override suspend fun setAppLockPayload(plainSaltAndHash: String) {
+        val sealed = cryptoManager.encrypt(plainSaltAndHash)
+        dataStore.edit { it[KEY_APP_LOCK_HASH_ENC] = sealed }
+    }
+
+    override suspend fun getDecryptedAppLockPayload(): String? {
+        val sealed = appLockHashEncFlow.first() ?: return null
+        return cryptoManager.decrypt(sealed)?.takeIf { it.isNotBlank() }
+    }
+
+    override suspend fun clearAppLockPayload() {
+        dataStore.edit { it.remove(KEY_APP_LOCK_HASH_ENC) }
+    }
+
+    override suspend fun setAutoLockOnBackground(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_LOCK_BG] = enabled }
     }
 
     suspend fun updateProfile(displayName: String, bio: String) {
@@ -264,5 +299,7 @@ class SecureTokenStore @Inject constructor(
         val KEY_NOTIF_MESSAGES = booleanPreferencesKey("notif_messages")
         val KEY_NOTIF_UPLOADS = booleanPreferencesKey("notif_uploads")
         val KEY_NOTIF_SOUNDS = booleanPreferencesKey("notif_sounds")
+        val KEY_APP_LOCK_HASH_ENC = stringPreferencesKey("app_lock_passcode_hash_enc")
+        val KEY_AUTO_LOCK_BG = booleanPreferencesKey("app_lock_auto_bg")
     }
 }

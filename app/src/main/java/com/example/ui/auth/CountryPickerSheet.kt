@@ -8,15 +8,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +64,8 @@ fun CountryPickerBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -74,7 +80,20 @@ fun CountryPickerBottomSheet(
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Search country or +dial code") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search countries") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("country_picker_clear_search")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("country_picker_search")
@@ -96,7 +115,8 @@ fun CountryPickerBottomSheet(
                             .clickable {
                                 onSelectCountry(entry)
                                 onDismiss()
-                            },
+                            }
+                            .testTag("country_picker_item_${entry.iso2}"),
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) ext.cyanAccent.copy(alpha = 0.14f) else ext.cardSurface,
                         border = BorderStroke(

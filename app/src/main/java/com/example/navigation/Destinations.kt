@@ -15,9 +15,6 @@ data object HomeRoute
 data object TelegramRoute
 
 @Serializable
-data object BlackRoute
-
-@Serializable
 data object ChatsRoute
 
 @Serializable

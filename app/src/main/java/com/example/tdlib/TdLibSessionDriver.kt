@@ -39,6 +39,7 @@ import dev.g000sha256.tdl.dto.File
 import dev.g000sha256.tdl.dto.FileType
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.FoundChatMessages
+import dev.g000sha256.tdl.dto.FoundMessages
 import dev.g000sha256.tdl.dto.ImportedContact
 import dev.g000sha256.tdl.dto.ImportedContacts
 import dev.g000sha256.tdl.dto.InputCall
@@ -51,6 +52,7 @@ import dev.g000sha256.tdl.dto.InternalLinkType
 import dev.g000sha256.tdl.dto.MainWebApp
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageSendOptions
+import dev.g000sha256.tdl.dto.MessageSender
 import dev.g000sha256.tdl.dto.MessageSenders
 import dev.g000sha256.tdl.dto.MessageSenderUser
 import dev.g000sha256.tdl.dto.Messages
@@ -58,7 +60,10 @@ import dev.g000sha256.tdl.dto.NotificationSettingsScope
 import dev.g000sha256.tdl.dto.Ok
 import dev.g000sha256.tdl.dto.PhoneNumberAuthenticationSettings
 import dev.g000sha256.tdl.dto.ReactionTypeEmoji
+import dev.g000sha256.tdl.dto.ResendCodeReasonUserRequest
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
+import dev.g000sha256.tdl.dto.SearchMessagesChatTypeFilter
+import dev.g000sha256.tdl.dto.SearchMessagesFilter
 import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
 import dev.g000sha256.tdl.dto.Sessions
 import dev.g000sha256.tdl.dto.StickerSet
@@ -261,7 +266,24 @@ interface TdLibSessionDriver {
     suspend fun getChats(chatList: ChatList = ChatListMain(), limit: Int): TdlResult<Chats>
     suspend fun getChat(chatId: Long): TdlResult<Chat>
     suspend fun getChatHistory(chatId: Long, fromMessageId: Long, offset: Int, limit: Int): TdlResult<Messages>
-    suspend fun searchChatMessages(chatId: Long, query: String, limit: Int = 30): TdlResult<FoundChatMessages>
+    suspend fun searchChatMessages(
+        chatId: Long,
+        query: String,
+        limit: Int = 30,
+        fromMessageId: Long = 0L,
+        filter: SearchMessagesFilter? = null,
+        senderId: MessageSender? = null
+    ): TdlResult<FoundChatMessages>
+    suspend fun searchMessages(
+        query: String,
+        limit: Int = 25,
+        chatList: ChatList? = null,
+        offset: String = "",
+        filter: SearchMessagesFilter? = null,
+        chatTypeFilter: SearchMessagesChatTypeFilter? = null,
+        minDate: Int = 0,
+        maxDate: Int = 0
+    ): TdlResult<FoundMessages>
     suspend fun searchChatVideos(
         chatId: Long,
         query: String = "",
@@ -576,7 +598,7 @@ class TdlCoroutinesSessionDriver(
         client.checkAuthenticationCode(code = code)
 
     override suspend fun resendAuthenticationCode(): TdlResult<Ok> =
-        client.resendAuthenticationCode(reason = null)
+        client.resendAuthenticationCode(reason = ResendCodeReasonUserRequest())
 
     override suspend fun setAuthenticationEmailAddress(emailAddress: String): TdlResult<Ok> =
         client.setAuthenticationEmailAddress(emailAddress = emailAddress)
@@ -657,17 +679,44 @@ class TdlCoroutinesSessionDriver(
         onlyLocal = false
     )
 
-    override suspend fun searchChatMessages(chatId: Long, query: String, limit: Int): TdlResult<FoundChatMessages> =
+    override suspend fun searchChatMessages(
+        chatId: Long,
+        query: String,
+        limit: Int,
+        fromMessageId: Long,
+        filter: SearchMessagesFilter?,
+        senderId: MessageSender?
+    ): TdlResult<FoundChatMessages> =
         client.searchChatMessages(
             chatId = chatId,
             topicId = null,
             query = query,
-            senderId = null,
-            fromMessageId = 0L,
+            senderId = senderId,
+            fromMessageId = fromMessageId,
             offset = 0,
             limit = limit,
-            filter = null
+            filter = filter
         )
+
+    override suspend fun searchMessages(
+        query: String,
+        limit: Int,
+        chatList: ChatList?,
+        offset: String,
+        filter: SearchMessagesFilter?,
+        chatTypeFilter: SearchMessagesChatTypeFilter?,
+        minDate: Int,
+        maxDate: Int
+    ): TdlResult<FoundMessages> = client.searchMessages(
+        chatList,
+        query,
+        offset,
+        limit,
+        filter,
+        chatTypeFilter,
+        minDate,
+        maxDate
+    )
 
     override suspend fun searchChatVideos(
         chatId: Long,

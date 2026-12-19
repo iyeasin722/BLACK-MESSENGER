@@ -7,7 +7,6 @@ import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TelegramRepository
 import com.example.tdlib.parseTdLibAuthError
 import com.example.ui.auth.LoginViewModel
-import com.example.ui.auth.TelegramAuthViewModel
 import dev.g000sha256.tdl.dto.AuthorizationStateReady
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
 import dev.g000sha256.tdl.dto.AuthorizationStateWaitRegistration
@@ -113,7 +112,7 @@ class RegistrationAndAccountSwitchTest {
             accountStore = InMemoryMultiAccountStore(keyProvider)
         )
         val loginVm = LoginViewModel(repo)
-        val authVm = TelegramAuthViewModel(repo)
+        val authVm = LoginViewModel(repo)
         val collector1 = launch(mainDispatcher) { loginVm.uiState.collect {} }
         val collector2 = launch(mainDispatcher) { authVm.uiState.collect {} }
 

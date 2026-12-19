@@ -22,6 +22,15 @@ interface TelegramLocalCacheStore {
     fun observeChats(accountId: String): Flow<List<TdLibChat>>
     suspend fun getCachedChats(accountId: String): List<TdLibChat>
     suspend fun getCachedMessages(accountId: String, chatId: Long): List<TdLibMessage>
+    suspend fun searchMessages(accountId: String, query: String, limit: Int = 30): List<TdLibMessage> = emptyList()
+    suspend fun searchMessagesAdvanced(
+        accountId: String,
+        query: String,
+        chatId: Long? = null,
+        minDateSec: Int = 0,
+        maxDateSec: Int = 0,
+        limit: Int = 50
+    ): List<TdLibMessage> = searchMessages(accountId, query, limit)
     suspend fun upsertAccountCache(account: TgAccountCacheEntity)
     suspend fun markActiveAccount(accountId: String)
     suspend fun upsertUsers(users: List<TgUserCacheEntity>)
@@ -65,6 +74,30 @@ class RoomTelegramLocalCacheStore @Inject constructor(
 
     override suspend fun getCachedMessages(accountId: String, chatId: Long): List<TdLibMessage> {
         return tgCacheDao.getMessagesSnapshot(accountId, chatId).map { it.toDomainMessage() }
+    }
+
+    override suspend fun searchMessages(accountId: String, query: String, limit: Int): List<TdLibMessage> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return emptyList()
+        return tgCacheDao.searchMessagesAcrossChats(accountId, clean, limit).map { it.toDomainMessage() }
+    }
+
+    override suspend fun searchMessagesAdvanced(
+        accountId: String,
+        query: String,
+        chatId: Long?,
+        minDateSec: Int,
+        maxDateSec: Int,
+        limit: Int
+    ): List<TdLibMessage> {
+        return tgCacheDao.searchMessagesAdvanced(
+            accountId = accountId,
+            query = query.trim(),
+            chatId = chatId,
+            minDateSec = minDateSec,
+            maxDateSec = maxDateSec,
+            limit = limit
+        ).map { it.toDomainMessage() }
     }
 
     override suspend fun upsertAccountCache(account: TgAccountCacheEntity) {

@@ -8,6 +8,7 @@ import com.example.core.data.local.TgUserCacheEntity
 import com.example.core.security.InMemoryMultiAccountStore
 import com.example.core.security.MultiAccountStore
 import com.example.core.security.TdLibEncryptionKeyProvider
+import com.example.core.model.AttachmentKind
 import com.example.core.model.BotChatInfoUi
 import com.example.core.model.BotReplyKeyboardUi
 import com.example.core.model.ChatSummary
@@ -108,6 +109,12 @@ import dev.g000sha256.tdl.dto.ReplyMarkupShowKeyboard
 import dev.g000sha256.tdl.dto.ChatActiveStories
 import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.ScopeNotificationSettings
+import dev.g000sha256.tdl.dto.SearchMessagesFilter
+import dev.g000sha256.tdl.dto.SearchMessagesFilterDocument
+import dev.g000sha256.tdl.dto.SearchMessagesFilterPhoto
+import dev.g000sha256.tdl.dto.SearchMessagesFilterUrl
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVoiceNote
 import dev.g000sha256.tdl.dto.StickerSet
 import dev.g000sha256.tdl.dto.Story
 import dev.g000sha256.tdl.dto.StoryListMain
@@ -132,9 +139,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -295,6 +305,9 @@ class TelegramRepository private constructor(
 
     private val _messagesByChat = MutableStateFlow<Map<Long, List<TdLibMessage>>>(emptyMap())
     val messagesByChat: StateFlow<Map<Long, List<TdLibMessage>>> = _messagesByChat.asStateFlow()
+
+    private val _deletedMessageEvents = MutableSharedFlow<Pair<Long, Set<Long>>>(extraBufferCapacity = 32)
+    val deletedMessageEvents: SharedFlow<Pair<Long, Set<Long>>> = _deletedMessageEvents.asSharedFlow()
 
     private val _contacts = MutableStateFlow<List<TdLibContact>>(emptyList())
     val contacts: StateFlow<List<TdLibContact>> = _contacts.asStateFlow()
@@ -1062,6 +1075,20 @@ class TelegramRepository private constructor(
         return Result.success(results)
     }
 
+    suspend fun searchPublicChatsFiltered(
+        query: String,
+        typeFilter: PublicChatTypeFilter = PublicChatTypeFilter.ALL
+    ): Result<List<TdLibChat>> {
+        val raw = searchPublicChats(query)
+        return raw.map { list ->
+            when (typeFilter) {
+                PublicChatTypeFilter.ALL -> list
+                PublicChatTypeFilter.GROUPS -> list.filter { it.chatType == com.example.core.model.ChatType.GROUP }
+                PublicChatTypeFilter.CHANNELS -> list.filter { it.isChannel || it.chatType == com.example.core.model.ChatType.CHANNEL }
+            }
+        }
+    }
+
     suspend fun hydrateCachedMessages(chatId: Long) {
         val accountId = currentSessionAccountId
         if (!rawMessages[chatId].isNullOrEmpty()) return
@@ -1163,6 +1190,389 @@ class TelegramRepository private constructor(
                 Result.success(mapped)
             }
             is TdlResult.Failure -> Result.failure(IllegalStateException("TDLib (${res.code}): ${res.message}"))
+        }
+    }
+
+    suspend fun searchCachedMessages(query: String, limit: Int = 25): List<ChatMessageSearchHit> =
+        searchCachedMessages(MessageSearchRequest(query = query, limit = limit))
+
+    suspend fun searchCachedMessages(request: MessageSearchRequest): List<ChatMessageSearchHit> {
+        val q = request.query.trim()
+        val senderQ = request.senderFilter.trim().removePrefix("@")
+        if (q.isEmpty() && senderQ.isEmpty() && !request.hasActiveFilters()) return emptyList()
+
+        val (minDate, maxDate) = resolveDateBounds(request.dateRange, request.minDateSec, request.maxDateSec)
+        val accountId = currentSessionAccountId
+        val chatsById = _chats.value.associateBy { it.id }
+        val byKey = LinkedHashMap<Pair<Long, Long>, ChatMessageSearchHit>()
+
+        fun matchesLocalFilters(
+            chatId: Long,
+            msg: TdLibMessage,
+            isArchived: Boolean
+        ): Boolean {
+            if (request.targetChatId != null && chatId != request.targetChatId) return false
+            when (request.archiveScope) {
+                MessageArchiveScope.ALL -> Unit
+                MessageArchiveScope.MAIN -> if (isArchived) return false
+                MessageArchiveScope.ARCHIVED -> if (!isArchived) return false
+            }
+            if (minDate > 0 && msg.dateSec < minDate) return false
+            if (maxDate > 0 && msg.dateSec > maxDate) return false
+
+            val hasUrl = containsLink(msg.text)
+            val matchesMedia = when (request.mediaFilter) {
+                MessageMediaSearchFilter.ALL -> true
+                MessageMediaSearchFilter.LINKS -> hasUrl
+                MessageMediaSearchFilter.DOCUMENTS -> msg.media?.kind == AttachmentKind.DOCUMENT
+                MessageMediaSearchFilter.PHOTOS -> msg.media?.kind == AttachmentKind.IMAGE
+                MessageMediaSearchFilter.VIDEOS -> msg.media?.kind == AttachmentKind.VIDEO
+                MessageMediaSearchFilter.VOICE -> msg.media?.kind == AttachmentKind.VOICE
+            }
+            if (!matchesMedia) return false
+
+            if (senderQ.isNotEmpty() && !msg.senderName.contains(senderQ, ignoreCase = true)) {
+                return false
+            }
+
+            if (q.isNotEmpty()) {
+                val matchesText = msg.text.contains(q, ignoreCase = true)
+                val matchesSender = msg.senderName.contains(q, ignoreCase = true)
+                val matchesFileName = msg.media?.fileName?.contains(q, ignoreCase = true) == true
+                if (!matchesText && !matchesSender && !matchesFileName) return false
+            }
+            return true
+        }
+
+        fun toHit(chatId: Long, msg: TdLibMessage): ChatMessageSearchHit? {
+            val snippetText = msg.text.ifBlank { msg.media?.fileName.orEmpty() }
+                .replace('\n', ' ')
+                .trim()
+            if (snippetText.isEmpty()) return null
+            val chat = chatsById[chatId]
+            val rawChat = rawChats[chatId]?.let { mapChatWithAvatars(it) }
+            return ChatMessageSearchHit(
+                chatId = chatId,
+                chatTitle = chat?.title ?: rawChat?.title ?: "Telegram Chat #$chatId",
+                chatType = chat?.chatType ?: rawChat?.chatType ?: com.example.core.model.ChatType.PRIVATE,
+                chatAvatarPath = chat?.photoPath ?: rawChat?.photoPath,
+                messageId = msg.id,
+                senderName = msg.senderName,
+                snippet = snippetText,
+                dateSec = msg.dateSec,
+                timestampLabel = formatUnixTimestamp(msg.dateSec),
+                isOutgoing = msg.isOutgoing,
+                mediaKind = msg.media?.kind,
+                isArchivedChat = chat?.isArchived ?: rawChat?.isArchived ?: archivedChatIds.contains(chatId),
+                hasLink = containsLink(msg.text)
+            )
+        }
+
+        _messagesByChat.value.forEach { (chatId, messages) ->
+            if (request.targetChatId != null && chatId != request.targetChatId) return@forEach
+            val isArchived = chatsById[chatId]?.isArchived ?: archivedChatIds.contains(chatId)
+            messages.forEach { msg ->
+                if (matchesLocalFilters(chatId, msg, isArchived)) {
+                    toHit(chatId, msg)?.let { byKey[chatId to msg.id] = it }
+                }
+            }
+        }
+
+        val cachedMsgs = runCatching {
+            localCacheStore.searchMessagesAdvanced(
+                accountId = accountId,
+                query = q,
+                chatId = request.targetChatId,
+                minDateSec = minDate,
+                maxDateSec = maxDate,
+                limit = request.limit * 2
+            )
+        }.getOrDefault(emptyList())
+
+        cachedMsgs.forEach { msg ->
+            val key = msg.chatId to msg.id
+            if (key !in byKey) {
+                val isArchived = chatsById[msg.chatId]?.isArchived ?: archivedChatIds.contains(msg.chatId)
+                if (matchesLocalFilters(msg.chatId, msg, isArchived)) {
+                    toHit(msg.chatId, msg)?.let { byKey[key] = it }
+                }
+            }
+        }
+
+        return byKey.values
+            .sortedByDescending { it.dateSec }
+            .take(request.limit)
+    }
+
+    suspend fun searchMessagesAcrossChats(query: String, limit: Int = 25): Result<List<ChatMessageSearchHit>> =
+        searchMessagesAdvanced(MessageSearchRequest(query = query, limit = limit)).map { it.hits }
+
+    suspend fun searchMessagesAdvanced(request: MessageSearchRequest): Result<MessageSearchPageResult> {
+        val q = request.query.trim()
+        val senderQ = request.senderFilter.trim().removePrefix("@")
+        val isFirstPage = request.offset.isEmpty() && request.fromMessageId == 0L
+        if (q.isEmpty() && senderQ.isEmpty() && !request.hasActiveFilters()) {
+            return Result.success(MessageSearchPageResult(hits = emptyList()))
+        }
+
+        val (minDate, maxDate) = resolveDateBounds(request.dateRange, request.minDateSec, request.maxDateSec)
+        val cachedHits = if (isFirstPage) searchCachedMessages(request) else emptyList()
+        val driver = activeDriver ?: return Result.success(
+            MessageSearchPageResult(
+                hits = cachedHits,
+                totalCount = cachedHits.size,
+                hasMore = false,
+                isPartialOfflineFallback = true,
+                warningMessage = if (cachedHits.isNotEmpty()) "Showing offline cached messages." else null
+            )
+        )
+        if (_authState.value !is TdLibAuthState.Ready) {
+            return Result.success(
+                MessageSearchPageResult(
+                    hits = cachedHits,
+                    totalCount = cachedHits.size,
+                    hasMore = false,
+                    isPartialOfflineFallback = true,
+                    warningMessage = if (cachedHits.isNotEmpty()) "Sign in to search all Telegram messages." else null
+                )
+            )
+        }
+
+        val tdFilter = toTdLibSearchFilter(request.mediaFilter)
+        val chatsById = _chats.value.associateBy { it.id }
+
+        val targetChatId = request.targetChatId
+        if (targetChatId != null) {
+            val matchedSenderUser = if (senderQ.isNotEmpty()) {
+                resolveUniqueSenderUserId(senderQ)
+            } else {
+                null
+            }
+            val tdResult = driver.searchChatMessages(
+                chatId = targetChatId,
+                query = q,
+                limit = request.limit,
+                fromMessageId = request.fromMessageId,
+                filter = tdFilter,
+                senderId = matchedSenderUser?.let { MessageSenderUser(it) }
+            )
+            if (tdResult is TdlResult.Failure) {
+                val friendlyErr = formatSearchFailureMessage(tdResult.code, tdResult.message)
+                return if (isFirstPage && cachedHits.isNotEmpty()) {
+                    Result.success(
+                        MessageSearchPageResult(
+                            hits = cachedHits,
+                            totalCount = cachedHits.size,
+                            hasMore = false,
+                            isPartialOfflineFallback = true,
+                            warningMessage = friendlyErr
+                        )
+                    )
+                } else {
+                    Result.failure(IllegalStateException(friendlyErr))
+                }
+            }
+            val found = (tdResult as TdlResult.Success).result
+            val liveHits = mapRawMessagesToSearchHits(
+                driver = driver,
+                rawList = found.messages.filterNotNull(),
+                chatsById = chatsById,
+                senderQ = senderQ,
+                minDate = minDate,
+                maxDate = maxDate
+            )
+            val merged = mergeSearchHits(liveHits, cachedHits, if (isFirstPage) request.limit else Int.MAX_VALUE)
+            val nextFromId = found.nextFromMessageId
+            val hasMore = nextFromId != 0L && found.messages.isNotEmpty()
+            return Result.success(
+                MessageSearchPageResult(
+                    hits = merged,
+                    totalCount = maxOf(found.totalCount, merged.size),
+                    nextOffset = "",
+                    nextFromMessageId = nextFromId,
+                    hasMore = hasMore
+                )
+            )
+        } else {
+            val chatList = when (request.archiveScope) {
+                MessageArchiveScope.ALL -> null
+                MessageArchiveScope.MAIN -> ChatListMain()
+                MessageArchiveScope.ARCHIVED -> ChatListArchive()
+            }
+            val tdResult = driver.searchMessages(
+                query = q,
+                limit = request.limit,
+                chatList = chatList,
+                offset = request.offset,
+                filter = tdFilter,
+                chatTypeFilter = null,
+                minDate = minDate,
+                maxDate = maxDate
+            )
+            if (tdResult is TdlResult.Failure) {
+                val friendlyErr = formatSearchFailureMessage(tdResult.code, tdResult.message)
+                return if (isFirstPage && cachedHits.isNotEmpty()) {
+                    Result.success(
+                        MessageSearchPageResult(
+                            hits = cachedHits,
+                            totalCount = cachedHits.size,
+                            hasMore = false,
+                            isPartialOfflineFallback = true,
+                            warningMessage = friendlyErr
+                        )
+                    )
+                } else {
+                    Result.failure(IllegalStateException(friendlyErr))
+                }
+            }
+            val found = (tdResult as TdlResult.Success).result
+            val liveHits = mapRawMessagesToSearchHits(
+                driver = driver,
+                rawList = found.messages.filterNotNull(),
+                chatsById = chatsById,
+                senderQ = senderQ,
+                minDate = minDate,
+                maxDate = maxDate
+            )
+            val merged = mergeSearchHits(liveHits, cachedHits, if (isFirstPage) request.limit else Int.MAX_VALUE)
+            val nextOffset = found.nextOffset
+            val hasMore = nextOffset.isNotEmpty() && found.messages.isNotEmpty()
+            return Result.success(
+                MessageSearchPageResult(
+                    hits = merged,
+                    totalCount = maxOf(found.totalCount, merged.size),
+                    nextOffset = nextOffset,
+                    nextFromMessageId = 0L,
+                    hasMore = hasMore
+                )
+            )
+        }
+    }
+
+    private suspend fun mapRawMessagesToSearchHits(
+        driver: TdLibSessionDriver,
+        rawList: List<Message>,
+        chatsById: Map<Long, TdLibChat>,
+        senderQ: String,
+        minDate: Int,
+        maxDate: Int
+    ): List<ChatMessageSearchHit> {
+        val result = ArrayList<ChatMessageSearchHit>(rawList.size)
+        for (msg in rawList) {
+            if (minDate > 0 && msg.date < minDate) continue
+            if (maxDate > 0 && msg.date > maxDate) continue
+            val chat = rawChats[msg.chatId] ?: runCatching {
+                (driver.getChat(msg.chatId) as? TdlResult.Success)?.result?.also {
+                    rawChats[it.id] = it
+                    hydrateChatPeerMetadata(driver, it)
+                }
+            }.getOrNull()
+            ensureSenderLoaded(msg)
+            val lastOutbox = chat?.lastReadOutboxMessageId ?: 0L
+            val mappedMsg = TdLibDtoMappers.mapMessage(msg, rawUsers, rawChats, lastOutbox)
+            if (senderQ.isNotEmpty() && !mappedMsg.senderName.contains(senderQ, ignoreCase = true)) {
+                continue
+            }
+            val snippetText = mappedMsg.text.ifBlank { mappedMsg.media?.fileName.orEmpty() }
+                .replace('\n', ' ')
+                .trim()
+            if (snippetText.isEmpty()) continue
+            val mappedChat = chat?.let { mapChatWithAvatars(it) }
+            val cachedChat = chatsById[msg.chatId]
+            result.add(
+                ChatMessageSearchHit(
+                    chatId = msg.chatId,
+                    chatTitle = mappedChat?.title ?: cachedChat?.title ?: "Telegram Chat #${msg.chatId}",
+                    chatType = mappedChat?.chatType ?: cachedChat?.chatType ?: com.example.core.model.ChatType.PRIVATE,
+                    chatAvatarPath = mappedChat?.photoPath ?: cachedChat?.photoPath,
+                    messageId = msg.id,
+                    senderName = mappedMsg.senderName,
+                    snippet = snippetText,
+                    dateSec = mappedMsg.dateSec,
+                    timestampLabel = formatUnixTimestamp(mappedMsg.dateSec),
+                    isOutgoing = mappedMsg.isOutgoing,
+                    mediaKind = mappedMsg.media?.kind,
+                    isArchivedChat = mappedChat?.isArchived ?: cachedChat?.isArchived ?: archivedChatIds.contains(msg.chatId),
+                    hasLink = containsLink(mappedMsg.text)
+                )
+            )
+        }
+        return result
+    }
+
+    private fun mergeSearchHits(
+        liveHits: List<ChatMessageSearchHit>,
+        cachedHits: List<ChatMessageSearchHit>,
+        maxCount: Int
+    ): List<ChatMessageSearchHit> {
+        val merged = LinkedHashMap<Pair<Long, Long>, ChatMessageSearchHit>()
+        liveHits.forEach { merged[it.chatId to it.messageId] = it }
+        cachedHits.forEach { merged.putIfAbsent(it.chatId to it.messageId, it) }
+        return merged.values
+            .sortedByDescending { it.dateSec }
+            .take(maxCount)
+    }
+
+    private fun resolveUniqueSenderUserId(senderQuery: String): Long? {
+        val q = senderQuery.trim().removePrefix("@").lowercase()
+        if (q.isEmpty()) return null
+        val matches = rawUsers.values.filter { user ->
+            val fullName = listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ").lowercase()
+            val username = user.usernames?.activeUsernames?.firstOrNull()?.lowercase().orEmpty()
+            fullName == q || username == q || fullName.contains(q) || username.contains(q)
+        }
+        return matches.singleOrNull()?.id
+    }
+
+    private fun toTdLibSearchFilter(filter: MessageMediaSearchFilter): SearchMessagesFilter? = when (filter) {
+        MessageMediaSearchFilter.ALL -> null
+        MessageMediaSearchFilter.LINKS -> SearchMessagesFilterUrl()
+        MessageMediaSearchFilter.DOCUMENTS -> SearchMessagesFilterDocument()
+        MessageMediaSearchFilter.PHOTOS -> SearchMessagesFilterPhoto()
+        MessageMediaSearchFilter.VIDEOS -> SearchMessagesFilterVideo()
+        MessageMediaSearchFilter.VOICE -> SearchMessagesFilterVoiceNote()
+    }
+
+    private fun resolveDateBounds(
+        range: MessageDateRangeFilter,
+        customMinSec: Int,
+        customMaxSec: Int
+    ): Pair<Int, Int> {
+        val nowSec = (System.currentTimeMillis() / 1000L).toInt()
+        return when (range) {
+            MessageDateRangeFilter.ANY -> 0 to 0
+            MessageDateRangeFilter.TODAY -> {
+                val cal = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                (cal.timeInMillis / 1000L).toInt() to 0
+            }
+            MessageDateRangeFilter.LAST_7_DAYS -> (nowSec - 7 * 86_400).coerceAtLeast(0) to 0
+            MessageDateRangeFilter.LAST_30_DAYS -> (nowSec - 30 * 86_400).coerceAtLeast(0) to 0
+            MessageDateRangeFilter.CUSTOM -> customMinSec.coerceAtLeast(0) to customMaxSec.coerceAtLeast(0)
+        }
+    }
+
+    private fun containsLink(text: String): Boolean =
+        text.contains("http://", ignoreCase = true) ||
+            text.contains("https://", ignoreCase = true) ||
+            text.contains("t.me/", ignoreCase = true) ||
+            text.contains("www.", ignoreCase = true)
+
+    private fun formatSearchFailureMessage(code: Int, rawMessage: String): String {
+        val clean = rawMessage.trim()
+        return when {
+            code == 429 || clean.contains("FLOOD_WAIT", ignoreCase = true) ->
+                "Telegram rate limit reached. Please wait a moment and retry."
+            code == 403 || clean.contains("CHAT_ADMIN_REQUIRED", ignoreCase = true) ||
+                clean.contains("CHANNEL_PRIVATE", ignoreCase = true) ->
+                "You do not have permission to search this chat."
+            clean.contains("network", ignoreCase = true) || clean.contains("offline", ignoreCase = true) ->
+                "You appear to be offline. Showing cached results if available."
+            else -> "Search unavailable ($code): $clean"
         }
     }
 
@@ -4729,9 +5139,9 @@ class TelegramRepository private constructor(
             driver.deleteMessagesUpdates.collect { update ->
                 if (driver !== activeDriver) return@collect
                 if (!update.fromCache) {
-                    val chatMap = rawMessages[update.chatId] ?: return@collect
+                    val chatMap = rawMessages[update.chatId]
                     update.messageIds.forEach { msgId ->
-                        val removed = chatMap.remove(msgId)
+                        val removed = chatMap?.remove(msgId)
                         if (removed != null) {
                             val mapped = TdLibDtoMappers.mapMessage(removed, rawUsers, rawChats, 0L)
                             val desc = TdLibDtoMappers.describeMessageContent(removed.content)
@@ -4752,9 +5162,12 @@ class TelegramRepository private constructor(
                             fileIdToMessageKey.remove(fid)
                         }
                     }
-                    publishChatMessages(update.chatId)
+                    if (chatMap != null) {
+                        publishChatMessages(update.chatId)
+                    }
                     val accountId = currentSessionAccountId
                     val deletedIds = update.messageIds.toList()
+                    _deletedMessageEvents.tryEmit(update.chatId to deletedIds.toSet())
                     scope.launch {
                         runCatching { localCacheStore.deleteMessages(accountId, update.chatId, deletedIds) }
                     }
@@ -5024,11 +5437,16 @@ class TelegramRepository private constructor(
                         val masked = maskPhoneNumber(
                             state.codeInfo.phoneNumber.ifBlank { lastSubmittedPhone }
                         )
+                        val codeType = state.codeInfo.type
                         _authState.value = TdLibAuthState.WaitCode(
                             phoneNumberMasked = masked,
-                            deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(state.codeInfo.type),
-                            timeoutSec = state.codeInfo.timeout,
-                            canResend = state.codeInfo.nextType != null
+                            deliveryMethod = TdLibDtoMappers.mapCodeDeliveryMethod(codeType),
+                            timeoutSec = state.codeInfo.timeout.coerceAtLeast(0),
+                            canResend = state.codeInfo.nextType != null,
+                            codeLength = TdLibDtoMappers.mapCodeLength(codeType),
+                            deliveryInstruction = TdLibDtoMappers.mapCodeDeliveryInstruction(codeType, masked),
+                            nextDeliveryMethod = state.codeInfo.nextType?.let { TdLibDtoMappers.mapCodeDeliveryMethod(it) },
+                            isTextCode = TdLibDtoMappers.mapIsTextCode(codeType)
                         )
                     }
 
@@ -5053,7 +5471,9 @@ class TelegramRepository private constructor(
                     is AuthorizationStateWaitRegistration -> {
                         clearInMemoryCaches()
                         _authState.value = TdLibAuthState.WaitRegistration(
-                            termsOfServiceText = state.termsOfService.text.text
+                            termsOfServiceText = state.termsOfService.text.text,
+                            minUserAge = state.termsOfService.minUserAge,
+                            showTermsPopup = state.termsOfService.showPopup
                         )
                     }
 

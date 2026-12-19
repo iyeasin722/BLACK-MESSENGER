@@ -6,6 +6,8 @@ import com.example.core.model.ChatMessage
 import com.example.core.model.ChatSummary
 import com.example.core.model.ThemePreference
 import com.example.core.model.UserProfilePrefs
+import com.example.core.security.AppLockManager
+import com.example.core.security.AppLockUiState
 import com.example.core.security.SecureTokenStore
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TdLibAuthState
@@ -45,7 +47,8 @@ data class DrawerUiState(
     val accounts: List<TelegramAccountSummary> = emptyList(),
     val activeAccountId: String = TdLibEnvironmentProvider.DEFAULT_ACCOUNT_ID,
     val activeWebApp: TelegramWebAppLaunch? = null,
-    val activeCall: ActiveCallUi? = null
+    val activeCall: ActiveCallUi? = null,
+    val appLockState: AppLockUiState = AppLockUiState()
 )
 
 @HiltViewModel
@@ -53,7 +56,8 @@ class DrawerViewModel @Inject constructor(
     private val tokenStore: SecureTokenStore,
     private val telegramRepository: TelegramRepository,
     private val uploadEngine: UploadEngine,
-    private val videoEngineManager: BlackVideoEngineManager
+    private val videoEngineManager: BlackVideoEngineManager,
+    private val appLockManager: AppLockManager
 ) : ViewModel() {
 
     private val activeWebApp = MutableStateFlow<TelegramWebAppLaunch?>(null)
@@ -68,7 +72,8 @@ class DrawerViewModel @Inject constructor(
         telegramRepository.activeAccountId,
         telegramRepository.chats,
         activeWebApp,
-        telegramRepository.activeCall
+        telegramRepository.activeCall,
+        appLockManager.state
     ) { values ->
         val profile = values[0] as UserProfilePrefs
         val theme = values[1] as ThemePreference
@@ -83,6 +88,7 @@ class DrawerViewModel @Inject constructor(
         val chats = values[7] as List<TdLibChat>
         val webLaunch = values[8] as TelegramWebAppLaunch?
         val currentCall = values[9] as ActiveCallUi?
+        val appLock = values[10] as AppLockUiState
 
         val ready = tdAuth as? TdLibAuthState.Ready
         val name = ready?.userDisplayName?.takeIf { it.isNotBlank() } ?: profile.displayName
@@ -110,7 +116,8 @@ class DrawerViewModel @Inject constructor(
             accounts = accounts,
             activeAccountId = activeAccountId,
             activeWebApp = webLaunch,
-            activeCall = currentCall
+            activeCall = currentCall,
+            appLockState = appLock
         )
     }.stateIn(
         scope = viewModelScope,
@@ -281,6 +288,10 @@ class DrawerViewModel @Inject constructor(
     }
 
     fun dismissCallOverlay() = telegramRepository.dismissCallOverlay()
+
+    suspend fun verifyAndUnlockApp(pin: String): Boolean = appLockManager.verifyAndUnlock(pin)
+
+    fun onAppBackgrounded() = appLockManager.onAppBackgrounded()
 
     fun openMessageVideoInPlayer(message: ChatMessage, chatTitle: String): String {
         val chatIdNum = message.chatId.toLongOrNull()
