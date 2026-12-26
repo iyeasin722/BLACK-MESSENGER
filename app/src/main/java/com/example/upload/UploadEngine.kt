@@ -14,6 +14,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.core.data.local.UploadDao
 import com.example.core.data.local.UploadTaskEntity
+import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibEnvironmentProvider
 import com.example.tdlib.TelegramMediaStaging
 import com.example.tdlib.TelegramRepository
@@ -21,12 +22,14 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -54,27 +57,31 @@ class UploadEngine @Inject constructor(
     private val _isNetworkAvailable = MutableStateFlow(checkCurrentConnectivity())
     val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
 
-    val uploadsFlow: Flow<List<UploadTaskUi>> = uploadDao.observeAllUploads().map { rows ->
-        rows.map { row ->
-            UploadTaskUi(
-                id = row.id,
-                pipeline = UploadPipeline.TELEGRAM_TDLIB,
-                targetChatId = row.targetChatId,
-                fileUri = row.fileUri,
-                fileName = row.fileName,
-                mimeType = row.mimeType,
-                totalBytes = row.totalBytes,
-                uploadedBytes = row.uploadedBytes,
-                speedBytesPerSec = row.speedBytesPerSec,
-                etaSeconds = row.etaSeconds,
-                state = runCatching { UploadState.valueOf(row.state) }
-                    .getOrDefault(UploadState.QUEUED),
-                attemptCount = row.attemptCount,
-                isDryRun = row.isDryRun,
-                errorMessage = row.errorMessage
-            )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uploadsFlow: Flow<List<UploadTaskUi>> = telegramRepository.activeAccountId
+        .flatMapLatest { accountId ->
+            uploadDao.observeUploadsForAccount(accountId).map { rows ->
+                rows.map { row ->
+                    UploadTaskUi(
+                        id = row.id,
+                        pipeline = UploadPipeline.TELEGRAM_TDLIB,
+                        targetChatId = row.targetChatId,
+                        fileUri = row.fileUri,
+                        fileName = row.fileName,
+                        mimeType = row.mimeType,
+                        totalBytes = row.totalBytes,
+                        uploadedBytes = row.uploadedBytes,
+                        speedBytesPerSec = row.speedBytesPerSec,
+                        etaSeconds = row.etaSeconds,
+                        state = runCatching { UploadState.valueOf(row.state) }
+                            .getOrDefault(UploadState.QUEUED),
+                        attemptCount = row.attemptCount,
+                        isDryRun = row.isDryRun,
+                        errorMessage = row.errorMessage
+                    )
+                }
+            }
         }
-    }
 
     init {
         registerNetworkRecoveryCallback()
@@ -89,11 +96,13 @@ class UploadEngine @Inject constructor(
             val rawUriString = uri.toString()
             val now = System.currentTimeMillis()
             val taskId = UUID.randomUUID().toString()
+            val activeAccountId = telegramRepository.activeAccountId.value
             if (rawUriString.startsWith("memory://")) {
                 val (name, size) = queryFileMeta(uri)
                 val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
                 val existingActive = uploadDao.getPendingOrRetryableUploads().any {
-                    it.fileUri == rawUriString &&
+                    it.accountId == activeAccountId &&
+                        it.fileUri == rawUriString &&
                         it.targetChatId == targetChatId &&
                         (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
                 }
@@ -101,7 +110,7 @@ class UploadEngine @Inject constructor(
                 uploadDao.upsertUpload(
                     UploadTaskEntity(
                         id = taskId,
-                        accountId = telegramRepository.activeAccountId.value,
+                        accountId = activeAccountId,
                         pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
                         targetChatId = targetChatId,
                         fileUri = rawUriString,
@@ -130,7 +139,8 @@ class UploadEngine @Inject constructor(
                 val staged = mediaStaging.prepareMediaForTdLib(uri, tdLibEnvironment.stagingDir)
                 val effectiveUri = Uri.fromFile(File(staged.localPath)).toString()
                 val existingActive = uploadDao.getPendingOrRetryableUploads().any {
-                    (it.fileUri == effectiveUri || (it.fileName == staged.fileName && it.totalBytes == max(staged.sizeBytes, 1L))) &&
+                    it.accountId == activeAccountId &&
+                        (it.fileUri == effectiveUri || (it.fileName == staged.fileName && it.totalBytes == max(staged.sizeBytes, 1L))) &&
                         it.targetChatId == targetChatId &&
                         (it.state == UploadState.QUEUED.name || it.state == UploadState.UPLOADING.name)
                 }
@@ -142,7 +152,7 @@ class UploadEngine @Inject constructor(
                 }
                 val entity = UploadTaskEntity(
                     id = taskId,
-                    accountId = telegramRepository.activeAccountId.value,
+                    accountId = activeAccountId,
                     pipeline = UploadPipeline.TELEGRAM_TDLIB.name,
                     targetChatId = targetChatId,
                     fileUri = effectiveUri,
@@ -196,8 +206,10 @@ class UploadEngine @Inject constructor(
 
     fun pauseUpload(taskId: String) {
         scope.launch {
-            activeJobs.remove(taskId)?.cancel()
+            val activeAccountId = telegramRepository.activeAccountId.value
             val existing = uploadDao.getUploadById(taskId) ?: return@launch
+            if (existing.accountId != activeAccountId) return@launch
+            activeJobs.remove(taskId)?.cancel()
             if (existing.state == UploadState.COMPLETED.name || existing.state == UploadState.CANCELLED.name) return@launch
             uploadDao.upsertUpload(
                 existing.copy(
@@ -211,7 +223,9 @@ class UploadEngine @Inject constructor(
 
     fun resumeUpload(taskId: String) {
         scope.launch {
+            val activeAccountId = telegramRepository.activeAccountId.value
             val existing = uploadDao.getUploadById(taskId) ?: return@launch
+            if (existing.accountId != activeAccountId) return@launch
             if (existing.state == UploadState.COMPLETED.name || existing.state == UploadState.CANCELLED.name) return@launch
             uploadDao.upsertUpload(
                 existing.copy(
@@ -227,8 +241,10 @@ class UploadEngine @Inject constructor(
 
     fun cancelUpload(taskId: String) {
         scope.launch {
-            activeJobs.remove(taskId)?.cancel()
+            val activeAccountId = telegramRepository.activeAccountId.value
             val existing = uploadDao.getUploadById(taskId) ?: return@launch
+            if (existing.accountId != activeAccountId) return@launch
+            activeJobs.remove(taskId)?.cancel()
             cleanupStagedTaskUri(existing.fileUri)
             uploadDao.upsertUpload(
                 existing.copy(
@@ -242,11 +258,16 @@ class UploadEngine @Inject constructor(
     }
 
     fun clearFinished() {
-        scope.launch { uploadDao.clearFinishedUploads() }
+        scope.launch {
+            uploadDao.clearFinishedUploadsForAccount(telegramRepository.activeAccountId.value)
+        }
     }
 
     suspend fun processPendingQueueFromWorker() {
+        if (telegramRepository.authState.value !is TdLibAuthState.Ready) return
+        val activeAccountId = telegramRepository.activeAccountId.value
         val pending = uploadDao.getPendingOrRetryableUploads()
+            .filter { it.accountId == activeAccountId }
         for (task in pending) {
             if (activeJobs[task.id]?.isActive != true) {
                 executeTask(task.id)
@@ -269,6 +290,7 @@ class UploadEngine @Inject constructor(
         val mutex = taskMutexes.getOrPut(taskId) { Mutex() }
         mutex.withLock {
             val initial = uploadDao.getUploadById(taskId) ?: return
+            if (initial.accountId != telegramRepository.activeAccountId.value) return
             if (initial.state == UploadState.PAUSED.name ||
                 initial.state == UploadState.CANCELLED.name ||
                 initial.state == UploadState.COMPLETED.name
@@ -364,8 +386,15 @@ class UploadEngine @Inject constructor(
                 override fun onAvailable(network: Network) {
                     _isNetworkAvailable.value = true
                     scope.launch {
+                        if (telegramRepository.authState.value !is TdLibAuthState.Ready) return@launch
+                        val activeAccountId = telegramRepository.activeAccountId.value
                         val failed = uploadDao.getPendingOrRetryableUploads()
-                            .filter { it.state == UploadState.FAILED.name && !it.isDryRun && it.attemptCount < 3 }
+                            .filter {
+                                it.accountId == activeAccountId &&
+                                    it.state == UploadState.FAILED.name &&
+                                    !it.isDryRun &&
+                                    it.attemptCount < 3
+                            }
                         failed.forEach { resumeUpload(it.id) }
                     }
                 }

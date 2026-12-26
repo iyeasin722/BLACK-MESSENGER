@@ -174,6 +174,23 @@ sealed interface InlineButtonOutcome {
     data class Copied(val text: String) : InlineButtonOutcome
 }
 
+data class TelegramIncomingMessageAlert(
+    val accountId: String,
+    val chatId: Long,
+    val messageId: Long,
+    val chatTitle: String,
+    val senderName: String,
+    val previewText: String,
+    val isGroup: Boolean,
+    val isMuted: Boolean,
+    val dateSec: Long
+)
+
+sealed interface MessageNotificationClearEvent {
+    data class ChatRead(val accountId: String, val chatId: Long) : MessageNotificationClearEvent
+    data object ClearAll : MessageNotificationClearEvent
+}
+
 @Singleton
 class TelegramRepository private constructor(
     private val environment: TdLibEnvironmentProvider,
@@ -243,6 +260,10 @@ class TelegramRepository private constructor(
     private var pendingRemoveAccountId: String? = null
     @Volatile
     private var meUserId: Long = 0L
+    @Volatile
+    private var activeOpenChatId: Long? = null
+    @Volatile
+    private var sessionReadyEpochSec: Long = 0L
 
     private val rawChats = ConcurrentHashMap<Long, Chat>()
     private val archivedChatIds = ConcurrentHashMap.newKeySet<Long>()
@@ -308,6 +329,12 @@ class TelegramRepository private constructor(
 
     private val _deletedMessageEvents = MutableSharedFlow<Pair<Long, Set<Long>>>(extraBufferCapacity = 32)
     val deletedMessageEvents: SharedFlow<Pair<Long, Set<Long>>> = _deletedMessageEvents.asSharedFlow()
+
+    private val _incomingMessageAlerts = MutableSharedFlow<TelegramIncomingMessageAlert>(extraBufferCapacity = 64)
+    val incomingMessageAlerts: SharedFlow<TelegramIncomingMessageAlert> = _incomingMessageAlerts.asSharedFlow()
+
+    private val _messageNotificationClearEvents = MutableSharedFlow<MessageNotificationClearEvent>(extraBufferCapacity = 16)
+    val messageNotificationClearEvents: SharedFlow<MessageNotificationClearEvent> = _messageNotificationClearEvents.asSharedFlow()
 
     private val _contacts = MutableStateFlow<List<TdLibContact>>(emptyList())
     val contacts: StateFlow<List<TdLibContact>> = _contacts.asStateFlow()
@@ -421,7 +448,8 @@ class TelegramRepository private constructor(
                     username = ready.username ?: acct.username,
                     profilePhotoPath = ready.profilePhotoPath ?: acct.profilePhotoPath,
                     unreadCount = liveUnread,
-                    isActive = true
+                    isActive = true,
+                    isPremium = ready.isPremium
                 )
             } else {
                 acct.copy(isActive = isCurrent)
@@ -436,7 +464,8 @@ class TelegramRepository private constructor(
                 username = ready.username,
                 profilePhotoPath = ready.profilePhotoPath,
                 unreadCount = liveUnread,
-                isActive = true
+                isActive = true,
+                isPremium = ready.isPremium
             )
         } else {
             updated
@@ -527,7 +556,7 @@ class TelegramRepository private constructor(
         activeDriverParametersSent = false
         // Subscribe collectors BEFORE triggering TDLib requests so no initial AuthorizationState update is missed.
         startCollectors(driver)
-        runCatching { driver.setLogVerbosityLevel(1) }
+        runCatching { driver.setLogVerbosityLevel(if (com.example.BuildConfig.DEBUG) 1 else 0) }
 
         if (_authState.value is TdLibAuthState.Uninitialized) {
             val initialStateRes = runCatching { driver.getAuthorizationState() }.getOrNull()
@@ -768,7 +797,8 @@ class TelegramRepository private constructor(
             profilePhotoPath = photoPath,
             bio = bioText,
             birthdate = birthdateValue,
-            birthdateLabel = birthdateLabel
+            birthdateLabel = birthdateLabel,
+            isPremium = me.isPremium
         )
         _authState.value = readyState
         persistActiveAccountSummary(
@@ -777,7 +807,8 @@ class TelegramRepository private constructor(
             displayName = displayName,
             phoneMasked = phone,
             username = username,
-            profilePhotoPath = photoPath
+            profilePhotoPath = photoPath,
+            isPremium = me.isPremium
         )
     }
 
@@ -1099,6 +1130,10 @@ class TelegramRepository private constructor(
     }
 
     suspend fun openChat(chatId: Long): Result<Unit> {
+        activeOpenChatId = chatId
+        _messageNotificationClearEvents.tryEmit(
+            MessageNotificationClearEvent.ChatRead(currentSessionAccountId, chatId)
+        )
         hydrateCachedMessages(chatId)
         val driver = activeDriver ?: return Result.failure(IllegalStateException("TDLib not initialized."))
         driver.openChat(chatId)
@@ -1116,6 +1151,9 @@ class TelegramRepository private constructor(
     }
 
     suspend fun closeChat(chatId: Long) {
+        if (activeOpenChatId == chatId) {
+            activeOpenChatId = null
+        }
         activeDriver?.closeChat(chatId)
     }
 
@@ -4886,6 +4924,11 @@ class TelegramRepository private constructor(
                         lastReadInboxMessageId = update.lastReadInboxMessageId
                     )
                     publishSortedChats()
+                    if (update.unreadCount == 0) {
+                        _messageNotificationClearEvents.tryEmit(
+                            MessageNotificationClearEvent.ChatRead(currentSessionAccountId, update.chatId)
+                        )
+                    }
                 }
             }
         }
@@ -5013,6 +5056,7 @@ class TelegramRepository private constructor(
                         )
                         publishSortedChats()
                     }
+                    maybeEmitIncomingMessageAlert(msg, existingChat)
                 } else {
                     scope.launch {
                         if (driver !== activeDriver) return@launch
@@ -5021,6 +5065,7 @@ class TelegramRepository private constructor(
                             rawChats[fetched.id] = fetched
                             hydrateChatPeerMetadata(driver, fetched)
                             publishSortedChats()
+                            maybeEmitIncomingMessageAlert(msg, fetched)
                         }
                     }
                 }
@@ -5489,6 +5534,7 @@ class TelegramRepository private constructor(
                     is AuthorizationStateReady -> {
                         val sessionAccountId = currentSessionAccountId
                         previousAccountBeforePendingAdd = null
+                        sessionReadyEpochSec = System.currentTimeMillis() / 1000L
                         val meRes = driver.getMe()
                         val me = (meRes as? TdlResult.Success)?.result
                         if (me != null) {
@@ -5518,7 +5564,8 @@ class TelegramRepository private constructor(
                             phoneMasked = phone,
                             userId = me?.id ?: 0L,
                             username = username,
-                            profilePhotoPath = initialPhoto
+                            profilePhotoPath = initialPhoto,
+                            isPremium = me?.isPremium == true
                         )
                         if (me != null) {
                             persistActiveAccountSummary(
@@ -5527,7 +5574,8 @@ class TelegramRepository private constructor(
                                 displayName = displayName,
                                 phoneMasked = phone,
                                 username = username,
-                                profilePhotoPath = initialPhoto
+                                profilePhotoPath = initialPhoto,
+                                isPremium = me.isPremium
                             )
                         }
                         scope.launch {
@@ -5591,7 +5639,8 @@ class TelegramRepository private constructor(
         displayName: String,
         phoneMasked: String,
         username: String?,
-        profilePhotoPath: String?
+        profilePhotoPath: String?,
+        isPremium: Boolean = false
     ) {
         if (userId == 0L) return
         val saved = accountStore.accountsFlow.first()
@@ -5614,7 +5663,8 @@ class TelegramRepository private constructor(
                 username = username,
                 profilePhotoPath = profilePhotoPath,
                 unreadCount = unreadTotal,
-                isActive = accountId == currentSessionAccountId
+                isActive = accountId == currentSessionAccountId,
+                isPremium = isPremium
             )
         )
         localCacheStore.upsertAccountCache(
@@ -6124,8 +6174,43 @@ class TelegramRepository private constructor(
         }
     }
 
+    private fun maybeEmitIncomingMessageAlert(msg: Message, chat: Chat) {
+        if (_authState.value !is TdLibAuthState.Ready) return
+        if (msg.isOutgoing) return
+        val senderUid = (msg.senderId as? MessageSenderUser)?.userId
+        if (senderUid != null && senderUid != 0L && senderUid == meUserId) return
+        if (activeOpenChatId == msg.chatId) return
+        val readyAt = sessionReadyEpochSec
+        if (readyAt <= 0L || msg.date < (readyAt - 120L)) return
+        val isMuted = chat.notificationSettings.muteFor > 0
+        if (isMuted) return
+        val isGroup = chat.type is ChatTypeBasicGroup ||
+            (chat.type is ChatTypeSupergroup && !(chat.type as ChatTypeSupergroup).isChannel)
+        val senderName = when (val s = msg.senderId) {
+            is MessageSenderUser -> TdLibDtoMappers.resolveUserName(rawUsers[s.userId]).orEmpty()
+            is MessageSenderChat -> rawChats[s.chatId]?.title.orEmpty()
+        }
+        val preview = TdLibDtoMappers.describeMessageContent(msg.content).ifBlank { "New message" }
+        _incomingMessageAlerts.tryEmit(
+            TelegramIncomingMessageAlert(
+                accountId = currentSessionAccountId,
+                chatId = msg.chatId,
+                messageId = msg.id,
+                chatTitle = chat.title,
+                senderName = senderName,
+                previewText = preview,
+                isGroup = isGroup,
+                isMuted = false,
+                dateSec = msg.date.toLong()
+            )
+        )
+    }
+
     private fun clearInMemoryCaches() {
         meUserId = 0L
+        activeOpenChatId = null
+        sessionReadyEpochSec = 0L
+        _messageNotificationClearEvents.tryEmit(MessageNotificationClearEvent.ClearAll)
         rawChats.clear()
         archivedChatIds.clear()
         channelCanPostMap.clear()

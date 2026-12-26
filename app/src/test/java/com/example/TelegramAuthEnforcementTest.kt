@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -470,7 +471,7 @@ class TelegramAuthEnforcementTest {
                         onLoginSuccess = { successTransitions++ },
                         viewModel = loginVm
                     )
-                    RequireTelegramAuth(authState = authStateFlow.value) {
+                    RequireTelegramAuth(authState = authStateFlow.collectAsState().value) {
                         // Only visible once Ready
                     }
                 }

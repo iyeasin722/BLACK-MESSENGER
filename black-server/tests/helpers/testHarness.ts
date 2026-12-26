@@ -13,6 +13,7 @@ import { Database, DbClient, QueryResultLike } from '../../src/database/pool';
 import { OtpDeliveryProvider, OtpDispatchPayload } from '../../src/modules/auth/auth.service';
 import { PushDispatchMessage, PushProvider } from '../../src/modules/notifications/notifications.routes';
 import { PubSubHandler, RedisStore } from '../../src/redis/redis.client';
+import { SocketIoGateway } from '../../src/websocket/socketio.gateway';
 import { WebSocketGateway } from '../../src/websocket/ws.gateway';
 import { OutboxWorker } from '../../src/workers/outbox.worker';
 
@@ -190,6 +191,7 @@ export class PushCaptureProvider implements PushProvider {
 export interface TestServerContext {
   baseUrl: string;
   wsUrl: string;
+  socketIoUrl: string;
   db: PgMemDatabase;
   redis: InMemoryRedisStore;
   config: AppConfig;
@@ -197,6 +199,7 @@ export interface TestServerContext {
   pushCapture: PushCaptureProvider;
   outboxWorker: OutboxWorker;
   wsGateway: WebSocketGateway;
+  socketIoGateway: SocketIoGateway;
   uploadsDir: string;
   close(): Promise<void>;
 }
@@ -241,6 +244,16 @@ export async function createTestServer(): Promise<TestServerContext> {
   );
   await wsGateway.attach(server);
 
+  const socketIoGateway = new SocketIoGateway(
+    config,
+    db,
+    redis,
+    services.conversationsService,
+    services.messagesService,
+    logger,
+  );
+  await socketIoGateway.attach(server);
+
   const outboxWorker = new OutboxWorker(config, db, services.notificationsService, logger);
 
   await new Promise<void>((resolve) => {
@@ -254,10 +267,12 @@ export async function createTestServer(): Promise<TestServerContext> {
 
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+  const socketIoUrl = baseUrl;
 
   return {
     baseUrl,
     wsUrl,
+    socketIoUrl,
     db,
     redis,
     config,
@@ -265,9 +280,11 @@ export async function createTestServer(): Promise<TestServerContext> {
     pushCapture,
     outboxWorker,
     wsGateway,
+    socketIoGateway,
     uploadsDir,
     close: async () => {
       outboxWorker.stop();
+      await socketIoGateway.close();
       await wsGateway.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await redis.close();

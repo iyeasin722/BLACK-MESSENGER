@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <a href="#top" class="skip-link" data-i18n="skipToContent">Skip to content</a>
   <div class="bg-grid" aria-hidden="true"></div>
   <div class="bg-glow bg-glow-primary" aria-hidden="true"></div>
   <div class="bg-glow bg-glow-secondary" aria-hidden="true"></div>
@@ -35,7 +36,7 @@
     <div class="container topbar-inner">
       <a href="#top" class="brand">
         <span class="brand-mark">
-          <img src="./assets/logo.jpg" alt="BLACK MESSENGER logo" width="40" height="40" />
+          <img src="./assets/logo.jpg" alt="BLACK MESSENGER logo" width="40" height="40" decoding="async" />
         </span>
         <span class="brand-text">
           <strong>BLACK MESSENGER</strong>
@@ -171,30 +172,39 @@
 
             <div class="preview-tabs" role="tablist" aria-label="App preview sections">
               <button
+                id="tab-chats"
                 type="button"
                 class="preview-tab is-active"
                 role="tab"
                 aria-selected="true"
+                aria-controls="panel-chats"
+                tabindex="0"
                 data-tab="chats"
                 data-i18n="tabChats"
               >
                 Chats
               </button>
               <button
+                id="tab-media"
                 type="button"
                 class="preview-tab"
                 role="tab"
                 aria-selected="false"
+                aria-controls="panel-media"
+                tabindex="-1"
                 data-tab="media"
                 data-i18n="tabMedia"
               >
                 Media Viewer
               </button>
               <button
+                id="tab-specs"
                 type="button"
                 class="preview-tab"
                 role="tab"
                 aria-selected="false"
+                aria-controls="panel-specs"
+                tabindex="-1"
                 data-tab="specs"
                 data-i18n="tabSpecs"
               >
@@ -203,7 +213,7 @@
             </div>
 
             <!-- Tab 1: Chats UI -->
-            <div class="preview-panel is-active" data-panel="chats">
+            <div id="panel-chats" class="preview-panel is-active" role="tabpanel" aria-labelledby="tab-chats" tabindex="0" data-panel="chats">
               <div class="tg-mock-list">
                 <div class="tg-chat-row">
                   <div class="tg-avatar tg-avatar-saved" aria-hidden="true">★</div>
@@ -260,17 +270,372 @@
             </div>
 
             <!-- Tab 2: Media Viewer UI -->
-            <div class="preview-panel" data-panel="media" hidden>
+            <div id="panel-media" class="preview-panel" role="tabpanel" aria-labelledby="tab-media" tabindex="0" data-panel="media" hidden>
               <div class="media-stage">
                 <div class="media-stage-header">
-                  <span class="mono">HD PHOTO · VIDEO · GIF</span>
-                  <span class="chip-save" data-i18n="previewSaveChip">Save / Share</span>
+                  <div class="media-header-left">
+                    <span id="videoSourceLabel" class="mono" data-i18n="videoPreviewLabel">INTERACTIVE PREVIEW</span>
+                    <span id="dataSaverBadge" class="mono data-saver-badge" data-i18n="dataSaverBadge" hidden>DATA SAVER</span>
+                  </div>
+                  <div class="media-header-actions">
+                    <button
+                      id="videoShortcutsBtn"
+                      type="button"
+                      class="chip-save chip-btn chip-icon-btn"
+                      aria-label="Keyboard shortcuts"
+                      aria-haspopup="dialog"
+                      aria-expanded="false"
+                      aria-controls="videoShortcutsOverlay"
+                      title="Keyboard shortcuts (?)"
+                    >
+                      ?
+                    </button>
+                    <input id="videoFileInput" type="file" accept="video/*,audio/*" hidden />
+                    <button
+                      id="loadVideoBtn"
+                      type="button"
+                      class="chip-save chip-btn"
+                      data-i18n="loadVideoBtn"
+                    >
+                      Load Video
+                    </button>
+                  </div>
                 </div>
-                <div class="media-wave-box">
-                  <div class="media-play-badge" aria-hidden="true">▶</div>
-                  <strong data-i18n="previewMediaTitle">In-App Photo &amp; Full-Screen Video Player</strong>
-                  <p data-i18n="previewMediaSub">Pinch-to-zoom images, ExoPlayer video/GIF playback, voice notes &amp; stickers.</p>
+
+                <div
+                  id="videoPlayerShell"
+                  class="video-player-shell"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Video preview player"
+                >
+                  <div id="videoFilterLayer" class="video-filter-layer">
+                    <video
+                      id="previewVideo"
+                      class="preview-video"
+                      preload="metadata"
+                      playsinline
+                      poster="./assets/hero-bg.jpg"
+                    ></video>
+
+                    <div id="videoPreviewBackdrop" class="video-preview-backdrop">
+                      <div class="preview-bars" aria-hidden="true">
+                        <span></span><span></span><span></span><span></span><span></span>
+                        <span></span><span></span><span></span><span></span><span></span>
+                      </div>
+                      <strong id="videoTitleText" data-i18n="previewMediaTitle">In-App Photo &amp; Full-Screen Video Player</strong>
+                      <p id="videoSubtitleText" data-i18n="previewMediaSub">Pinch-to-zoom images, ExoPlayer video/GIF playback, voice notes &amp; stickers.</p>
+                    </div>
+                  </div>
+
+                  <canvas id="audioWaveformCanvas" class="audio-waveform-canvas" aria-hidden="true"></canvas>
+
+                  <div id="videoCaptionOverlay" class="video-caption-overlay" aria-live="polite" aria-atomic="true" hidden>
+                    <span id="videoCaptionText" class="video-caption-text"></span>
+                  </div>
+
+                  <div id="videoSeekFeedback" class="video-seek-feedback mono" aria-hidden="true" hidden></div>
+
+                  <div id="videoBufferSpinner" class="video-buffer-spinner" role="status" aria-live="polite" hidden>
+                    <span class="spinner-ring" aria-hidden="true"></span>
+                    <span class="sr-only" data-i18n="bufferingLabel">Buffering video</span>
+                  </div>
+
+                  <div id="videoErrorOverlay" class="video-error-overlay" role="alert" hidden>
+                    <strong data-i18n="videoErrorTitle">Playback interrupted</strong>
+                    <button id="videoRetryBtn" type="button" class="chip-save chip-btn" data-i18n="videoRetryBtn">
+                      Retry
+                    </button>
+                  </div>
+
+                  <div
+                    id="videoShortcutsOverlay"
+                    class="video-shortcuts-overlay"
+                    role="dialog"
+                    aria-modal="false"
+                    aria-labelledby="videoShortcutsTitle"
+                    hidden
+                  >
+                    <div class="shortcuts-head">
+                      <strong id="videoShortcutsTitle" class="mono" data-i18n="shortcutsHeading">Keyboard Shortcuts</strong>
+                      <button
+                        id="videoShortcutsCloseBtn"
+                        type="button"
+                        class="shortcuts-close-btn"
+                        aria-label="Close shortcuts"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div class="shortcuts-grid">
+                      <span><kbd>Space</kbd> / <kbd>K</kbd></span><span data-i18n="scPlayPause">Play / Pause</span>
+                      <span><kbd>←</kbd> / <kbd>→</kbd></span><span data-i18n="scSeek5">Seek ±5s</span>
+                      <span><kbd>J</kbd> / <kbd>Shift</kbd>+<kbd>→</kbd></span><span data-i18n="scSeek10">Seek ±10s</span>
+                      <span><kbd>↑</kbd> / <kbd>↓</kbd></span><span data-i18n="scVolume">Volume ±10%</span>
+                      <span><kbd>0</kbd>–<kbd>9</kbd></span><span data-i18n="scPercent">Jump 0–90%</span>
+                      <span><kbd>C</kbd> / <kbd>M</kbd> / <kbd>L</kbd></span><span data-i18n="scToggles">CC / Mute / Loop</span>
+                      <span><kbd>S</kbd> / <kbd>F</kbd> / <kbd>?</kbd></span><span data-i18n="scActions">Frame / Full / Help</span>
+                    </div>
+                  </div>
+
+                  <div id="videoShutterFlash" class="video-shutter-flash" aria-hidden="true"></div>
+                  <div id="videoCaptureToast" class="video-capture-toast mono" role="status" aria-live="polite" hidden></div>
+
+                  <button
+                    id="videoOverlayPlayBtn"
+                    type="button"
+                    class="video-overlay-play"
+                    aria-label="Play video"
+                  >
+                    <svg class="icon-play" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+                      <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                    </svg>
+                    <svg class="icon-pause" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true" hidden>
+                      <path d="M7 5h4v14H7V5zm6 0h4v14h-4V5z" />
+                    </svg>
+                  </button>
+
+                  <div class="video-controls" role="group" aria-label="Video playback controls">
+                    <div class="video-seek-wrap">
+                      <div id="videoBufferBar" class="video-buffer-bar" aria-hidden="true"></div>
+                      <input
+                        id="videoSeekbar"
+                        class="video-seekbar"
+                        type="range"
+                        min="0"
+                        max="1000"
+                        value="0"
+                        step="1"
+                        aria-label="Seek video"
+                      />
+                    </div>
+
+                    <div class="video-controls-row">
+                      <div class="video-controls-group">
+                        <button
+                          id="videoPlayPauseBtn"
+                          type="button"
+                          class="vc-btn"
+                          aria-label="Play video"
+                          aria-pressed="false"
+                        >
+                          <svg class="icon-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                            <path d="M8 5.5v13l11-6.5-11-6.5z" />
+                          </svg>
+                          <svg class="icon-pause" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true" hidden>
+                            <path d="M7 5h4v14H7V5zm6 0h4v14h-4V5z" />
+                          </svg>
+                        </button>
+
+                        <button
+                          id="videoMuteBtn"
+                          type="button"
+                          class="vc-btn"
+                          aria-label="Mute audio"
+                          aria-pressed="false"
+                        >
+                          <svg class="icon-vol-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                            <path d="M15.5 8.5a5 5 0 010 7M19 5a9.5 9.5 0 010 14" />
+                          </svg>
+                          <svg class="icon-vol-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                            <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                            <path d="M22 9l-6 6M16 9l6 6" />
+                          </svg>
+                        </button>
+
+                        <span class="vc-time mono" aria-live="off">
+                          <span id="videoCurrentTime">00:00</span>
+                          <span class="vc-time-sep">/</span>
+                          <span id="videoDuration">00:45</span>
+                        </span>
+                      </div>
+
+                      <div class="video-controls-group">
+                        <button
+                          id="videoLoopBtn"
+                          type="button"
+                          class="vc-btn"
+                          aria-label="Enable loop"
+                          aria-pressed="false"
+                          title="Loop (L)"
+                        >
+                          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M17 1l4 4-4 4" />
+                            <path d="M3 11V9a4 4 0 014-4h14" />
+                            <path d="M7 23l-4-4 4-4" />
+                            <path d="M21 13v2a4 4 0 01-4 4H3" />
+                          </svg>
+                        </button>
+
+                        <button
+                          id="videoCaptureBtn"
+                          type="button"
+                          class="vc-btn"
+                          aria-label="Capture frame as image"
+                          title="Capture frame (S)"
+                        >
+                          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z" />
+                            <circle cx="12" cy="13" r="4" />
+                          </svg>
+                        </button>
+
+                        <div id="videoCcWrap" class="vc-cc-wrap">
+                          <div class="vc-cc-split">
+                            <button
+                              id="videoCcBtn"
+                              type="button"
+                              class="vc-btn vc-cc-btn"
+                              aria-label="Enable subtitles"
+                              aria-pressed="false"
+                              title="Subtitles / CC (C)"
+                            >
+                              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                                <path d="M10.2 10.1a2.1 2.1 0 00-1.6-.7c-1.2 0-2.1 1-2.1 2.6s.9 2.6 2.1 2.6c.7 0 1.2-.3 1.6-.7" />
+                                <path d="M17.3 10.1a2.1 2.1 0 00-1.6-.7c-1.2 0-2.1 1-2.1 2.6s.9 2.6 2.1 2.6c.7 0 1.2-.3 1.6-.7" />
+                              </svg>
+                            </button>
+                            <button
+                              id="videoCcMenuBtn"
+                              type="button"
+                              class="vc-btn vc-cc-menu-btn"
+                              aria-label="Select subtitle track"
+                              aria-haspopup="menu"
+                              aria-expanded="false"
+                              aria-controls="videoCcMenu"
+                              title="Subtitle tracks"
+                            >
+                              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M6 15l6-6 6 6" />
+                              </svg>
+                            </button>
+                          </div>
+
+                          <div
+                            id="videoCcMenu"
+                            class="vc-cc-menu"
+                            role="menu"
+                            aria-label="Subtitle tracks"
+                            hidden
+                          >
+                            <div class="vc-cc-menu-head mono" data-i18n="captionsHeading">Subtitles / CC</div>
+                            <div id="videoCcTrackList" class="vc-cc-track-list"></div>
+                            <div class="vc-cc-divider" role="separator"></div>
+                            <input
+                              id="captionFileInput"
+                              type="file"
+                              accept=".vtt,.srt,text/vtt,text/plain"
+                              hidden
+                            />
+                            <button
+                              id="loadCaptionBtn"
+                              type="button"
+                              class="vc-cc-load-btn"
+                              role="menuitem"
+                              data-i18n="loadCaptionBtn"
+                            >
+                              Load .vtt / .srt
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          id="videoSpeedBtn"
+                          type="button"
+                          class="vc-btn vc-speed-btn mono"
+                          aria-label="Playback speed"
+                        >
+                          1x
+                        </button>
+
+                        <button
+                          id="videoFullscreenBtn"
+                          type="button"
+                          class="vc-btn"
+                          aria-label="Enter fullscreen"
+                          aria-pressed="false"
+                        >
+                          <svg class="icon-fs-enter" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3" />
+                          </svg>
+                          <svg class="icon-fs-exit" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                            <path d="M8 3v3a2 2 0 01-2 2H3m18 0h-3a2 2 0 01-2-2V3m0 18v-3a2 2 0 012-2h3M3 16h3a2 2 0 012 2v3" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
+
+                <div class="video-filter-panel" role="group" aria-label="Video color filters and adjustments">
+                  <div class="filter-panel-head">
+                    <span class="mono filter-panel-title" data-i18n="filtersHeading">Color &amp; Contrast</span>
+                    <button
+                      id="videoFilterResetBtn"
+                      type="button"
+                      class="filter-reset-btn"
+                      data-i18n="filtersReset"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div class="filter-presets" role="group" aria-label="Color filter presets">
+                    <button type="button" class="filter-preset-btn is-active" data-filter-preset="normal" aria-pressed="true">Normal</button>
+                    <button type="button" class="filter-preset-btn" data-filter-preset="vivid" aria-pressed="false">Vivid</button>
+                    <button type="button" class="filter-preset-btn" data-filter-preset="cyan" aria-pressed="false">Cyan</button>
+                    <button type="button" class="filter-preset-btn" data-filter-preset="noir" aria-pressed="false">Noir</button>
+                    <button type="button" class="filter-preset-btn" data-filter-preset="sepia" aria-pressed="false">Sepia</button>
+                    <button type="button" class="filter-preset-btn" data-filter-preset="warm" aria-pressed="false">Warm</button>
+                  </div>
+
+                  <div class="filter-sliders">
+                    <label class="filter-slider-row" for="videoContrastSlider">
+                      <span data-i18n="filterContrast">Contrast</span>
+                      <input
+                        id="videoContrastSlider"
+                        class="filter-slider"
+                        type="range"
+                        min="50"
+                        max="200"
+                        value="100"
+                        step="1"
+                      />
+                      <span id="videoContrastValue" class="mono filter-val">100%</span>
+                    </label>
+
+                    <label class="filter-slider-row" for="videoBrightnessSlider">
+                      <span data-i18n="filterBrightness">Brightness</span>
+                      <input
+                        id="videoBrightnessSlider"
+                        class="filter-slider"
+                        type="range"
+                        min="50"
+                        max="150"
+                        value="100"
+                        step="1"
+                      />
+                      <span id="videoBrightnessValue" class="mono filter-val">100%</span>
+                    </label>
+
+                    <label class="filter-slider-row" for="videoSaturationSlider">
+                      <span data-i18n="filterSaturation">Saturation</span>
+                      <input
+                        id="videoSaturationSlider"
+                        class="filter-slider"
+                        type="range"
+                        min="0"
+                        max="200"
+                        value="100"
+                        step="1"
+                      />
+                      <span id="videoSaturationValue" class="mono filter-val">100%</span>
+                    </label>
+                  </div>
+                </div>
+
                 <div class="media-chips">
                   <span class="media-chip">📷 Photos</span>
                   <span class="media-chip">🎬 Video / GIF</span>
@@ -281,7 +646,7 @@
             </div>
 
             <!-- Tab 3: Specs & Changelog -->
-            <div class="preview-panel" data-panel="specs" hidden>
+            <div id="panel-specs" class="preview-panel" role="tabpanel" aria-labelledby="tab-specs" tabindex="0" data-panel="specs" hidden>
               <div class="spec-list">
                 <div class="spec-row">
                   <span data-i18n="specEngine">Protocol Engine</span>
@@ -361,6 +726,28 @@
             </p>
           </article>
         </div>
+
+        <article class="premium-card" aria-labelledby="premiumCardTitle">
+          <div class="premium-head">
+            <span class="premium-badge mono">
+              <span aria-hidden="true">★</span>
+              <span data-i18n="premiumEyebrow">PREMIUM READY</span>
+            </span>
+            <h3 id="premiumCardTitle" data-i18n="premiumTitle">Telegram &amp; BLACK Premium Support</h3>
+            <p data-i18n="premiumDesc">
+              Account Premium status syncs automatically via TDLib 1.8.70 and server-verified API profiles—no duplicate billing or fake checkout walls.
+            </p>
+          </div>
+          <ul class="premium-perks">
+            <li data-i18n="premiumPerk1">4 GB full-resolution cloud uploads &amp; priority downloads</li>
+            <li data-i18n="premiumPerk2">HD video streaming &amp; faster media sync</li>
+            <li data-i18n="premiumPerk3">Verified Premium star badge across profiles &amp; chats</li>
+            <li data-i18n="premiumPerk4">Expanded pinned chats, folders &amp; saved collections</li>
+          </ul>
+          <p class="premium-note mono" data-i18n="premiumNote">
+            Synced directly from your Telegram account · No extra fee inside BLACK MESSENGER
+          </p>
+        </article>
       </div>
     </section>
 
@@ -474,7 +861,7 @@
   <!-- Mobile sticky 1-click download bar -->
   <div class="mobile-sticky-bar">
     <div class="mobile-sticky-left">
-      <img class="mobile-sticky-logo" src="./assets/logo.jpg" alt="BLACK MESSENGER icon" width="36" height="36" />
+      <img class="mobile-sticky-logo" src="./assets/logo.jpg" alt="BLACK MESSENGER icon" width="36" height="36" loading="lazy" decoding="async" />
       <div class="mobile-sticky-info">
         <strong>BLACK MESSENGER</strong>
         <small id="mobileStickyMeta" class="mono">v1.0.1 · 92.76 MB</small>

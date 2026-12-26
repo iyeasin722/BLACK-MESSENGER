@@ -27,7 +27,8 @@ data class TelegramAccountSummary(
     val username: String? = null,
     val profilePhotoPath: String? = null,
     val unreadCount: Int = 0,
-    val isActive: Boolean = false
+    val isActive: Boolean = false,
+    val isPremium: Boolean = false
 )
 
 enum class TdLibConnectionState(val label: String) {
@@ -102,7 +103,8 @@ sealed interface TdLibAuthState {
         val profilePhotoPath: String? = null,
         val bio: String = "",
         val birthdate: BirthdateValue? = null,
-        val birthdateLabel: String? = null
+        val birthdateLabel: String? = null,
+        val isPremium: Boolean = false
     ) : TdLibAuthState
 
     data object LoggingOut : TdLibAuthState

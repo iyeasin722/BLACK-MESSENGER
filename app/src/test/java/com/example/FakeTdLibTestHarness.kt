@@ -1820,7 +1820,8 @@ internal object TdLibTestFactories {
         lastReadOutboxId: Long = 0L,
         lastMessage: Message? = null,
         photo: dev.g000sha256.tdl.dto.ChatPhotoInfo? = null,
-        chatType: dev.g000sha256.tdl.dto.ChatType = ChatTypePrivate(privateUserId)
+        chatType: dev.g000sha256.tdl.dto.ChatType = ChatTypePrivate(privateUserId),
+        muteFor: Int = 0
     ): Chat = Chat(
         id = id,
         type = chatType,
@@ -1853,7 +1854,7 @@ internal object TdLibTestFactories {
         unreadMentionCount = 0,
         unreadReactionCount = 0,
         unreadPollVoteCount = 0,
-        notificationSettings = ChatNotificationSettings(true, 0, true, 0L, true, true, true, false, true, 0L, true, true, true, false, true, false),
+        notificationSettings = ChatNotificationSettings(muteFor == 0, muteFor, true, 0L, true, true, true, false, true, 0L, true, true, true, false, true, false),
         availableReactions = ChatAvailableReactionsAll(11),
         messageAutoDeleteTime = 0,
         emojiStatus = null,

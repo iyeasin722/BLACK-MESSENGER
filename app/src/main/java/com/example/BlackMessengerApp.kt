@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.example.notifications.TelegramMessageNotificationHelper
 import com.example.voip.TelegramCallCoordinator
 import com.example.voip.TelegramCallNotificationHelper
 import dagger.hilt.android.HiltAndroidApp
@@ -18,6 +19,9 @@ class BlackMessengerApp : Application() {
     @Inject
     lateinit var callNotificationHelper: TelegramCallNotificationHelper
 
+    @Inject
+    lateinit var messageNotificationHelper: TelegramMessageNotificationHelper
+
     override fun onCreate() {
         super.onCreate()
         runCatching {
@@ -26,6 +30,7 @@ class BlackMessengerApp : Application() {
         createNotificationChannels()
         callNotificationHelper.ensureCallChannels()
         callCoordinator.start()
+        messageNotificationHelper.start()
     }
 
     private fun createNotificationChannels() {

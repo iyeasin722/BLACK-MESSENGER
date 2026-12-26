@@ -20,6 +20,8 @@ interface AuthedSocket extends WebSocket {
 
 export class WebSocketGateway {
   private wss: WebSocketServer | null = null;
+  private httpServer: http.Server | null = null;
+  private upgradeHandler: ((req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void) | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly userSockets = new Map<string, Set<AuthedSocket>>();
 
@@ -33,7 +35,18 @@ export class WebSocketGateway {
   ) {}
 
   async attach(server: http.Server): Promise<void> {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.httpServer = server;
+    this.wss = new WebSocketServer({ noServer: true });
+    this.upgradeHandler = (req, socket, head) => {
+      const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname !== '/ws' || !this.wss) {
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss?.emit('connection', ws, req);
+      });
+    };
+    server.on('upgrade', this.upgradeHandler);
 
     await this.redis.subscribe(REALTIME_OUTBOX_CHANNEL, async (_channel, raw) => {
       try {
@@ -74,6 +87,11 @@ export class WebSocketGateway {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.httpServer && this.upgradeHandler) {
+      this.httpServer.off('upgrade', this.upgradeHandler);
+      this.upgradeHandler = null;
+      this.httpServer = null;
     }
     if (this.wss) {
       for (const client of this.wss.clients) {

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CloudDone
@@ -287,6 +288,7 @@ fun SettingsContent(
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
     var showQrPassDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showPremiumDialog by remember { mutableStateOf(false) }
     var showChatThemeSelector by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -315,10 +317,11 @@ fun SettingsContent(
     val showCloudSyncRow = matches("Cloud", "Vault", "Sync", "Firebase", "Mini App", "Bookmark")
     val showDevicesRow = matches("Devices", "Connected devices", "Sessions")
     val showCallsRow = matches("Calls", "Dialer", "Contacts", "Voice")
+    val showPremiumRow = matches("Premium", "Star", "4 GB", "Badge", "Subscription", "Account")
     val showLanguageRow = matches("Language", "English", Locale.getDefault().displayLanguage)
     val hasPrimaryRows = showAccountRow || showChatSettingsRow || showPrivacyRow ||
         showNotificationsRow || showStorageRow || showFoldersRow || showCloudSyncRow ||
-        showDevicesRow || showCallsRow || showLanguageRow
+        showDevicesRow || showCallsRow || showPremiumRow || showLanguageRow
 
     val showClearCacheRow = matches("Clear App Temp Cache", "Storage", "Cache")
     val showClearUploadsRow = matches("Clear Finished Transfer History", "Uploads", "Queue")
@@ -417,13 +420,27 @@ fun SettingsContent(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Text(
-                                        text = state.telegramDisplayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = state.telegramDisplayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (state.telegramIsPremium) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Star,
+                                                contentDescription = "Telegram Premium account",
+                                                tint = ext.warning,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                     val sub = listOfNotNull(
                                         state.telegramPhoneMasked?.takeIf { it.isNotBlank() },
                                         state.telegramUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
@@ -635,8 +652,23 @@ fun SettingsContent(
                                     title = "Calls & Dialer",
                                     subtitle = "Phone dialer, Telegram links & voice shortcuts",
                                     badgeColor = Color(0xFFFB8C00),
-                                    showDivider = showLanguageRow,
+                                    showDivider = showPremiumRow || showLanguageRow,
                                     onClick = onOpenCalls
+                                )
+                            }
+                            if (showPremiumRow) {
+                                SettingsCircleRow(
+                                    icon = Icons.Filled.Star,
+                                    title = "Premium Account",
+                                    subtitle = when {
+                                        !state.tdLibConnected -> "Sign in with Telegram to sync Premium status"
+                                        state.telegramIsPremium -> "Active · 4 GB uploads & verified star badge"
+                                        else -> "Standard account · Synced via TDLib"
+                                    },
+                                    badgeColor = ext.warning,
+                                    testTag = "settings_premium_btn",
+                                    showDivider = showLanguageRow,
+                                    onClick = { showPremiumDialog = true }
                                 )
                             }
                             if (showLanguageRow) {
@@ -828,6 +860,20 @@ fun SettingsContent(
                     Text("Close", color = ext.subtleText)
                 }
             }
+        )
+    }
+
+    if (showPremiumDialog) {
+        PremiumAccountDialog(
+            displayName = state.telegramDisplayName,
+            isSignedIn = state.tdLibConnected,
+            isPremium = state.telegramIsPremium,
+            premiumAccountsCount = state.accounts.count { it.isPremium },
+            onOpenAddAccount = {
+                showPremiumDialog = false
+                onAddAccount()
+            },
+            onDismiss = { showPremiumDialog = false }
         )
     }
 
@@ -1408,13 +1454,27 @@ private fun TelegramMultiAccountSection(
                     photoPath = account.profilePhotoPath
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = account.displayName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = account.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (account.isPremium) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = "Premium account",
+                                tint = ext.warning,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                     val subtitle = listOfNotNull(
                         account.phoneMasked.takeIf { it.isNotBlank() },
                         account.username?.let { "@$it" }

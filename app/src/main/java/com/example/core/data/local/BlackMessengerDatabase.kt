@@ -32,6 +32,9 @@ interface UploadDao {
 
     @Query("DELETE FROM bm_upload_tasks WHERE state IN ('COMPLETED', 'CANCELLED')")
     suspend fun clearFinishedUploads()
+
+    @Query("DELETE FROM bm_upload_tasks WHERE account_id = :accountId AND state IN ('COMPLETED', 'CANCELLED')")
+    suspend fun clearFinishedUploadsForAccount(accountId: String)
 }
 
 @Database(
@@ -129,10 +132,104 @@ abstract class BlackMessengerDatabase : RoomDatabase() {
             }
         }
 
+        private const val CREATE_LEGACY_UPLOAD_TASKS_V3_SQL = """
+            CREATE TABLE IF NOT EXISTS `upload_tasks` (
+                `id` TEXT NOT NULL,
+                `pipeline` TEXT NOT NULL,
+                `targetChatId` TEXT NOT NULL,
+                `fileUri` TEXT NOT NULL,
+                `fileName` TEXT NOT NULL,
+                `mimeType` TEXT NOT NULL,
+                `totalBytes` INTEGER NOT NULL,
+                `uploadedBytes` INTEGER NOT NULL,
+                `chunkSizeBytes` INTEGER NOT NULL,
+                `speedBytesPerSec` REAL NOT NULL,
+                `etaSeconds` INTEGER NOT NULL,
+                `state` TEXT NOT NULL,
+                `attemptCount` INTEGER NOT NULL,
+                `isDryRun` INTEGER NOT NULL,
+                `errorMessage` TEXT,
+                `createdAtEpochMs` INTEGER NOT NULL,
+                `updatedAtEpochMs` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """
+
+        private const val CREATE_BM_UPLOAD_TASKS_V4_SQL = """
+            CREATE TABLE IF NOT EXISTS `bm_upload_tasks` (
+                `id` TEXT NOT NULL,
+                `account_id` TEXT NOT NULL DEFAULT 'default',
+                `pipeline` TEXT NOT NULL,
+                `targetChatId` TEXT NOT NULL,
+                `fileUri` TEXT NOT NULL,
+                `fileName` TEXT NOT NULL,
+                `mimeType` TEXT NOT NULL,
+                `totalBytes` INTEGER NOT NULL,
+                `uploadedBytes` INTEGER NOT NULL,
+                `chunkSizeBytes` INTEGER NOT NULL,
+                `speedBytesPerSec` REAL NOT NULL,
+                `etaSeconds` INTEGER NOT NULL,
+                `state` TEXT NOT NULL,
+                `attemptCount` INTEGER NOT NULL,
+                `isDryRun` INTEGER NOT NULL,
+                `errorMessage` TEXT,
+                `createdAtEpochMs` INTEGER NOT NULL,
+                `updatedAtEpochMs` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """
+
+        private fun tableExists(db: SupportSQLiteDatabase, tableName: String): Boolean {
+            db.query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                arrayOf(tableName)
+            ).use { cursor ->
+                return cursor.moveToFirst()
+            }
+        }
+
+        private fun columnExists(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            columnName: String
+        ): Boolean {
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && cursor.getString(nameIndex) == columnName) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive baseline migration: preserve any existing upload_tasks rows.
+                db.execSQL(CREATE_LEGACY_UPLOAD_TASKS_V3_SQL.trimIndent())
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive migration into v3 upload_tasks contract while preserving all rows.
+                db.execSQL(CREATE_LEGACY_UPLOAD_TASKS_V3_SQL.trimIndent())
+            }
+        }
+
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE upload_tasks RENAME TO bm_upload_tasks")
-                db.execSQL("ALTER TABLE bm_upload_tasks ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
+                val hasLegacy = tableExists(db, "upload_tasks")
+                val hasRenamed = tableExists(db, "bm_upload_tasks")
+                if (hasLegacy && !hasRenamed) {
+                    db.execSQL("ALTER TABLE upload_tasks RENAME TO bm_upload_tasks")
+                } else if (!hasRenamed) {
+                    db.execSQL(CREATE_BM_UPLOAD_TASKS_V4_SQL.trimIndent())
+                }
+                if (!columnExists(db, "bm_upload_tasks", "account_id")) {
+                    db.execSQL("ALTER TABLE bm_upload_tasks ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
+                }
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_upload_tasks_account_id_state` ON `bm_upload_tasks` (`account_id`, `state`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_bm_upload_tasks_createdAtEpochMs` ON `bm_upload_tasks` (`createdAtEpochMs`)")
 

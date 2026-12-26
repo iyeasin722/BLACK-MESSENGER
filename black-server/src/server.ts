@@ -5,6 +5,7 @@ import { createLogger } from './config/logger';
 import { MigrationRunner } from './database/migrator';
 import { PostgresDatabase } from './database/pool';
 import { IoRedisStore } from './redis/redis.client';
+import { SocketIoGateway } from './websocket/socketio.gateway';
 import { WebSocketGateway } from './websocket/ws.gateway';
 import { OutboxWorker } from './workers/outbox.worker';
 
@@ -34,6 +35,16 @@ async function bootstrap(): Promise<void> {
   );
   await wsGateway.attach(server);
 
+  const socketIoGateway = new SocketIoGateway(
+    config,
+    db,
+    redis,
+    services.conversationsService,
+    services.messagesService,
+    logger,
+  );
+  await socketIoGateway.attach(server);
+
   const outboxWorker = new OutboxWorker(config, db, services.notificationsService, logger);
   outboxWorker.start();
 
@@ -48,6 +59,7 @@ async function bootstrap(): Promise<void> {
     logger.info({ signal }, 'Graceful shutdown initiated');
 
     outboxWorker.stop();
+    await socketIoGateway.close();
     await wsGateway.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await redis.close();

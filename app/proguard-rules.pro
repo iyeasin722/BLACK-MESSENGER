@@ -12,21 +12,37 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve readable stack traces while hiding original source file names.
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+-renamesourcefileattribute SourceFile
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
-
-# Keep TDLib JNI entry points and DTOs intact when minification is enabled
+# Keep TDLib JNI entry points, DTOs, and reflection bridge intact when minification is enabled.
 -keep class org.drinkless.tdlib.** { *; }
 -keep class dev.g000sha256.tdl.** { *; }
+-keep class com.example.core.tdlib.jni.** { *; }
 
-# Keep native WebRTC & NTgCalls C++ JNI bindings intact
+# Keep native WebRTC & NTgCalls C++ JNI bindings and Kotlin VoIP callbacks intact.
 -keep class org.webrtc.** { *; }
 -keep class io.github.pytgcalls.** { *; }
 -keep class org.jni_zero.** { *; }
 -keep class J.N { *; }
+-keepclassmembers class com.example.voip.** {
+    native <methods>;
+    public void on*(...);
+}
 
+# Keep kotlinx.serialization generated serializers and Companion fields.
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class ** {
+    static **$* *;
+}
+-keepclassmembers class <1>$<2> {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers class * implements kotlinx.serialization.KSerializer {
+    public static final ** INSTANCE;
+}

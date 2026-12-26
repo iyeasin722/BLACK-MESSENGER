@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
@@ -206,6 +207,10 @@ private data class RailItem(
 fun BlackMessengerNavHost(
     openUpdatesOnLaunch: Boolean = false,
     openUpdatesSignal: Int = if (openUpdatesOnLaunch) 1 else 0,
+    openChatSignal: Int = 0,
+    pendingOpenChatId: String? = null,
+    pendingOpenChatTitle: String? = null,
+    pendingOpenChatAccountId: String? = null,
     drawerViewModel: DrawerViewModel = hiltViewModel(),
     appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
@@ -223,6 +228,7 @@ fun BlackMessengerNavHost(
 
     var sessionSnoozedUpdateDialog by remember { mutableStateOf(false) }
     var lastHandledOpenUpdatesSignal by remember { mutableIntStateOf(0) }
+    var lastHandledOpenChatSignal by remember { mutableIntStateOf(0) }
 
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -289,6 +295,27 @@ fun BlackMessengerNavHost(
             if (openUpdatesSignal > lastHandledOpenUpdatesSignal) {
                 lastHandledOpenUpdatesSignal = openUpdatesSignal
                 navController.navigate(SettingsRoute) { launchSingleTop = true }
+            }
+        }
+    }
+
+    LaunchedEffect(isAuthenticated, isPastIntroScreens, openChatSignal, pendingOpenChatId, drawerTelemetry.activeAccountId) {
+        if (isAuthenticated && isPastIntroScreens &&
+            openChatSignal > lastHandledOpenChatSignal &&
+            !pendingOpenChatId.isNullOrBlank()
+        ) {
+            val matchesAccount = pendingOpenChatAccountId.isNullOrBlank() ||
+                pendingOpenChatAccountId == drawerTelemetry.activeAccountId
+            lastHandledOpenChatSignal = openChatSignal
+            if (matchesAccount) {
+                navController.navigate(
+                    ChatDetailRoute(
+                        chatId = pendingOpenChatId,
+                        title = pendingOpenChatTitle ?: "Telegram"
+                    )
+                ) {
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -1162,14 +1189,28 @@ private fun TelegramNavigationDrawerSheet(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = drawerTelemetry.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = drawerTelemetry.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (drawerTelemetry.isPremium) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = "Telegram Premium account",
+                                    tint = ext.warning,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = when {
                                 drawerTelemetry.accounts.size > 1 ->
@@ -1246,14 +1287,28 @@ private fun TelegramNavigationDrawerSheet(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
-                                Text(
-                                    text = account.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isActive) ext.cyanAccent else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = account.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isActive) ext.cyanAccent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (account.isPremium) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Star,
+                                            contentDescription = "Premium account",
+                                            tint = ext.warning,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = listOfNotNull(
                                         account.phoneMasked.takeIf { it.isNotBlank() },

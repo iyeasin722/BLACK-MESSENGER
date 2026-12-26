@@ -28,6 +28,7 @@ import {
   NotificationsService,
   PushProvider,
 } from './modules/notifications/notifications.routes';
+import { createPremiumRouter, PremiumService } from './modules/premium/premium.routes';
 import { createUsersRouter, UsersService } from './modules/users/users.routes';
 import { RedisStore } from './redis/redis.client';
 import { ModularExtensionsService } from './services/extensions.service';
@@ -55,6 +56,7 @@ export interface BuiltApplication {
     channelsService: ChannelsService;
     mediaService: MediaService;
     notificationsService: NotificationsService;
+    premiumService: PremiumService;
     extensionsService: ModularExtensionsService;
   };
 }
@@ -158,6 +160,7 @@ export function createApp(deps: AppDependencies): BuiltApplication {
   const channelsService = new ChannelsService(db, conversationsService);
   const mediaService = new MediaService(db, config, storage, conversationsService);
   const notificationsService = new NotificationsService(db, pushProvider);
+  const premiumService = new PremiumService(db);
   const extensionsService = new ModularExtensionsService(db, conversationsService);
 
   // Versioned /api/v1 routers
@@ -174,6 +177,7 @@ export function createApp(deps: AppDependencies): BuiltApplication {
   api.use('/channels', createChannelsRouter(channelsService, config, db));
   api.use('/media', createMediaRouter(mediaService, config, db));
   api.use('/notifications', createNotificationsRouter(notificationsService, config, db));
+  api.use('/premium', createPremiumRouter(premiumService, config, db));
 
   const requireAuth = createAuthMiddleware(config, db);
   api.get('/capabilities', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
@@ -209,6 +213,7 @@ export function createApp(deps: AppDependencies): BuiltApplication {
       channelsService,
       mediaService,
       notificationsService,
+      premiumService,
       extensionsService,
     },
   };

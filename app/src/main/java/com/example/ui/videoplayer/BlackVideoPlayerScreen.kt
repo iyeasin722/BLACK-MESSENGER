@@ -17,9 +17,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,9 +39,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
@@ -53,6 +58,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,6 +139,10 @@ fun BlackVideoPlayerScreen(
     var videoZoomScale by remember { mutableFloatStateOf(1f) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
+    var gestureHudKind by remember { mutableStateOf("brightness") }
+    var isSeekingBySwipe by remember { mutableStateOf(false) }
+    var swipeSeekTargetMs by remember { mutableStateOf(0L) }
+    val latestPositionMs by rememberUpdatedState(snapshot.positionMs)
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showTracksSheet by remember { mutableStateOf(false) }
     var showDetailsDialog by remember { mutableStateOf(false) }
@@ -157,6 +168,7 @@ fun BlackVideoPlayerScreen(
 
     BackHandler {
         if (isLocked) {
+            gestureHudKind = "lock"
             gestureHudText = "Screen locked — tap unlock"
         } else {
             restoreOrientationAndExit()
@@ -170,8 +182,8 @@ fun BlackVideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(gestureHudText) {
-        if (gestureHudText != null) {
+    LaunchedEffect(gestureHudText, isSeekingBySwipe) {
+        if (gestureHudText != null && !isSeekingBySwipe) {
             delay(1_100L)
             gestureHudText = null
         }
@@ -215,46 +227,107 @@ fun BlackVideoPlayerScreen(
                     onTap = { controlsVisible = !controlsVisible },
                     onDoubleTap = { pos ->
                         if (isLocked) {
+                            gestureHudKind = "lock"
                             gestureHudText = "Locked"
                         } else if (pos.x < viewportSize.width / 2f) {
                             onSeekBy(-10_000L)
+                            gestureHudKind = "rewind"
                             gestureHudText = "-10s"
                         } else {
                             onSeekBy(10_000L)
+                            gestureHudKind = "forward"
                             gestureHudText = "+10s"
                         }
                     }
                 )
             }
-            .pointerInput(isLocked, pipActions.isInPipMode, viewportSize) {
+            .pointerInput(isLocked, pipActions.isInPipMode, viewportSize, snapshot.durationMs) {
                 if (isLocked || pipActions.isInPipMode) return@pointerInput
-                var dragVolumeFraction = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
-                    audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1))
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        dragVolumeFraction = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
-                            audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1))
-                    }
-                ) { change, dragAmount ->
-                    val width = viewportSize.width.toFloat().coerceAtLeast(1f)
-                    val height = viewportSize.height.toFloat().coerceAtLeast(1f)
-                    val deltaFraction = (-dragAmount / height) * 1.4f
-                    change.consume()
-                    if (change.position.x < width / 2f) {
-                        val next = VideoPlayerMath.clampBrightness(currentBrightness + deltaFraction)
-                        currentBrightness = next
-                        activity?.window?.let { win ->
-                            val attrs = win.attributes
-                            attrs.screenBrightness = next
-                            win.attributes = attrs
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    val slop = viewConfiguration.touchSlop
+                    var mode = 0 // 0 = undecided, 1 = vertical (brightness/volume), 2 = horizontal (seek)
+                    var cancelledMultiTouch = false
+                    var dragVolumeFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
+                        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    var seekStartMs = latestPositionMs
+                    var lastY = startY
+                    var pendingSeekMs = seekStartMs
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.size > 1) {
+                            cancelledMultiTouch = true
+                            break
                         }
-                        gestureHudText = "Brightness ${(next * 100).toInt()}%"
-                    } else {
-                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                        dragVolumeFraction = VideoPlayerMath.clampVolumeFraction(dragVolumeFraction + deltaFraction)
-                        val targetIdx = kotlin.math.round(dragVolumeFraction * maxVol).toInt().coerceIn(0, maxVol)
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
-                        gestureHudText = "Volume ${(dragVolumeFraction * 100).toInt()}%"
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (mode == 2 && !cancelledMultiTouch) {
+                                onSeekTo(pendingSeekMs)
+                            }
+                            isSeekingBySwipe = false
+                            break
+                        }
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (mode == 0) {
+                            if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                                if (snapshot.durationMs > 0L) {
+                                    mode = 2
+                                    isSeekingBySwipe = true
+                                    seekStartMs = latestPositionMs
+                                    pendingSeekMs = seekStartMs
+                                }
+                            } else if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f) {
+                                mode = 1
+                                lastY = change.position.y
+                                dragVolumeFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
+                                    audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            }
+                        }
+                        if (mode == 1) {
+                            val width = viewportSize.width.toFloat().coerceAtLeast(1f)
+                            val height = viewportSize.height.toFloat().coerceAtLeast(1f)
+                            val stepY = change.position.y - lastY
+                            lastY = change.position.y
+                            val deltaFraction = (-stepY / height) * 1.4f
+                            change.consume()
+                            if (startX < width / 2f) {
+                                val next = VideoPlayerMath.clampBrightness(currentBrightness + deltaFraction)
+                                currentBrightness = next
+                                activity?.window?.let { win ->
+                                    val attrs = win.attributes
+                                    attrs.screenBrightness = next
+                                    win.attributes = attrs
+                                }
+                                gestureHudKind = "brightness"
+                                gestureHudText = "Brightness ${(next * 100).toInt()}%"
+                            } else {
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                dragVolumeFraction = VideoPlayerMath.clampVolumeFraction(dragVolumeFraction + deltaFraction)
+                                val targetIdx = kotlin.math.round(dragVolumeFraction * maxVol).toInt().coerceIn(0, maxVol)
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+                                gestureHudKind = "volume"
+                                gestureHudText = "Volume ${(dragVolumeFraction * 100).toInt()}%"
+                            }
+                        } else if (mode == 2) {
+                            val width = viewportSize.width.toFloat().coerceAtLeast(1f)
+                            // Full-width horizontal swipe maps to +/- 90s (scaled down for short clips).
+                            val maxSpanMs = (snapshot.durationMs / 2L).coerceIn(15_000L, 90_000L)
+                            val deltaMs = ((dx / width) * maxSpanMs).toLong()
+                            pendingSeekMs = VideoPlayerMath.computeSeekTarget(seekStartMs, deltaMs, snapshot.durationMs)
+                            swipeSeekTargetMs = pendingSeekMs
+                            val sign = if (deltaMs >= 0L) "+" else "-"
+                            val deltaLabel = "$sign${VideoPlayerMath.formatDuration(kotlin.math.abs(deltaMs))}"
+                            gestureHudKind = if (deltaMs >= 0L) "forward" else "rewind"
+                            gestureHudText = "${VideoPlayerMath.formatDuration(pendingSeekMs)} ($deltaLabel)"
+                            change.consume()
+                        }
+                    }
+                    if (isSeekingBySwipe) {
+                        isSeekingBySwipe = false
                     }
                 }
             }
@@ -264,6 +337,7 @@ fun BlackVideoPlayerScreen(
                     if (kotlin.math.abs(zoom - 1f) > 0.01f) {
                         val nextScale = VideoPlayerMath.clampZoomScale(videoZoomScale * zoom)
                         videoZoomScale = nextScale
+                        gestureHudKind = "zoom"
                         gestureHudText = String.format(java.util.Locale.US, "Zoom %.1fx", nextScale)
                     }
                 }
@@ -354,7 +428,15 @@ fun BlackVideoPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.BrightnessHigh, contentDescription = null, tint = PlayerCyan, modifier = Modifier.size(18.dp))
+                    val hudIcon = when (gestureHudKind) {
+                        "volume" -> Icons.AutoMirrored.Filled.VolumeUp
+                        "zoom" -> Icons.Filled.ZoomIn
+                        "forward" -> Icons.Filled.FastForward
+                        "rewind" -> Icons.Filled.FastRewind
+                        "lock" -> Icons.Filled.Lock
+                        else -> Icons.Filled.BrightnessHigh
+                    }
+                    Icon(hudIcon, contentDescription = null, tint = PlayerCyan, modifier = Modifier.size(18.dp))
                     Text(gestureHudText ?: "", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
@@ -600,8 +682,9 @@ fun BlackVideoPlayerScreen(
                                         .height(2.dp)
                                         .testTag("player_exo_buffer_bar")
                                 )
+                                val displayedPos = if (isSeekingBySwipe) swipeSeekTargetMs else snapshot.positionMs
                                 Slider(
-                                    value = snapshot.positionMs.coerceIn(0L, dur).toFloat(),
+                                    value = displayedPos.coerceIn(0L, dur).toFloat(),
                                     onValueChange = { target -> onSeekTo(target.toLong()) },
                                     valueRange = 0f..dur.toFloat(),
                                     colors = SliderDefaults.colors(
@@ -619,7 +702,7 @@ fun BlackVideoPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${VideoPlayerMath.formatDuration(snapshot.positionMs)} / ${VideoPlayerMath.formatDuration(snapshot.durationMs)}",
+                                    text = "${VideoPlayerMath.formatDuration(if (isSeekingBySwipe) swipeSeekTargetMs else snapshot.positionMs)} / ${VideoPlayerMath.formatDuration(snapshot.durationMs)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White
                                 )
@@ -632,17 +715,23 @@ fun BlackVideoPlayerScreen(
                                     ) {
                                         Icon(Icons.Filled.LockOpen, contentDescription = "Lock screen", tint = Color.White)
                                     }
-                                    IconButton(
-                                        onClick = { showSpeedSheet = true },
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showSpeedSheet = true }
+                                            .padding(horizontal = 8.dp, vertical = 10.dp)
                                             .testTag("player_speed_btn")
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Filled.Speed, contentDescription = "Playback speed", tint = PlayerCyan, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(2.dp))
-                                            Text("${snapshot.playbackSpeed}x", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                                        }
+                                        Icon(Icons.Filled.Speed, contentDescription = "Playback speed", tint = PlayerCyan, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "${snapshot.playbackSpeed}x",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
                                     }
                                     IconButton(
                                         onClick = { showTracksSheet = true },

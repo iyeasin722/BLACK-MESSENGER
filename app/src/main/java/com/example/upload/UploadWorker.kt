@@ -26,7 +26,13 @@ class UploadWorker(
     }
 
     override suspend fun doWork(): Result {
-        setForeground(createForegroundInfo())
+        try {
+            setForeground(createForegroundInfo())
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Android 12+ may disallow promoting a background retry worker to a foreground service.
+        }
         val entryPoint = EntryPointAccessors.fromApplication(
             applicationContext,
             UploadWorkerEntryPoint::class.java

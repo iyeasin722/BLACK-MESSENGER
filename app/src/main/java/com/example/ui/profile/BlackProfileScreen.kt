@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -107,6 +108,7 @@ import com.example.tdlib.ProfileStoryMediaKind
 import com.example.tdlib.TdLibAuthState
 import com.example.tdlib.TdLibProfilePostsUi
 import com.example.tdlib.TdLibProfileStoryUi
+import com.example.ui.settings.PremiumAccountDialog
 import com.example.ui.settings.SettingsUiState
 import com.example.ui.settings.SettingsViewModel
 import android.content.Intent
@@ -206,6 +208,7 @@ fun BlackProfileContent(
     var showEditDialog by remember { mutableStateOf(false) }
     var showBirthdayDialog by remember { mutableStateOf(false) }
     var showQrPassDialog by remember { mutableStateOf(false) }
+    var showPremiumDialog by remember { mutableStateOf(false) }
     var selectedPostsTab by remember { mutableIntStateOf(0) } // 0 = Posts, 1 = Archived Posts
     var inspectedStory by remember { mutableStateOf<TdLibProfileStoryUi?>(null) }
 
@@ -346,14 +349,28 @@ fun BlackProfileContent(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    text = state.telegramDisplayName,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = state.telegramDisplayName,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (state.telegramIsPremium) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Star,
+                                            contentDescription = "Telegram Premium account",
+                                            tint = ext.warning,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = if (state.tdLibConnected) "online" else "not signed in",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -595,6 +612,18 @@ fun BlackProfileContent(
                             testTag = "profile_module_storage"
                         )
                         ProfileMenuRow(
+                            icon = Icons.Filled.Star,
+                            title = "Premium Account",
+                            subtitle = when {
+                                !state.tdLibConnected -> "Sign in with Telegram to sync Premium status"
+                                state.telegramIsPremium -> "Active · 4 GB uploads & verified star badge"
+                                else -> "Standard account · Synced via TDLib"
+                            },
+                            badgeColor = ext.warning,
+                            onClick = { showPremiumDialog = true },
+                            testTag = "profile_module_premium"
+                        )
+                        ProfileMenuRow(
                             icon = Icons.Filled.Settings,
                             title = "Settings & APK Updates",
                             subtitle = "Theme, GitHub release updater & logout",
@@ -753,6 +782,20 @@ fun BlackProfileContent(
                 onToggleStoryArchived(story)
             },
             onDismiss = { inspectedStory = null }
+        )
+    }
+
+    if (showPremiumDialog) {
+        PremiumAccountDialog(
+            displayName = state.telegramDisplayName,
+            isSignedIn = state.tdLibConnected,
+            isPremium = state.telegramIsPremium,
+            premiumAccountsCount = state.accounts.count { it.isPremium },
+            onOpenAddAccount = {
+                showPremiumDialog = false
+                onOpenTelegramAuth()
+            },
+            onDismiss = { showPremiumDialog = false }
         )
     }
 }

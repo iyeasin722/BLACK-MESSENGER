@@ -143,7 +143,7 @@ class TelegramClient private constructor(
 
         activeDriver = driver
         startCollectors(driver)
-        runCatching { driver.setLogVerbosityLevel(1) }
+        runCatching { driver.setLogVerbosityLevel(if (com.example.BuildConfig.DEBUG) 1 else 0) }
 
         if (_authState.value is TdLibAuthState.Uninitialized) {
             val synced = runCatching { driver.getAuthorizationState() }.getOrNull()
@@ -362,7 +362,8 @@ class TelegramClient private constructor(
                             userDisplayName = displayName,
                             phoneMasked = phone,
                             userId = me?.id ?: 0L,
-                            username = username
+                            username = username,
+                            isPremium = me?.isPremium == true
                         )
                     }
 

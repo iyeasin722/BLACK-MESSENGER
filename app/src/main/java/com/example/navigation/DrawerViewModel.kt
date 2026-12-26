@@ -40,6 +40,7 @@ data class DrawerUiState(
     val telegramStatus: String = "Connecting",
     val profilePhotoPath: String? = null,
     val isTelegramReady: Boolean = false,
+    val isPremium: Boolean = false,
     val authState: TdLibAuthState = TdLibAuthState.Uninitialized,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val activeUploads: Int = 0,
@@ -107,6 +108,7 @@ class DrawerViewModel @Inject constructor(
             telegramStatus = status,
             profilePhotoPath = ready?.profilePhotoPath,
             isTelegramReady = ready != null,
+            isPremium = ready?.isPremium == true,
             authState = tdAuth,
             themePreference = theme,
             activeUploads = uploads.count {

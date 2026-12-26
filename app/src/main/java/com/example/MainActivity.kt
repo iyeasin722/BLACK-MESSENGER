@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.core.model.ThemePreference
 import com.example.core.security.SecureTokenStore
 import com.example.navigation.BlackMessengerNavHost
+import com.example.notifications.TelegramMessageNotificationHelper
 import com.example.tdlib.ActiveCallUi
 import com.example.tdlib.TelegramCallPhase
 import com.example.tdlib.TelegramRepository
@@ -51,6 +52,10 @@ class MainActivity : ComponentActivity() {
     lateinit var videoEngineManager: BlackVideoEngineManager
 
     private var openUpdatesSignal by mutableIntStateOf(0)
+    private var openChatSignal by mutableIntStateOf(0)
+    private var pendingOpenChatId by mutableStateOf<String?>(null)
+    private var pendingOpenChatTitle by mutableStateOf<String?>(null)
+    private var pendingOpenChatAccountId by mutableStateOf<String?>(null)
     private var isInPipModeState by mutableStateOf(false)
     private var pendingNotificationAnswer: Pair<Int, Boolean>? = null
 
@@ -91,10 +96,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null &&
-            intent?.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATES, false) == true
-        ) {
-            openUpdatesSignal++
+        if (savedInstanceState == null) {
+            if (intent?.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATES, false) == true) {
+                openUpdatesSignal++
+            }
+            captureOpenChatIntent(intent)
         }
 
         updateCallWindowFlags(telegramRepository.activeCall.value)
@@ -117,7 +123,11 @@ class MainActivity : ComponentActivity() {
                 ) {
                     BlackMessengerNavHost(
                         openUpdatesOnLaunch = openUpdatesSignal > 0,
-                        openUpdatesSignal = openUpdatesSignal
+                        openUpdatesSignal = openUpdatesSignal,
+                        openChatSignal = openChatSignal,
+                        pendingOpenChatId = pendingOpenChatId,
+                        pendingOpenChatTitle = pendingOpenChatTitle,
+                        pendingOpenChatAccountId = pendingOpenChatAccountId
                     )
                 }
             }
@@ -132,7 +142,21 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATES, false)) {
             openUpdatesSignal++
         }
+        captureOpenChatIntent(intent)
         handleCallNotificationIntent(intent)
+    }
+
+    private fun captureOpenChatIntent(intent: Intent?) {
+        val chatId = intent?.getStringExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_ID)
+            ?.takeIf { it.isNotBlank() } ?: return
+        pendingOpenChatId = chatId
+        pendingOpenChatTitle = intent.getStringExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_TITLE)
+            ?.takeIf { it.isNotBlank() } ?: "Telegram"
+        pendingOpenChatAccountId = intent.getStringExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_ACCOUNT_ID)
+        intent.removeExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_ID)
+        intent.removeExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_TITLE)
+        intent.removeExtra(TelegramMessageNotificationHelper.EXTRA_OPEN_CHAT_ACCOUNT_ID)
+        openChatSignal++
     }
 
     override fun onUserLeaveHint() {

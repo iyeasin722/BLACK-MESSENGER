@@ -70,6 +70,7 @@ class VideoPlayerViewModel @Inject constructor(
     private val isLoadingChannels = MutableStateFlow(false)
     private val channelVideos = MutableStateFlow<List<TdLibChannelVideoItem>>(emptyList())
     private val bannerMessage = MutableStateFlow<String?>(null)
+    private var allCombinedVideos: List<BlackVideoItem> = emptyList()
 
     val playbackSnapshot: StateFlow<VideoPlaybackSnapshot> = engineManager.snapshot
 
@@ -182,6 +183,7 @@ class VideoPlayerViewModel @Inject constructor(
         }
 
         val allCombined = (mergedLibrary + mappedChannels).distinctBy { it.videoKey }
+        allCombinedVideos = allCombined
 
         val folderSummaries = allCombined
             .groupBy { it.folderName }
@@ -405,12 +407,15 @@ class VideoPlayerViewModel @Inject constructor(
         engineManager.openVideo(item, startFromBeginning)
     }
 
-    fun openVideoByKey(videoKey: String) {
-        if (playbackSnapshot.value.activeVideo?.videoKey == videoKey) return
-        val match = uiState.value.displayedVideos.firstOrNull { it.videoKey == videoKey }
+    fun openVideoByKey(videoKey: String): Boolean {
+        if (playbackSnapshot.value.activeVideo?.videoKey == videoKey) return true
+        val match = allCombinedVideos.firstOrNull { it.videoKey == videoKey }
+            ?: uiState.value.displayedVideos.firstOrNull { it.videoKey == videoKey }
         if (match != null) {
             playVideo(match)
+            return true
         }
+        return false
     }
 
     fun getPlayer(): ExoPlayer = engineManager.getOrCreatePlayer()

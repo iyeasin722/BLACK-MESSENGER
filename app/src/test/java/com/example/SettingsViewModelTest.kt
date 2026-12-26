@@ -110,6 +110,7 @@ class SettingsViewModelTest {
         override suspend fun upsertUpload(task: UploadTaskEntity) {}
         override suspend fun deleteUpload(id: String) {}
         override suspend fun clearFinishedUploads() {}
+        override suspend fun clearFinishedUploadsForAccount(accountId: String) {}
     }
 
     @Test

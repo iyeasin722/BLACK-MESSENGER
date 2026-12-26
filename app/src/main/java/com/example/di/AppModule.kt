@@ -79,10 +79,11 @@ object AppModule {
             "black_messenger.db"
         )
             .addMigrations(
+                BlackMessengerDatabase.MIGRATION_1_2,
+                BlackMessengerDatabase.MIGRATION_2_3,
                 BlackMessengerDatabase.MIGRATION_3_4,
                 BlackMessengerDatabase.MIGRATION_4_5
             )
-            .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 
     @Provides

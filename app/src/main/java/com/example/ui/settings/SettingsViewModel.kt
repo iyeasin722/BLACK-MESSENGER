@@ -61,6 +61,7 @@ data class SettingsUiState(
     val telegramPhoneMasked: String? = null,
     val telegramBio: String = "",
     val telegramPhotoPath: String? = null,
+    val telegramIsPremium: Boolean = false,
     val telegramBirthdate: TdLibAuthState.BirthdateValue? = null,
     val telegramBirthdateLabel: String? = null,
     val profilePosts: TdLibProfilePostsUi = TdLibProfilePostsUi(),
@@ -191,6 +192,7 @@ class SettingsViewModel @Inject constructor(
             telegramPhoneMasked = ready?.phoneMasked,
             telegramBio = ready?.bio?.takeIf { it.isNotBlank() } ?: localProfile.bio,
             telegramPhotoPath = ready?.profilePhotoPath,
+            telegramIsPremium = ready?.isPremium == true,
             telegramBirthdate = ready?.birthdate,
             telegramBirthdateLabel = ready?.birthdateLabel,
             profilePosts = ownPosts,
@@ -370,7 +372,7 @@ class SettingsViewModel @Inject constructor(
 
     fun clearFinishedUploads() {
         viewModelScope.launch {
-            uploadDao.clearFinishedUploads()
+            uploadDao.clearFinishedUploadsForAccount(telegramRepository.activeAccountId.value)
             statusMessage.value = "Cleared finished transfer history."
         }
     }
